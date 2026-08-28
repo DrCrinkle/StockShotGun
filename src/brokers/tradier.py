@@ -1,7 +1,7 @@
 """Tradier broker integration."""
 
 import os
-from .base import http_client, rate_limiter, api_cache, retry_operation
+from .base import http_client, rate_limiter, api_cache, retry_operation, normalize_qty
 
 
 async def tradierTrade(side, qty, ticker, price):
@@ -49,7 +49,7 @@ async def tradierTrade(side, qty, ticker, price):
                     "class": "equity",
                     "symbol": ticker,
                     "side": side,
-                    "quantity": qty,
+                    "quantity": normalize_qty(qty),
                     "type": order_type,
                     "duration": "day",
                     **price_data,

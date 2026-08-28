@@ -14,7 +14,7 @@ import os
 import traceback
 import importlib
 import json
-from .base import rate_limiter
+from .base import rate_limiter, format_qty
 
 
 def _normalize_account_ids(raw_value):
@@ -559,7 +559,7 @@ async def webullTrade(side, qty, ticker, price):
                     else:
                         order_type_str = "market"
                     print(
-                        f"{action_str} {qty} shares of {ticker} on Webull profile {profile_name} account {account_id} ({order_type_str})"
+                        f"{action_str} {format_qty(qty)} shares of {ticker} on Webull profile {profile_name} account {account_id} ({order_type_str})"
                     )
                     success_count += 1
 

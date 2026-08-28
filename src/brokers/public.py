@@ -6,7 +6,7 @@ import traceback
 import time
 from pathlib import Path
 import uuid
-from brokers.base import rate_limiter, http_client, retry_operation
+from brokers.base import rate_limiter, http_client, retry_operation, format_qty
 
 
 # Token cache file location
@@ -194,7 +194,7 @@ async def publicTrade(side, qty, ticker, price):
 
         # Add quantity or amount based on order type
         if isinstance(qty, (int, float)) and qty > 0:
-            payload["quantity"] = str(int(qty)) if qty == int(qty) else str(qty)
+            payload["quantity"] = format_qty(qty)
         else:
             # If qty is not a valid number, skip this account
             print(f"Invalid quantity for {ticker}: {qty}")

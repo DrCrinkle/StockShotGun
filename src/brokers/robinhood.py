@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
 import robin_stocks.robinhood as rh
-from brokers.base import retry_operation, rate_limiter, api_cache
+from brokers.base import retry_operation, rate_limiter, api_cache, normalize_qty
 
 
 async def _get_robinhood_accounts() -> List[dict]:
@@ -189,7 +189,7 @@ async def robinTrade(side, qty, ticker, price):
 
     base_order_args = {
         "symbol": ticker,
-        "quantity": qty,
+        "quantity": normalize_qty(qty),
         "timeInForce": "gfd",
     }
     if price:

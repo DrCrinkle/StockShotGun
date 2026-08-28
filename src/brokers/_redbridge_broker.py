@@ -11,7 +11,7 @@ import asyncio
 import os
 import traceback
 
-from brokers.base import _login_broker, _get_broker_holdings, rate_limiter
+from brokers.base import _login_broker, _get_broker_holdings, rate_limiter, format_qty
 
 
 def make_redbridge_broker(name, api_class, *, session_key=None, env_user=None, env_pass=None):
@@ -86,7 +86,7 @@ def make_redbridge_broker(name, api_class, *, session_key=None, env_user=None, e
 
             if response.get("Outcome") == "Success":
                 action_str = "Bought" if side == "buy" else "Sold"
-                print(f"{action_str} {qty} shares of {ticker} on {name}.")
+                print(f"{action_str} {format_qty(qty)} shares of {ticker} on {name}.")
                 success_count += 1
             else:
                 print(f"Failed to {side} {ticker}: {response.get('Message')}")

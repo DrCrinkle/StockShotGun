@@ -2,7 +2,7 @@
 
 import os
 import traceback
-from brokers.base import http_client, rate_limiter, retry_operation
+from brokers.base import http_client, rate_limiter, retry_operation, format_qty
 
 
 API_BASE = "https://api.fennel.com"
@@ -52,7 +52,7 @@ async def _fennel_submit_order(access_token, account_id, side, qty, ticker, pric
             action_str = "Bought" if side.lower() == "buy" else "Sold"
             order_type_str = "market" if not price else f"limit @ ${price}"
             print(
-                f"{action_str} {qty} shares of {ticker} on Fennel account {account_id} ({order_type_str})"
+                f"{action_str} {format_qty(qty)} shares of {ticker} on Fennel account {account_id} ({order_type_str})"
             )
             return True
         else:

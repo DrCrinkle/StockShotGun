@@ -17,7 +17,7 @@ from .browser_utils import (
     wait_for_ready_state,
     poll_for_condition,
 )
-from .base import rate_limiter, broker_event
+from .base import format_qty, rate_limiter, broker_event
 
 
 # Unambiguous confirmation phrases. Deliberately excludes generic strings like
@@ -811,7 +811,7 @@ class WellsFargoClient:
                         (function() {{
                             const qtyInput = document.getElementById('OrderQuantity');
                             if (qtyInput) {{
-                                qtyInput.value = '{qty}';
+                                qtyInput.value = '{format_qty(qty)}';
                                 qtyInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
                                 qtyInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
                                 return qtyInput.value;
@@ -1043,7 +1043,7 @@ class WellsFargoClient:
                 dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
                 if dry_run:
                     broker_event(
-                        f"[DRY RUN] Would {side} {qty} shares of {ticker} on {account_name}",
+                        f"[DRY RUN] Would {side} {format_qty(qty)} shares of {ticker} on {account_name}",
                         logger=logger,
                     )
                     success_count += 1
@@ -1074,7 +1074,7 @@ class WellsFargoClient:
                     if is_success:
                         action_str = "Bought" if side == "buy" else "Sold"
                         broker_event(
-                            f"✓ {action_str} {qty} shares of {ticker} on {account_name}",
+                            f"✓ {action_str} {format_qty(qty)} shares of {ticker} on {account_name}",
                             logger=logger,
                         )
                         success_count += 1

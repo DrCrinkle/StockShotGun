@@ -315,3 +315,27 @@ async def _get_broker_holdings(broker_api, broker_name, ticker=None):
         print(f"Error retrieving {broker_name} holdings: {e}")
         traceback.print_exc()
         return None
+
+
+def normalize_qty(qty):
+    """Return a whole-share quantity as an int, a fractional one as a float.
+
+    Order quantities travel through the enforcement layer as floats —
+    ``OrderIntent.qty`` is typed ``float`` so fractional-share brokers work — so
+    a single whole share arrives at a broker as ``1.0``. Brokers that only accept
+    whole shares reject or mangle that, and it reads wrong in logs.
+    """
+    try:
+        f = float(qty)
+    except (TypeError, ValueError):
+        return qty
+    return int(f) if f == int(f) else f
+
+
+def format_qty(qty):
+    """String form of a quantity with no spurious trailing ``.0``.
+
+    Use for browser form fields and log lines: ``1.0`` becomes ``"1"`` while
+    ``0.5`` stays ``"0.5"``.
+    """
+    return str(normalize_qty(qty))

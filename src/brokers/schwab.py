@@ -10,7 +10,7 @@ from schwab.orders.equities import (
     equity_sell_limit,
     equity_sell_market,
 )
-from .base import retry_operation
+from .base import retry_operation, format_qty
 
 
 async def schwabTrade(side, qty, ticker, price):
@@ -67,7 +67,7 @@ async def schwabTrade(side, qty, ticker, price):
 
                 if order.status_code == 201:
                     print(
-                        f"Order placed for {qty} shares of {ticker} on Schwab account {account['accountNumber']}"
+                        f"Order placed for {format_qty(qty)} shares of {ticker} on Schwab account {account['accountNumber']}"
                     )
                     success_count += 1
                 else:
