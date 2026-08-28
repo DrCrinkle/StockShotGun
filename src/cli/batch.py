@@ -337,11 +337,38 @@ async def _run_batch_from_file(args, parser, context):
             )
 
         rendered = render_execution_result(execution)
+
+        # Surface WHY each leg failed. render_execution_result reduces legs to
+        # broker labels, so a leg rejected before the broker was ever called
+        # (circuit breaker open, expired token, unavailable broker) printed a
+        # bare "failed" with no explanation — the reason was sitting in the
+        # engine result the whole time. Keyed by both label forms because
+        # multi-account brokers render as "Broker:account_id".
+        failure_reasons: dict[str, str] = {}
+        for leg in execution.get("results", []):
+            if leg.get("ok"):
+                continue
+            why = leg.get("reason") or "unknown"
+            detail = leg.get("detail") or leg.get("error") or ""
+            if detail:
+                detail = " ".join(str(detail).split())
+                if len(detail) > 160:
+                    detail = detail[:157] + "..."
+                why = f"{why}: {detail}"
+            name = leg.get("broker", "")
+            account_id = leg.get("account_id") or ""
+            failure_reasons.setdefault(name, why)
+            if account_id:
+                failure_reasons.setdefault(f"{name}:{account_id}", why)
+
         for status in rendered["statuses"]:
             for broker in status["successful"]:
                 cli_response_fn(f"[batch] ✓ {broker}: placed")
             for broker in status["failed"]:
-                cli_response_fn(f"[batch] ✗ {broker}: failed")
+                why = failure_reasons.get(broker)
+                cli_response_fn(
+                    f"[batch] ✗ {broker}: failed" + (f" ({why})" if why else "")
+                )
         rendered_results.append(rendered)
 
     results = aggregate_execution_results(rendered_results)
