@@ -349,11 +349,11 @@ class InProcessBroker:
                 # additionally accept `account_id` by convention, not by
                 # type — this is the one call site that relies on that
                 # convention, gated on the spec flag.
-                await self.spec.trade_fn(  # type: ignore[call-arg]
+                trade_result = await self.spec.trade_fn(  # type: ignore[call-arg]
                     side, qty, ticker, price, account_id=account_id
                 )
             else:
-                await self.spec.trade_fn(side, qty, ticker, price)
+                trade_result = await self.spec.trade_fn(side, qty, ticker, price)
         except Exception as e:  # SDK exceptions vary widely — surface as a leg-failure
             self.core.record_leg_outcome(
                 token=confirmation_token,
@@ -372,6 +372,33 @@ class InProcessBroker:
                 dry_run=False,
                 reason="broker_sdk_failure",
                 detail=str(e),
+            )
+
+        # Honor an explicit False from the trade fn. Brokers that catch their own
+        # SDK exceptions (SoFi documents True/False/None) never raise, so without
+        # this a failed order returned as `False` was recorded as "placed" and
+        # only surfaced later as a missing position. Only `False` is treated as a
+        # failure: the CLAUDE.md broker template returns None on success, so
+        # `None` must stay in the success path until every trade fn adopts the
+        # explicit contract.
+        if trade_result is False:
+            self.core.record_leg_outcome(
+                token=confirmation_token,
+                intent=intent,
+                leg=leg,
+                idempotency_key_value=idem,
+                result="error",
+                reason="broker_reported_failure",
+                usd_amount=(price or 0.0) * qty if price else None,
+            )
+            return PlaceResult(
+                ok=False,
+                broker=self.spec.name,
+                account_id=account_id,
+                idempotency_key=idem,
+                dry_run=False,
+                reason="broker_reported_failure",
+                detail=f"{self.spec.name} trade fn returned False (order not placed)",
             )
 
         self.core.record_leg_outcome(

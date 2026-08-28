@@ -15,10 +15,10 @@ dependencies = [
     "robin-stocks==3.4.0",
     "bbae-invest-api==0.1.5",
     "dspac-invest-api==0.1.4",
-    "zendriver==0.15.2",
+    "zendriver==0.16.0",
     "selectolax>=0.4.7",
     "chardet<6",
-    "curl-cffi==0.14.0",
+    "curl-cffi==0.16.2",
     "webull @ git+https://github.com/ImNotOssy/webull.git@67c195415ee34941314901e1461eca9790c45739",
     "mcp>=1.27.1",
 ]

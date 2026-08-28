@@ -1,11 +1,14 @@
 """SoFi broker integration."""
 
+import json
 import os
 import asyncio
 import pyotp
 import traceback
 from .browser_utils import (
     create_browser,
+    fill_field,
+    trusted_click,
     stop_browser,
     get_page_url,
     wait_for_ready_state,
@@ -93,6 +96,81 @@ async def _merge_cookies(page, collector):
     return {**js_parsed, **collector.cookies}
 
 
+# Only visible nodes are real errors; Auth0's universal login ships every error
+# string as a hidden template (they still contain "#{errorCode}" placeholders), so
+# querying without the visibility filter reports failures that never occurred.
+_VISIBLE_ERRORS_JS = """JSON.stringify(
+  Array.from(document.querySelectorAll('[role=alert],[class*=error],[id*=error]'))
+    .filter(e => e.offsetParent !== null && (e.innerText || '').trim())
+    .map(e => (e.innerText || '').trim())
+    .filter(t => !t.includes('#{'))
+    .slice(0, 3)
+)"""
+
+
+async def _collect_all_cookies(browser, page, collector):
+    """Full cookie jar, including httpOnly cookies.
+
+    ``_merge_cookies`` only sees ``document.cookie`` (httpOnly excluded) plus
+    Set-Cookie headers observed during THIS run. On the cookie-reuse fast path no
+    login happens, so no Set-Cookie headers arrive and the auth cookies
+    (SOFI_SESSION and friends are httpOnly) are simply absent — the jar looks
+    populated but every API call 401s. Reading the browser's own store via CDP
+    fixes that; the header collector stays as a fallback and for anything the
+    CDP read misses.
+    """
+    jar = {}
+    try:
+        for c in await browser.cookies.get_all():
+            name = getattr(c, "name", None)
+            if name:
+                jar[name] = getattr(c, "value", "")
+    except Exception as exc:
+        print(f"Warning: CDP cookie read failed ({exc}); falling back to document.cookie")
+
+    merged = await _merge_cookies(page, collector)
+    # CDP values win: they include httpOnly, which document.cookie cannot see.
+    return {**merged, **jar}
+
+
+async def _await_authenticated(page, timeout=30):
+    """Poll until the browser is off the Auth0 login host and inside the app.
+
+    A fresh login lands on ``https://www.sofi.com/wealth/app`` and only then
+    client-side routes to ``/overview``, so requiring "overview" in the URL
+    rejects a login that actually succeeded (observed 2026-08-28: verified
+    login reported as "unexpected page: .../wealth/app"). Being off
+    ``login.sofi.com`` while inside ``/wealth/app`` is the reliable signal.
+    """
+    for _ in range(timeout * 2):
+        url = await get_page_url(page) or ""
+        if url and "login.sofi.com" not in url and "/wealth/app" in url:
+            return True
+        await asyncio.sleep(0.5)
+    return False
+
+
+async def _describe_login_failure(page):
+    """Best-effort human-readable reason a SoFi login did not reach the overview.
+
+    Falls back to the current URL when the page exposes no visible error, so the
+    caller always logs something more actionable than a downstream 401.
+    """
+    try:
+        raw = await page.evaluate(_VISIBLE_ERRORS_JS)
+        errors = json.loads(raw) if raw else []
+    except Exception:
+        errors = []
+
+    if errors:
+        return "; ".join(errors)
+
+    url = await get_page_url(page)
+    if url and "login" in url:
+        return "still on the login page (credentials rejected or challenge blocked)"
+    return f"unexpected page: {url}"
+
+
 async def _sofi_authenticate(session_info):
     """Authenticate with SoFi using browser automation and return cookies.
 
@@ -123,9 +201,21 @@ async def _sofi_authenticate(session_info):
 
             current_url = await get_page_url(page)
             if current_url and "overview" in current_url:
-                return await _merge_cookies(page, collector)
+                reused = await _collect_all_cookies(browser, page, collector)
+                if "SOFI_SESSION" in reused or "SOFI_LOGIN" in reused:
+                    return reused
+                print("Cached SoFi cookies carry no session cookie; logging in fresh")
         except Exception:
             pass
+
+        # The cached session did not work. Drop its cookies before logging in
+        # fresh: a stale Auth0 session/state cookie poisons the new login
+        # transaction, so the form submits and bounces straight back to the
+        # login page with no error rendered. A clean jar logs in reliably.
+        try:
+            await browser.cookies.clear()
+        except Exception as exc:
+            print(f"Warning: could not clear SoFi cookies before login: {exc}")
 
         # Fresh login
         page = await browser.get("https://www.sofi.com/wealth/app")
@@ -135,29 +225,57 @@ async def _sofi_authenticate(session_info):
         # Check if already logged in
         current_url = await get_page_url(page)
         if current_url and "overview" in current_url:
-            return await _merge_cookies(page, collector)
+            return await _collect_all_cookies(browser, page, collector)
 
-        # Enter credentials
+        # Auth0's login form is client-rendered: readyState reaches "complete"
+        # before the validator JS attaches, and typing into the form before that
+        # leaves the value uncommitted (the same failure fill_field exists to
+        # avoid). Give the page time to settle before touching any field.
+        await asyncio.sleep(4)
+
+        # Enter credentials via fill_field: a bare send_keys leaves Auth0's
+        # validator seeing an empty password, which silently blocks submit.
         try:
-            username_input = await page.select("input[id=username]", timeout=5)
+            username_input = await page.select("input[id=username]", timeout=10)
             if username_input:
-                await username_input.send_keys(username)
+                await fill_field(username_input, username)
         except asyncio.TimeoutError:
             pass
 
         try:
-            password_input = await page.select("input[type=password]", timeout=5)
-            if password_input:
-                await password_input.send_keys(password)
-        except asyncio.TimeoutError:
-            pass
+            password_input = await page.select("input[id=password]", timeout=10)
+        except (asyncio.TimeoutError, AttributeError):
+            password_input = None
+        if password_input is None:
+            try:
+                password_input = await page.select("input[type=password]", timeout=5)
+            except (asyncio.TimeoutError, AttributeError):
+                password_input = None
+        if password_input is not None:
+            await fill_field(password_input, password)
 
+        # Submit with a TRUSTED click. The JS click zendriver's Element.click()
+        # performs is ignored by Auth0's login gate, which re-renders the form
+        # (clearing the password) exactly as if the credentials were wrong. The
+        # form's own submit button is preferred over a text match so we hit the
+        # element the form is actually wired to.
+        login_button = None
         try:
-            login_button = await page.find("Log In", best_match=True, timeout=5)
-            if login_button:
-                await login_button.click()
-        except asyncio.TimeoutError:
-            pass
+            login_button = await page.select("form button[type=submit]", timeout=5)
+        except (asyncio.TimeoutError, AttributeError):
+            login_button = None
+
+        if login_button is None:
+            try:
+                login_button = await page.find("Log In", best_match=True, timeout=5)
+            except asyncio.TimeoutError:
+                login_button = None
+
+        if login_button is None:
+            print("SoFi login submit button not found")
+            return None
+
+        await trusted_click(login_button)
 
         await wait_for_ready_state(page)
 
@@ -192,18 +310,26 @@ async def _sofi_authenticate(session_info):
             if totp_secret:
                 totp = pyotp.TOTP(totp_secret)
                 code = totp.now()
-                await twofa_input.send_keys(code)
+                await fill_field(twofa_input, code)
             else:
                 print("SoFi 2FA required. Please check your device for the code.")
                 from tui.input_handler import tui_async_input  # type: ignore[import-untyped]
 
                 sms_code = await tui_async_input("Enter SoFi 2FA code: ")
-                await twofa_input.send_keys(sms_code)
+                await fill_field(twofa_input, sms_code)
 
             try:
-                verify_button = await page.find("Verify Code", timeout=5)
+                verify_button = None
+                try:
+                    verify_button = await page.select(
+                        "form button[type=submit]", timeout=3
+                    )
+                except (asyncio.TimeoutError, AttributeError):
+                    verify_button = None
+                if verify_button is None:
+                    verify_button = await page.find("Verify Code", timeout=5)
                 if verify_button:
-                    await verify_button.click()
+                    await trusted_click(verify_button)
             except asyncio.TimeoutError:
                 pass
 
@@ -221,7 +347,25 @@ async def _sofi_authenticate(session_info):
                 )
                 await asyncio.sleep(2)
 
-        return await _merge_cookies(page, collector)
+        # Assert login actually succeeded before handing cookies back. Without this
+        # the anonymous pre-login cookie jar is indistinguishable from an
+        # authenticated one, so every caller treats a failed login as a success and
+        # only discovers it as a downstream 401.
+        if not await _await_authenticated(page):
+            reason = await _describe_login_failure(page)
+            print(f"SoFi login did not complete: {reason}")
+            return None
+
+        cookies = await _collect_all_cookies(browser, page, collector)
+
+        # Persist the jar so the device-trust cookies (did/kdt/auth0-mf) survive to
+        # the next run instead of forcing a fresh MFA challenge every time.
+        try:
+            await browser.cookies.save(session_info["cookies_path"])
+        except Exception as exc:  # non-fatal: auth succeeded either way
+            print(f"Warning: could not save SoFi cookies: {exc}")
+
+        return cookies
 
     finally:
         await stop_browser(browser)

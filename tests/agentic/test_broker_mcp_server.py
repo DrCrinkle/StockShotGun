@@ -324,3 +324,73 @@ def test_broker_sdk_failure_records_circuit_state(core: EnforcementCore):
     assert result.reason == "broker_sdk_failure"
     state = core.breaker._states[spec.name]  # noqa: SLF001 — test introspection
     assert state.consecutive_errors == 1
+
+
+# --------------------------------------------------------------------------
+# Broker-reported failure (2026-08-28). Brokers that catch their own SDK
+# exceptions never raise, so `place_at_broker` used to discard the return
+# value and record "placed" for an order that was never placed. SoFi
+# documents True/False/None; an explicit False must fail the leg. `None`
+# stays in the success path because the CLAUDE.md broker template returns
+# None on success.
+# --------------------------------------------------------------------------
+def _returning_spec(value: Any, name: str = "ReturnBroker") -> BrokerMCPSpec:
+    async def fake_trade(
+        side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
+    ) -> Any:
+        return value
+
+    async def fake_holdings(ticker: str | None = None) -> Any:
+        return {}
+
+    return BrokerMCPSpec(
+        name=name,
+        trade_fn=fake_trade,
+        holdings_fn=fake_holdings,
+        validate_fn=None,
+        account_scoped_trade=True,
+    )
+
+
+def _place_live(core: EnforcementCore, spec: BrokerMCPSpec) -> Any:
+    server = BrokerMCPServer(spec, core=core)
+    intent = OrderIntent(
+        ticker="TSLA",
+        side=OrderSide.BUY,
+        qty=10.0,
+        targets=(BrokerAccount(spec.name, "acc1"),),
+        price=5.0,
+        dry_run=False,
+    )
+    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    return asyncio.run(
+        server.place_at_broker(
+            ticker="TSLA",
+            qty=10.0,
+            side="buy",
+            price=5.0,
+            account_id="acc1",
+            dry_run=False,
+            confirmation_token=proposal.legs[0].token,
+        )
+    )
+
+
+def test_trade_fn_returning_false_fails_the_leg(core: EnforcementCore):
+    result = _place_live(core, _returning_spec(False))
+    assert result.ok is False
+    assert result.reason == "broker_reported_failure"
+    assert "not placed" in result.detail
+
+
+def test_trade_fn_returning_none_still_succeeds(core: EnforcementCore):
+    # The documented template prints and returns None on success — flipping
+    # None to a failure would mark every account-blind broker failed.
+    result = _place_live(core, _returning_spec(None))
+    assert result.ok is True
+    assert result.detail == "placed"
+
+
+def test_trade_fn_returning_true_succeeds(core: EnforcementCore):
+    result = _place_live(core, _returning_spec(True))
+    assert result.ok is True
