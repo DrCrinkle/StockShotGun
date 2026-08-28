@@ -553,6 +553,14 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
         help="Default quantity used for generated buy/sell orders",
     )
     parser.add_argument(
+        "--split-ratio",
+        default=empty_default,
+        help=(
+            "Reverse-split ratio for RSA ledger capture on a buy (e.g. 1:100). "
+            "Omit to resolve it from a pending buy signal for the ticker."
+        ),
+    )
+    parser.add_argument(
         "--today-mmdd",
         default=empty_default,
         help="Override current date in MM/DD for automation evaluation",

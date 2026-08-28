@@ -236,3 +236,106 @@ def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any
         "skipped": skipped,
         "statuses": statuses,
     }
+
+
+def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | None, str | None, int | None]:
+    """Look up a pending buy signal's split ratio for ``ticker``.
+
+    The CLI knows the ticker and quantity but not the split terms, and
+    ``rsa_trades.split_ratio`` is NOT NULL. Recap-ingested buy signals already
+    carry ratio + target date, so a staged signal supplies them without asking
+    the operator to retype what the recap said.
+
+    Returns ``(split_ratio, expected_split_date, signal_id)``; all None when no
+    pending signal matches.
+    """
+    try:
+        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+    except ImportError:
+        return (None, None, None)
+
+    store = None
+    try:
+        store = AutomationRecapStore(automation_store_path)
+        row = store.conn.execute(
+            "SELECT id, ratio, target_date FROM buy_signals "
+            "WHERE UPPER(ticker) = ? AND status = 'pending' "
+            "ORDER BY id DESC LIMIT 1",
+            (ticker.strip().upper(),),
+        ).fetchone()
+    except Exception:
+        return (None, None, None)
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+
+    if row is None or not row["ratio"]:
+        return (None, None, None)
+    return (row["ratio"], row["target_date"], row["id"])
+
+
+async def capture_rsa_trade(
+    engine: Any,
+    *,
+    action: str,
+    ticker: str,
+    execution: dict[str, Any],
+    split_ratio: str | None,
+    respond: Any,
+) -> dict[str, Any] | None:
+    """Write the RSA ledger rows for a completed buy.
+
+    ``record_rsa_trade`` has existed on the engine since the agent-capture work
+    but only the MCP router ever called it, so every CLI and TUI buy left
+    ``rsa_trades``/``rsa_positions`` empty and the sweep could not see the play
+    (``status`` reported "No RSA trades on record" after a day of real fills).
+
+    Never silent: if the ledger is skipped, say why and say how to fix it.
+    Returns the engine's result dict, or None when nothing was attempted.
+    """
+    if action != "buy":
+        return None
+    if execution.get("dry_run") or execution.get("rejected"):
+        return None
+    if not any(leg.get("ok") for leg in execution.get("results", [])):
+        return None
+
+    resolved_date = None
+    signal_id = None
+    if not split_ratio:
+        split_ratio, resolved_date, signal_id = resolve_split_ratio(
+            ticker, getattr(engine, "automation_store_path", "")
+        )
+
+    if not split_ratio:
+        respond(
+            f"⚠ {ticker} NOT recorded in the RSA ledger: no split ratio. "
+            f"The sweep cannot sell what it cannot see. "
+            f"Re-run with --split-ratio (e.g. --split-ratio 1:100), or ingest "
+            f"the recap so a buy signal supplies it."
+        )
+        return None
+
+    try:
+        result = await engine.record_rsa_trade(
+            ticker=ticker,
+            split_ratio=split_ratio,
+            execution=execution,
+            expected_split_date=resolved_date,
+            signal_id=signal_id,
+        )
+    except Exception as exc:  # ledger failure must never lose a placed order
+        respond(f"⚠ {ticker} placed but RSA ledger write failed: {exc}")
+        return None
+
+    if result.get("ok"):
+        respond(
+            f"📒 RSA ledger: trade #{result.get('trade_id')} {ticker} "
+            f"{split_ratio} with {result.get('position_count', 0)} position(s)"
+        )
+    else:
+        respond(f"⚠ {ticker} not added to the RSA ledger: {result.get('reason')}")
+    return result

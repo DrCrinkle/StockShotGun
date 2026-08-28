@@ -26,6 +26,7 @@ from cli.common import (
     gate_error_to_exit_code,
     get_engine,
     render_execution_result,
+    capture_rsa_trade,
 )
 
 
@@ -369,6 +370,15 @@ async def _run_batch_from_file(args, parser, context):
                 cli_response_fn(
                     f"[batch] ✗ {broker}: failed" + (f" ({why})" if why else "")
                 )
+        await capture_rsa_trade(
+            engine,
+            action=action,
+            ticker=ticker,
+            execution=execution,
+            split_ratio=getattr(args, "split_ratio", None),
+            respond=cli_response_fn,
+        )
+
         rendered_results.append(rendered)
 
     results = aggregate_execution_results(rendered_results)

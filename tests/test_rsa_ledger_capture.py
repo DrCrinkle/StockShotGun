@@ -1,0 +1,157 @@
+"""RSA ledger capture on the CLI buy paths.
+
+record_rsa_trade existed on the engine but only the MCP router called it, so
+every CLI/TUI buy left rsa_trades empty and run_sweep / sell_arrived could not
+see the play. `status` reported "No RSA trades on record" after a day of real
+fills (2026-08-28).
+"""
+
+import asyncio
+from datetime import datetime
+
+import pytest
+
+from cli.common import capture_rsa_trade, resolve_split_ratio
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _execution(ok=True, dry_run=False, legs=None):
+    if legs is None:
+        legs = [
+            {"broker": "Fennel", "account_id": "acc1", "ok": ok},
+            {"broker": "Public", "account_id": "primary", "ok": ok},
+        ]
+    return {"ticker": "ARTL", "qty": 1.0, "dry_run": dry_run, "results": legs}
+
+
+class FakeEngine:
+    """Records what record_rsa_trade was called with."""
+
+    def __init__(self, result=None, raises=None, store_path=""):
+        self.calls = []
+        self.automation_store_path = store_path
+        self._result = result or {"ok": True, "trade_id": 7, "position_count": 2}
+        self._raises = raises
+
+    async def record_rsa_trade(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._raises:
+            raise self._raises
+        return self._result
+
+
+def _capture(engine, action="buy", execution=None, split_ratio="1:100"):
+    messages = []
+    out = _run(
+        capture_rsa_trade(
+            engine,
+            action=action,
+            ticker="ARTL",
+            execution=execution if execution is not None else _execution(),
+            split_ratio=split_ratio,
+            respond=messages.append,
+        )
+    )
+    return out, messages
+
+
+def test_successful_buy_writes_the_ledger():
+    engine = FakeEngine()
+    out, messages = _capture(engine)
+    assert out["ok"] is True
+    assert len(engine.calls) == 1
+    assert engine.calls[0]["ticker"] == "ARTL"
+    assert engine.calls[0]["split_ratio"] == "1:100"
+    assert any("trade #7" in m for m in messages)
+
+
+def test_sell_never_touches_the_ledger():
+    engine = FakeEngine()
+    out, messages = _capture(engine, action="sell")
+    assert out is None
+    assert engine.calls == []
+    assert messages == []
+
+
+def test_dry_run_is_not_recorded():
+    # A rehearsal bought nothing; recording it would fabricate a trade.
+    engine = FakeEngine()
+    out, _ = _capture(engine, execution=_execution(dry_run=True))
+    assert out is None
+    assert engine.calls == []
+
+
+def test_all_legs_failed_is_not_recorded():
+    engine = FakeEngine()
+    out, _ = _capture(engine, execution=_execution(ok=False))
+    assert out is None
+    assert engine.calls == []
+
+
+def test_rejected_execution_is_not_recorded():
+    engine = FakeEngine()
+    execution = _execution()
+    execution["rejected"] = True
+    out, _ = _capture(engine, execution=execution)
+    assert out is None
+    assert engine.calls == []
+
+
+def test_missing_split_ratio_warns_loudly_and_records_nothing():
+    # The failure mode this whole fix exists to prevent must never be silent.
+    engine = FakeEngine()
+    out, messages = _capture(engine, split_ratio=None)
+    assert out is None
+    assert engine.calls == []
+    assert messages, "a skipped ledger write must tell the operator"
+    joined = " ".join(messages)
+    assert "NOT recorded" in joined
+    assert "--split-ratio" in joined
+
+
+def test_ledger_failure_does_not_hide_that_the_order_was_placed():
+    engine = FakeEngine(raises=RuntimeError("db locked"))
+    out, messages = _capture(engine)
+    assert out is None
+    assert any("placed but RSA ledger write failed" in m for m in messages)
+
+
+def test_engine_refusal_reason_is_surfaced():
+    engine = FakeEngine(result={"ok": False, "reason": "duplicate_open_trade"})
+    out, messages = _capture(engine)
+    assert out["ok"] is False
+    assert any("duplicate_open_trade" in m for m in messages)
+
+
+def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
+    from automation_recap import AutomationRecapStore
+
+    db = tmp_path / "automation.sqlite3"
+    store = AutomationRecapStore(str(db))
+    store.conn.execute(
+        "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
+        " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("ARTL", "09/02", "1:150", 1, "", "k-artl-1", "pending",
+         datetime.now().isoformat()),
+    )
+    store.conn.commit()
+    store.close()
+
+    ratio, target_date, signal_id = resolve_split_ratio("artl", str(db))
+    assert ratio == "1:150"
+    assert target_date == "09/02"
+    assert isinstance(signal_id, int)
+
+    # And the capture path should use it without an explicit flag.
+    engine = FakeEngine(store_path=str(db))
+    out, _ = _capture(engine, split_ratio=None)
+    assert out["ok"] is True
+    assert engine.calls[0]["split_ratio"] == "1:150"
+    assert engine.calls[0]["expected_split_date"] == "09/02"
+
+
+def test_resolve_split_ratio_is_safe_when_there_is_no_store():
+    assert resolve_split_ratio("ARTL", "/nonexistent/path.sqlite3") == (None, None, None)

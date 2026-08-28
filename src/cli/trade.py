@@ -24,6 +24,7 @@ from cli.common import (
     gate_error_to_exit_code,
     get_engine,
     render_execution_result,
+    capture_rsa_trade,
 )
 
 
@@ -235,6 +236,17 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         )
 
     results = render_execution_result(execution)
+
+    # RSA ledger capture (see cli.common.capture_rsa_trade): without this the
+    # buy is invisible to run_sweep / sell_arrived, which key off rsa_trades.
+    await capture_rsa_trade(
+        engine,
+        action=args.action,
+        ticker=args.ticker,
+        execution=execution,
+        split_ratio=getattr(args, "split_ratio", None),
+        respond=cli_response_fn,
+    )
 
     # Fold pre-flight skips into the reported results so the envelope reflects
     # every broker the user selected (executed + validation-skipped).
