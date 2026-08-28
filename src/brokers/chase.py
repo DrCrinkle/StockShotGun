@@ -7,7 +7,7 @@ import logging
 import traceback
 import uuid
 from brokers.browser_utils import create_browser, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
-from brokers.base import broker_event
+from brokers.base import broker_event, format_qty
 
 # Chase API base
 _SVC = "https://secure.chase.com/svc/wr/dwm/secure/gateway/investments"
@@ -917,7 +917,7 @@ class ChaseClient:
                 dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
                 if dry_run:
                     broker_event(
-                        f"[DRY RUN] Would {side} {qty} shares of {ticker} ({order_type}) on {account_name}",
+                        f"[DRY RUN] Would {side} {format_qty(qty)} shares of {ticker} ({order_type}) on {account_name}",
                         logger=logger,
                     )
                     success_count += 1
@@ -1044,21 +1044,21 @@ class ChaseClient:
                 action_str = "Bought" if side == "buy" else "Sold"
                 if _chase_order_filled(status_code):
                     broker_event(
-                        f"✓ {action_str} {qty} × {ticker} on {account_name} — {status_code}",
+                        f"✓ {action_str} {format_qty(qty)} × {ticker} on {account_name} — {status_code}",
                         logger=logger,
                     )
                     success_count += 1
                 elif status_code == "OPEN":
                     broker_event(
                         f"Order OPEN (unfilled) for {account_name} — not counting as "
-                        f"{action_str.lower()} of {qty} × {ticker}",
+                        f"{action_str.lower()} of {format_qty(qty)} × {ticker}",
                         level="warning",
                         logger=logger,
                     )
                 else:
                     broker_event(
                         f"Order NOT filled for {account_name}: {status_code} "
-                        f"(attempted {action_str.lower()} {qty} × {ticker})",
+                        f"(attempted {action_str.lower()} {format_qty(qty)} × {ticker})",
                         level="error",
                         logger=logger,
                     )
