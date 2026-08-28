@@ -211,6 +211,61 @@ def _coerce_qty(holdings: Any, ticker: str) -> float:
     return 0.0
 
 
+BLIND_ACCOUNT_IDS = {"", "primary"}
+
+
+def _accounts_holding(holdings: Any, ticker: str) -> dict[str, float]:
+    """Per-account quantities for `ticker`, keyed by account id.
+
+    Complements `_coerce_qty`, which walks one level and returns the FIRST
+    matching account. That is why an account-blind broker holding 1 share in
+    each of 3 accounts swept as `observed=1` against `pre_split_qty=1`: it
+    looked perfectly healthy while two accounts were never tracked or sold.
+
+    Accepts the same variable shapes broker `get_holdings()` functions return:
+    a flat `{"TSLA": 10}` (reported under "primary"), a dict keyed by account,
+    and per-account lists of position dicts.
+    """
+    key = ticker.upper()
+    found: dict[str, float] = {}
+    if not isinstance(holdings, dict):
+        return found
+
+    def _qty(value: Any) -> float | None:
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, dict):
+            for field in ("qty", "quantity", "shares"):
+                if isinstance(value.get(field), (int, float)):
+                    return float(value[field])
+        return None
+
+    # Flat, non-account-keyed payload.
+    direct = _qty(holdings.get(key))
+    if direct is not None:
+        found["primary"] = direct
+        return found
+
+    for account_id, positions in holdings.items():
+        if str(account_id).startswith("_"):  # e.g. the "_error" sentinel
+            continue
+        if isinstance(positions, dict):
+            q = _qty(positions.get(key))
+            if q is not None:
+                found[str(account_id)] = q
+        elif isinstance(positions, list):
+            for entry in positions:
+                if not isinstance(entry, dict):
+                    continue
+                symbol = entry.get("symbol") or entry.get("ticker")
+                if isinstance(symbol, str) and symbol.upper() == key:
+                    q = _qty(entry) or _qty(entry.get("qty"))
+                    if q is not None:
+                        found[str(account_id)] = q
+                        break
+    return found
+
+
 def load_all_broker_specs() -> dict[str, BrokerMCPSpec]:
     """Build a runtime ``BrokerMCPSpec`` for every enabled broker in the registry.
 
@@ -752,6 +807,69 @@ class ExecutionEngine:
             ],
         }
 
+    async def _expand_blind_account_legs(
+        self, ticker: str, ok_legs: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Split account-blind legs into one leg per account that holds `ticker`.
+
+        Brokers whose trade fn takes no `account_id` (every registry spec except
+        Fennel today) place one leg that the broker itself fans out across all
+        of its accounts. The engine only ever saw that single leg, so the ledger
+        recorded ONE position with account_id "primary" while three accounts
+        actually held shares. `run_sweep` iterates ledger positions, so those
+        other accounts were never swept and their shares were never sold — and
+        because `_coerce_qty` returns the first matching account's quantity, the
+        sweep reported a healthy match instead of a discrepancy.
+
+        Accounts are discovered from holdings read back after the buy, which is
+        the only signal available for a blind fan-out. Caveat: an account that
+        already held `ticker` before this buy is indistinguishable from one this
+        order filled, so it will be included.
+
+        Legs that already carry a real account_id are left untouched. Any
+        broker whose holdings cannot be read, or that reveals fewer than two
+        accounts, keeps its original leg — never drop a recorded position.
+        """
+        expanded: list[dict[str, Any]] = []
+        notes: list[str] = []
+
+        for leg in ok_legs:
+            broker = leg.get("broker", "")
+            account_id = (leg.get("account_id") or "").strip()
+            if account_id.lower() not in BLIND_ACCOUNT_IDS:
+                expanded.append(leg)
+                continue
+
+            server = self.broker_servers.get(broker)
+            if server is None:
+                expanded.append(leg)
+                continue
+
+            try:
+                holdings = await server.get_holdings_at_broker(ticker)
+            except Exception as exc:  # never lose a position to a holdings error
+                notes.append(f"{broker}: holdings read failed ({exc}); kept 1 position")
+                expanded.append(leg)
+                continue
+
+            accounts = _accounts_holding(holdings, ticker)
+            real = {a: q for a, q in accounts.items() if a.lower() not in BLIND_ACCOUNT_IDS}
+            if len(real) < 2:
+                if not real:
+                    notes.append(
+                        f"{broker}: no per-account holdings visible; kept 1 position"
+                    )
+                expanded.append(leg)
+                continue
+
+            for account in sorted(real):
+                new_leg = dict(leg)
+                new_leg["account_id"] = account
+                expanded.append(new_leg)
+            notes.append(f"{broker}: expanded 1 leg into {len(real)} accounts")
+
+        return expanded, notes
+
     @logged_tool(tool="router.record_rsa_trade")
     async def record_rsa_trade(
         self,
@@ -881,6 +999,12 @@ class ExecutionEngine:
                     ),
                 }
 
+        # Reflect the broker's real account fan-out before computing dedupe
+        # keys or writing positions, so both describe actual holdings.
+        ok_legs, expansion_notes = await self._expand_blind_account_legs(
+            ticker, ok_legs
+        )
+
         new_position_keys = sorted(
             (leg["broker"], leg.get("account_id") or "", pre_split_qty)
             for leg in ok_legs
@@ -934,11 +1058,16 @@ class ExecutionEngine:
                     pre_split_qty=pre_split_qty,
                 )
                 position_count += 1
-            return {
+            result: dict[str, Any] = {
                 "ok": True,
                 "trade_id": trade_id,
                 "position_count": position_count,
             }
+            # Only present when a blind leg actually fanned out, so the common
+            # case keeps the original response shape.
+            if expansion_notes:
+                result["account_expansion"] = expansion_notes
+            return result
         finally:
             store.close()
 
