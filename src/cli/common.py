@@ -263,6 +263,25 @@ def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | 
             "ORDER BY id DESC LIMIT 1",
             (ticker.strip().upper(),),
         ).fetchone()
+        if row is not None and row["ratio"]:
+            return (row["ratio"], row["target_date"], row["id"])
+
+        # Second source: the Nasdaq calendar scan. A ticker can be bought
+        # straight off a calendar signal without ever being promoted to a buy
+        # signal, and calendar_signals.ratio is NOT NULL, so it is a reliable
+        # fallback. signal_id is NOT returned here — rsa_trades.signal_id is a
+        # buy_signals reference, and pointing it at a calendar_signals row
+        # would corrupt that relation.
+        calendar = store.conn.execute(
+            "SELECT ratio, effective_date FROM calendar_signals "
+            "WHERE UPPER(ticker) = ? AND status = 'new' "
+            "ORDER BY id DESC LIMIT 1",
+            (ticker.strip().upper(),),
+        ).fetchone()
+        if calendar is not None and calendar["ratio"]:
+            return (calendar["ratio"], calendar["effective_date"], None)
+
+        return (None, None, None)
     except Exception:
         return (None, None, None)
     finally:
@@ -271,10 +290,6 @@ def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | 
                 store.close()
             except Exception:
                 pass
-
-    if row is None or not row["ratio"]:
-        return (None, None, None)
-    return (row["ratio"], row["target_date"], row["id"])
 
 
 async def capture_rsa_trade(

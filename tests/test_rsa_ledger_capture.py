@@ -155,3 +155,57 @@ def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
 
 def test_resolve_split_ratio_is_safe_when_there_is_no_store():
     assert resolve_split_ratio("ARTL", "/nonexistent/path.sqlite3") == (None, None, None)
+
+
+def _seed_calendar(db, ticker, ratio, eff):
+    from automation_recap import AutomationRecapStore
+    store = AutomationRecapStore(str(db))
+    now = datetime.now().isoformat()
+    store.conn.execute(
+        "INSERT INTO calendar_signals(ticker, ratio, effective_date, source,"
+        " raw_json, signal_key, status, first_seen, last_seen)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (ticker, ratio, eff, "nasdaq", "{}", f"cal-{ticker}", "new", now, now),
+    )
+    store.conn.commit()
+    store.close()
+
+
+def test_ratio_falls_back_to_a_calendar_signal(tmp_path):
+    # KAPA was bought straight off a calendar scan with no buy_signal, so
+    # buy_signals-only resolution silently found nothing (2026-08-28).
+    db = tmp_path / "automation.sqlite3"
+    _seed_calendar(db, "KAPA", "1:7", "2026-09-01")
+    ratio, eff, signal_id = resolve_split_ratio("kapa", str(db))
+    assert ratio == "1:7"
+    assert eff == "2026-09-01"
+    # rsa_trades.signal_id references buy_signals; a calendar id must not leak in.
+    assert signal_id is None
+
+
+def test_a_pending_buy_signal_wins_over_a_calendar_signal(tmp_path):
+    from automation_recap import AutomationRecapStore
+    db = tmp_path / "automation.sqlite3"
+    _seed_calendar(db, "KAPA", "1:7", "2026-09-01")
+    store = AutomationRecapStore(str(db))
+    store.conn.execute(
+        "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
+        " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("KAPA", "09/01", "1:8", 1, "", "k-kapa", "pending", datetime.now().isoformat()),
+    )
+    store.conn.commit()
+    store.close()
+    ratio, _, signal_id = resolve_split_ratio("KAPA", str(db))
+    assert ratio == "1:8"
+    assert isinstance(signal_id, int)
+
+
+def test_dismissed_calendar_signals_are_ignored(tmp_path):
+    from automation_recap import AutomationRecapStore
+    db = tmp_path / "automation.sqlite3"
+    _seed_calendar(db, "ZZZZ", "1:9", "2026-09-01")
+    store = AutomationRecapStore(str(db))
+    store.conn.execute("UPDATE calendar_signals SET status='dismissed'")
+    store.conn.commit()
+    store.close()
+    assert resolve_split_ratio("ZZZZ", str(db)) == (None, None, None)
