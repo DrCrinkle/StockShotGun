@@ -142,7 +142,8 @@ def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
 
     ratio, target_date, signal_id = resolve_split_ratio("artl", str(db))
     assert ratio == "1:150"
-    assert target_date == "09/02"
+    # MM/DD is normalised to ISO for record_rsa_trade's validator.
+    assert target_date is not None and target_date.endswith("-09-02")
     assert isinstance(signal_id, int)
 
     # And the capture path should use it without an explicit flag.
@@ -150,7 +151,7 @@ def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
     out, _ = _capture(engine, split_ratio=None)
     assert out["ok"] is True
     assert engine.calls[0]["split_ratio"] == "1:150"
-    assert engine.calls[0]["expected_split_date"] == "09/02"
+    assert str(engine.calls[0]["expected_split_date"]).endswith("-09-02")
 
 
 def test_resolve_split_ratio_is_safe_when_there_is_no_store():
@@ -209,3 +210,54 @@ def test_dismissed_calendar_signals_are_ignored(tmp_path):
     store.conn.commit()
     store.close()
     assert resolve_split_ratio("ZZZZ", str(db)) == (None, None, None)
+
+
+# ------------------------------------------------------------------ MM/DD dates
+from datetime import date as _date
+
+from cli.common import _iso_split_date
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("08/28", "2026-08-28"),
+        ("08/31", "2026-08-31"),
+        ("12/31", "2026-12-31"),
+        ("2026-09-01", "2026-09-01"),  # calendar_signals is already ISO
+    ],
+)
+def test_signal_dates_normalise_to_iso(value, expected):
+    # buy_signals.target_date is MM/DD but record_rsa_trade validates ISO and
+    # rejects anything else, failing the whole ledger write (2026-08-28).
+    assert _iso_split_date(value, _date(2026, 8, 28)) == expected
+
+
+def test_a_stale_month_rolls_to_next_year():
+    # January resolved in August means next January, not eight months ago.
+    assert _iso_split_date("01/05", _date(2026, 8, 28)) == "2027-01-05"
+
+
+@pytest.mark.parametrize("value", [None, "", "garbage", "13/40", "2/30/2026"])
+def test_unparseable_dates_return_none_rather_than_raising(value):
+    # expected_split_date is optional; a bad date must not lose the trade.
+    assert _iso_split_date(value, _date(2026, 8, 28)) is None
+
+
+def test_normalised_date_survives_the_full_resolution_path(tmp_path):
+    from automation_recap import AutomationRecapStore
+
+    db = tmp_path / "automation.sqlite3"
+    store = AutomationRecapStore(str(db))
+    store.conn.execute(
+        "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
+        " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("OMH", "08/28", "1:50", None, "", "k-omh", "pending",
+         datetime.now().isoformat()),
+    )
+    store.conn.commit()
+    store.close()
+
+    _ratio, target_date, _sid = resolve_split_ratio("OMH", str(db))
+    assert target_date is not None
+    _date.fromisoformat(target_date)  # must not raise — record_rsa_trade requires ISO

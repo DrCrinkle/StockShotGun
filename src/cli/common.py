@@ -238,6 +238,49 @@ def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _iso_split_date(value: str | None, today: Any = None) -> str | None:
+    """Normalise a buy signal's MM/DD target date to ISO YYYY-MM-DD.
+
+    `buy_signals.target_date` is stored MM/DD (that is how recaps write it) but
+    `record_rsa_trade` validates `expected_split_date` as ISO and rejects
+    anything else, so an unconverted signal date fails the whole ledger write.
+    `calendar_signals.effective_date` is already ISO and passes through.
+
+    The year is inferred: a MM/DD more than ~6 months behind today is read as
+    next year's date, so a January split resolved in December lands correctly.
+    """
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+
+    from datetime import date as _date, timedelta
+
+    try:  # already ISO
+        return _date.fromisoformat(text).isoformat()
+    except ValueError:
+        pass
+
+    parts = text.split("/")
+    if len(parts) != 2:
+        return None
+    try:
+        month, day = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+    now = today or _date.today()
+    for year in (now.year, now.year + 1):
+        try:
+            candidate = _date(year, month, day)
+        except ValueError:
+            return None
+        if candidate >= now - timedelta(days=180):
+            return candidate.isoformat()
+    return None
+
+
 def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | None, str | None, int | None]:
     """Look up a pending buy signal's split ratio for ``ticker``.
 
@@ -264,7 +307,7 @@ def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | 
             (ticker.strip().upper(),),
         ).fetchone()
         if row is not None and row["ratio"]:
-            return (row["ratio"], row["target_date"], row["id"])
+            return (row["ratio"], _iso_split_date(row["target_date"]), row["id"])
 
         # Second source: the Nasdaq calendar scan. A ticker can be bought
         # straight off a calendar signal without ever being promoted to a buy
@@ -279,7 +322,7 @@ def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | 
             (ticker.strip().upper(),),
         ).fetchone()
         if calendar is not None and calendar["ratio"]:
-            return (calendar["ratio"], calendar["effective_date"], None)
+            return (calendar["ratio"], _iso_split_date(calendar["effective_date"]), None)
 
         return (None, None, None)
     except Exception:
