@@ -145,6 +145,49 @@ def _num(value: Any) -> float:
         return 0.0
 
 
+def _cell(row: dict[str, Any], *names: str) -> float:
+    """Read a numeric grid cell, tolerating Fidelity's wrappers and renames.
+
+    Two live-observed hazards, both of which produced a table of zeroes before
+    this existed (2026-08-29):
+
+    * **Values are wrapped.** A numeric cell is ``{"val": 1.23, "disp": "$1.23"}``,
+      not a scalar. ``val`` is preferred; ``disp`` is parsed only as a fallback
+      because it carries currency symbols and parentheses-negatives.
+    * **Column keys are not stable.** The same account returned ``cstBasStk`` /
+      ``lstPrStk`` on one call and ``cstBasShr`` / ``cstBasTot`` / ``lstPrc`` on
+      the next, because the request body carries the operator's saved column
+      configuration. So candidates are tried in order rather than assumed.
+    """
+    for name in names:
+        if name not in row:
+            continue
+        value = row[name]
+        if isinstance(value, dict):
+            if value.get("val") is not None:
+                return _num(value["val"])
+            if value.get("disp") is not None:
+                return _num(value["disp"])
+            continue
+        if value is not None:
+            return _num(value)
+    return 0.0
+
+
+def _row_symbol(row: dict[str, Any]) -> str:
+    """Ticker for a position row.
+
+    ``sym`` arrives as ``{"name": "ENVB", "cusip": ..., "desc": ...}``. Coercing
+    that dict with ``str()`` yields the repr of the whole mapping, which is what
+    the first live read produced. For an unlisted security ``name`` is the CUSIP,
+    which is the correct identifier to surface rather than a blank.
+    """
+    sym = row.get("sym")
+    if isinstance(sym, dict):
+        sym = sym.get("name") or sym.get("cusip") or ""
+    return str(sym or "").strip().upper()
+
+
 def _is_login_path(url: str) -> bool:
     """True when a URL's PATH is one of Fidelity's logged-out destinations.
 
@@ -800,7 +843,7 @@ class FidelityClient:
         for row in rows:
             if str(row.get("rowType") or "").upper() != _POSITION_ROW_TYPE:
                 continue
-            symbol = str(row.get("sym") or "").strip().upper()
+            symbol = _row_symbol(row)
             if not symbol:
                 continue
             if wanted and symbol != wanted:
@@ -810,14 +853,14 @@ class FidelityClient:
             if not account:
                 continue
 
-            quantity = _num(row.get("qty"))
-            price = _num(row.get("lstPrStk"))
-            # `cstBasStk` is the position's cost basis as the grid reports it;
-            # treated as a total, matching `cost_basis` everywhere else in this
-            # codebase. Verify against a live account with a known basis before
-            # anything downstream does per-share arithmetic with it.
-            cost_basis = _num(row.get("cstBasStk"))
-            current_value = _num(row.get("curVal"))
+            quantity = _cell(row, "qty")
+            price = _cell(row, "lstPrc", "lstPrStk")
+            # Cost basis as the grid reports it, treated as a position total to
+            # match `cost_basis` everywhere else in this codebase. Fidelity
+            # exposes both a per-share and a total column, so the total is
+            # preferred and the per-share one is only a fallback.
+            cost_basis = _cell(row, "cstBasTot", "cstBasStk", "cstBasShr")
+            current_value = _cell(row, "curVal")
 
             holdings.setdefault(account, []).append(
                 {

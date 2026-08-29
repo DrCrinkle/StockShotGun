@@ -967,3 +967,76 @@ class TestHoldingsParsing:
 
         with pytest.raises(fidelity.FidelityError):
             _run(fidelity.fidelityGetHoldings())
+
+
+class TestLiveWireFormat:
+    """Regression tests for the ACTUAL shape Fidelity returns.
+
+    The fixtures elsewhere in this file use flat scalars (`"sym": "AAPL"`,
+    `"qty": 1`). Real Fidelity never sends that. The first live read against a
+    funded account on 2026-08-29 produced a table where every symbol was the
+    repr of a dict and every number was 0.0, because:
+
+      * `sym` is `{"name", "cusip", "desc"}`, not a string;
+      * numeric cells are `{"val": 1.23, "disp": "$1.23"}`, not scalars;
+      * column keys are NOT stable across calls -- the same account returned
+        `cstBasStk`/`lstPrStk` on one call and `cstBasShr`/`cstBasTot`/`lstPrc`
+        on the next, because the request body carries the operator's saved
+        column configuration.
+
+    These tests pin the real format so the flat-scalar fixtures can never again
+    be the only thing standing behind this parser.
+    """
+
+    @staticmethod
+    def _payload(row: dict[str, Any]) -> dict[str, Any]:
+        return {"rowData": [dict(row, rowType="POSITION", actNum="X1")]}
+
+    def _holdings(self, fake_http, seeded_session, row):
+        fake_http(lambda method, url, kwargs: FakeResponse(200, self._payload(row)))
+        return _run(fidelity.fidelityGetHoldings())["X1"][0]
+
+    def test_symbol_is_read_from_the_sym_dict_not_stringified(
+        self, fake_http, seeded_session
+    ):
+        out = self._holdings(fake_http, seeded_session, {
+            "sym": {"name": "ENVB", "cusip": "29405E505", "desc": "ENVERIC"},
+            "qty": {"val": 1, "disp": "1"},
+        })
+        assert out["symbol"] == "ENVB", (
+            "str() on the sym dict yields its repr; that shipped once and made "
+            f"every holding unmatchable. Got {out['symbol']!r}"
+        )
+
+    def test_an_unlisted_security_falls_back_to_its_cusip(
+        self, fake_http, seeded_session
+    ):
+        out = self._holdings(fake_http, seeded_session, {
+            "sym": {"name": "", "cusip": "82452L500", "desc": "SHIFTPIXY"},
+            "qty": {"val": 1, "disp": "1"},
+        })
+        assert out["symbol"] == "82452L500"
+
+    def test_wrapped_numeric_cells_use_val_not_zero(self, fake_http, seeded_session):
+        out = self._holdings(fake_http, seeded_session, {
+            "sym": {"name": "VTI"},
+            "qty": {"val": 1.337, "disp": "1.337"},
+            "lstPrc": {"val": 379.36, "disp": "$379.36"},
+            "curVal": {"val": 507.20, "disp": "$507.20"},
+            "cstBasTot": {"val": 402.16, "disp": "$402.16"},
+        })
+        assert out["quantity"] == 1.337
+        assert out["price"] == 379.36
+        assert out["current_value"] == 507.20
+        assert out["cost_basis"] == 402.16
+
+    def test_renamed_columns_still_parse(self, fake_http, seeded_session):
+        """The older key spelling must keep working; the names are not stable."""
+        out = self._holdings(fake_http, seeded_session, {
+            "sym": {"name": "QTI"},
+            "qty": {"val": 1, "disp": "1"},
+            "lstPrStk": {"val": 3.09, "disp": "$3.09"},
+            "cstBasStk": {"val": 2.32, "disp": "$2.32"},
+        })
+        assert out["price"] == 3.09
+        assert out["cost_basis"] == 2.32
