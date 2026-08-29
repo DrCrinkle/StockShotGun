@@ -91,7 +91,7 @@ Async-first multi-broker trading app for reverse split arbitrage. Submits orders
 - `time.sleep()` or `threading.Event.wait()` anywhere (freezes TUI event loop)
 
 **Deprecated:**
-- Webull username/password login (broken Sept 2025, use pre-obtained tokens)
+- Webull username/password login (broken Sept 2025; the official OpenAPI replaced it)
 - `abc.abstractclassmethod` (use `@classmethod` + `@abstractmethod`)
 - `requirements.txt` (use `uv sync` / `pyproject.toml`)
 
@@ -141,7 +141,7 @@ bash scripts/verify.sh                         # mypy + py_compile + smoke tests
 - Credentials + session tokens are plaintext at rest (`.env`, `tokens/`, `did.bin`)
 
 **Broker-Specific:**
-- **Webull**: Pre-obtained tokens required (Chrome extension). Login API broken since Sept 2025
+- **Webull**: Official OpenAPI. Signed App Key/Secret plus a trade token verified in the mobile app; token expires after 15 days idle
 
 **Gotchas:**
 - No `tests/` directory (despite `.pytest_cache`)

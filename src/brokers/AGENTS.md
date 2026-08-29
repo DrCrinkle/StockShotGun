@@ -25,7 +25,7 @@ src/brokers/
 ├── bbae.py              # REST: shares _login_broker helper with DSPAC
 ├── dspac.py             # REST: shares _login_broker helper with BBAE
 ├── sofi.py              # Browser: re-authenticates every operation
-├── webull.py            # Token-only: pre-obtained via Chrome extension (login broken)
+├── webull.py            # Official OpenAPI: HMAC-SHA256 signed key + trade token
 ├── wellsfargo.py        # Browser: WellsFargoClient class, zendriver, CAPTCHA handling (1093 lines, largest)
 └── chase.py             # Browser: ChaseClient class, zendriver (1040 lines)
 ```
@@ -80,7 +80,7 @@ broker in the registry.
 
 ## SPECIAL CASES
 
-**Webull**: Login broken since Sept 2025. Requires pre-obtained tokens from Chrome extension. Supports comma-separated `WEBULL_ACCOUNT_ID` for multi-account. Uses `_discover_accounts` probe.
+**Webull**: Official OpenAPI over the shared `http_client` (no SDK -- Webull's own SDK collides with the retired fork on the top-level `webull` package). Requests are HMAC-SHA256 signed and additionally need an `x-access-token` trade token, minted by `./stockshotgun webull-token` and cached in `tokens/webull_openapi.json`. Accounts come from `/openapi/account/list`; narrow them with comma-separated `WEBULL_API_ACCOUNT_IDS`.
 
 **BBAE & DSPAC**: Share `_login_broker` and `_get_broker_holdings` helpers in `base.py`. Same API backend, different credentials.
 

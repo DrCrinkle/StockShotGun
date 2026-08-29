@@ -199,62 +199,45 @@ def _emit_log_event(context, level, event, details=None):
 
 
 def _missing_env_vars_for_broker(broker_name: str) -> list[str]:
-    if broker_name == "Webull":
-        webull_profiles = os.getenv("WEBULL_PROFILES")
-        if webull_profiles:
-            return []
+    # Webull credentials may arrive as a WEBULL_PROFILES array instead of the
+    # flat single-login pair the registry lists.
+    if broker_name == "Webull" and (os.getenv("WEBULL_PROFILES") or "").strip():
+        return []
 
     required_env_vars = BrokerConfig.get_env_vars(broker_name)
     return [var for var in required_env_vars if not os.getenv(var)]
 
 
 async def _collect_webull_health_details(context: ExecutionContext) -> dict[str, Any]:
+    """Readiness for the Webull OpenAPI path: signed keys + verified tokens."""
+    from brokers.webull import _load_token, load_profiles
+
+    profiles = load_profiles()
     details: dict[str, Any] = {
-        "profiles_configured": 0,
-        "token_ready_profiles": 0,
-        "profiles_initialized": 0,
+        "profiles_configured": len(profiles),
+        "profiles_token_ready": 0,
+        "token_status": "missing",
         "accounts_discovered": 0,
         "init_error": "",
     }
 
-    raw_profiles = os.getenv("WEBULL_PROFILES", "").strip()
-    if raw_profiles:
-        try:
-            parsed = json.loads(raw_profiles)
-            if isinstance(parsed, dict):
-                parsed = parsed.get("profiles", [])
-            if isinstance(parsed, list):
-                details["profiles_configured"] = len(
-                    [p for p in parsed if isinstance(p, dict)]
-                )
-                token_ready = 0
-                for profile in parsed:
-                    if not isinstance(profile, dict):
-                        continue
-                    if all(
-                        [
-                            str(profile.get("access_token", "")).strip(),
-                            str(profile.get("refresh_token", "")).strip(),
-                            str(profile.get("uuid", "")).strip(),
-                        ]
-                    ):
-                        token_ready += 1
-                details["token_ready_profiles"] = token_ready
-        except (TypeError, ValueError, json.JSONDecodeError):
-            details["init_error"] = "WEBULL_PROFILES is not valid JSON"
-    else:
-        details["profiles_configured"] = (
-            1
-            if all(
-                [
-                    os.getenv("WEBULL_ACCESS_TOKEN", "").strip(),
-                    os.getenv("WEBULL_REFRESH_TOKEN", "").strip(),
-                    os.getenv("WEBULL_UUID", "").strip(),
-                ]
-            )
-            else 0
+    if not profiles:
+        details["init_error"] = (
+            "No Webull credentials configured "
+            "(WEBULL_PROFILES, or WEBULL_APP_KEY/WEBULL_APP_SECRET)"
         )
-        details["token_ready_profiles"] = details["profiles_configured"]
+        return details
+
+    statuses = []
+    for profile in profiles:
+        cached_token = _load_token(profile)
+        status = str(cached_token.get("status") or "unknown") if cached_token else "missing"
+        statuses.append(f"{profile['name']}={status}")
+        if status == "NORMAL":
+            details["profiles_token_ready"] += 1
+    details["token_status"] = (
+        statuses[0].split("=", 1)[1] if len(statuses) == 1 else ", ".join(statuses)
+    )
 
     if context.mock_brokers:
         return details
@@ -268,16 +251,13 @@ async def _collect_webull_health_details(context: ExecutionContext) -> dict[str,
         webull_session = session_manager.sessions.get("webull")
         if not webull_session:
             if not details["init_error"]:
-                details["init_error"] = "Webull session not initialized"
+                details["init_error"] = (
+                    "Webull session not initialized "
+                    "(run `./stockshotgun webull-token`)"
+                )
             return details
 
-        profiles = webull_session.get("profiles") or []
-        details["profiles_initialized"] = len(profiles)
-        details["accounts_discovered"] = sum(
-            len(profile.get("accounts", []))
-            for profile in profiles
-            if isinstance(profile, dict)
-        )
+        details["accounts_discovered"] = len(webull_session.get("account_ids") or [])
     except Exception as exc:
         details["init_error"] = str(exc)
 
@@ -299,6 +279,38 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
 
     if args.from_file:
         return await _run_batch_from_file(args, parser, context)
+
+    if args.action == "webull-token":
+        if context.non_interactive:
+            raise CliRuntimeError(
+                "webull-token requires interactive verification in the Webull app; "
+                "rerun without --non-interactive",
+                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
+            )
+
+        from brokers.webull import ensure_all_tokens
+
+        results = await ensure_all_tokens(interactive=True)
+        if not results:
+            raise CliRuntimeError(
+                "No Webull credentials configured",
+                ExitCode.CONFIG_CREDENTIAL_MISSING,
+            )
+
+        verified = [name for name, ok in results.items() if ok]
+        failed = [name for name, ok in results.items() if not ok]
+        if not verified:
+            raise CliRuntimeError(
+                f"Webull trade token was not verified for: {', '.join(failed)}",
+                ExitCode.AUTH_SESSION_FAILURE,
+            )
+        if failed:
+            print(f"⚠️  Not verified: {', '.join(failed)}")
+        return ExitCode.SUCCESS, {
+            "message": f"Webull trade token verified for: {', '.join(verified)}",
+            "verified": verified,
+            "failed": failed,
+        }
 
     if args.action == "setup":
         if context.non_interactive:
@@ -362,13 +374,11 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
 
             if broker_name == "Webull" and credentials_present:
                 broker_details = await _collect_webull_health_details(context)
-                initialized_profiles = int(
-                    broker_details.get("profiles_initialized", 0) or 0
-                )
                 discovered_accounts = int(
                     broker_details.get("accounts_discovered", 0) or 0
                 )
-                if initialized_profiles == 0 or discovered_accounts == 0:
+                token_ready = int(broker_details.get("profiles_token_ready", 0) or 0)
+                if token_ready == 0 or discovered_accounts == 0:
                     ready = False
 
             if context.mock_brokers:
@@ -404,12 +414,13 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                     )
                 details = item.get("details") or {}
                 if item["broker"] == "Webull" and details:
+                    configured = int(details.get("profiles_configured", 0) or 0)
+                    token_ready = int(details.get("profiles_token_ready", 0) or 0)
                     print(
-                        "  profiles: "
-                        f"configured={details.get('profiles_configured', 0)}, "
-                        f"token-ready={details.get('token_ready_profiles', 0)}, "
-                        f"initialized={details.get('profiles_initialized', 0)}"
+                        f"  logins configured: {configured}, "
+                        f"token-verified: {token_ready}"
                     )
+                    print(f"  trade token: {details.get('token_status', 'missing')}")
                     print(
                         f"  accounts discovered: {details.get('accounts_discovered', 0)}"
                     )
@@ -595,6 +606,13 @@ def _build_parser():
         "setup", parents=[shared_parent], help="Configure broker credentials"
     )
     setup_parser.set_defaults(quantity=None, ticker=None, price=None)
+
+    webull_token_parser = subparsers.add_parser(
+        "webull-token",
+        parents=[shared_parent],
+        help="Create and verify the Webull OpenAPI trade token",
+    )
+    webull_token_parser.set_defaults(quantity=None, ticker=None, price=None)
 
     holdings_parser = subparsers.add_parser(
         "holdings", parents=[shared_parent], help="Fetch holdings for one broker"

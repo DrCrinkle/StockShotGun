@@ -735,33 +735,18 @@ def run_tui():
             if not session or not isinstance(session, dict):
                 continue
 
-            # Webull uses token-based auth (api_login / Zendriver capture)
+            # Webull's OpenAPI session is a signed key plus a verified trade
+            # token; there is no client object and no in-app re-auth. A token
+            # is minted out-of-band by `./stockshotgun webull-token`.
             if broker_name == "Webull":
-                profiles = session.get("profiles") or []
-                auth_ok = False
-                if profiles:
-                    # Test if existing session has a valid trade token
-                    wb_client = profiles[0].get("client")
-                    if wb_client:
-                        trade_token = str(getattr(wb_client, "_trade_token", "") or "").strip()
-                        if trade_token:
-                            auth_ok = True
-                if auth_ok:
+                if str(session.get("token") or "").strip():
                     authed.append(broker_name)
                 else:
-                    response_box.add_response(f"Authenticating {broker_name} via browser...")
-                    loop.draw_screen()
-                    try:
-                        from brokers.webull import reauth_webull_session
-
-                        new_session = await reauth_webull_session(session_manager)
-                        if new_session:
-                            authed.append(broker_name)
-                        else:
-                            failed.append(broker_name)
-                    except Exception as e:
-                        response_box.add_response(f"{broker_name} auth failed: {e}")
-                        failed.append(broker_name)
+                    response_box.add_response(
+                        "Webull needs a verified trade token — "
+                        "run `./stockshotgun webull-token`"
+                    )
+                    failed.append(broker_name)
                 continue
 
             client = session.get("client")

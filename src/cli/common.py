@@ -66,10 +66,10 @@ def _default_brokers_for_trade():
 
 
 def _credentials_present_for_broker(broker_name: str) -> bool:
-    if broker_name == "Webull":
-        webull_profiles = os.getenv("WEBULL_PROFILES")
-        if webull_profiles:
-            return True
+    # Webull credentials may arrive as a WEBULL_PROFILES array instead of the
+    # flat single-login pair the registry lists.
+    if broker_name == "Webull" and (os.getenv("WEBULL_PROFILES") or "").strip():
+        return True
 
     required_env_vars = BrokerConfig.get_env_vars(broker_name)
     return all(os.getenv(var) for var in required_env_vars)

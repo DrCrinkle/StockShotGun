@@ -208,12 +208,12 @@ _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Webull",
         session_key="webull",
-        env_vars=("WEBULL_ACCESS_TOKEN", "WEBULL_REFRESH_TOKEN", "WEBULL_UUID"),
+        env_vars=("WEBULL_APP_KEY", "WEBULL_APP_SECRET"),
         trade="brokers.webull:webullTrade",
         holdings="brokers.webull:webullGetHoldings",
         validate="brokers.webull:webullValidate",
         session_getter="brokers.webull:get_webull_session",
-        notes="Pre-obtained credentials via Chrome extension",
+        notes="Official signed-key OpenAPI; needs a verified trade token",
     ),
     BrokerSpec(
         name="WellsFargo",

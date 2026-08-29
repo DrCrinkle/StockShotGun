@@ -1,1142 +1,895 @@
-"""Webull broker integration using webull library.
+"""Webull OpenAPI broker integration (official signed-key API).
 
-IMPORTANT: Webull's API login is broken as of September 2025 (403 errors).
+This replaced the legacy tedchou12 fork, which drove Webull with credentials
+scraped from a browser extension. It speaks the REST API directly over the
+shared ``http_client`` and takes no new dependency: Webull's own SDK claims
+the top-level ``webull`` package, exactly as the retired fork did, so the two
+could never coexist in one virtualenv anyway.
 
-All credentials are configured via WEBULL_PROFILES env var (JSON).
-Run `./stockshotgun setup` to configure profiles interactively.
+Auth is a two-part scheme, per login:
 
-See: https://github.com/tedchou12/webull/issues/456
+1. An App Key / App Secret pair signs every request (HMAC-SHA256).
+2. A *trade token* (``x-access-token``) is required on top of the signature,
+   even for read-only calls. It is created once, verified by the operator in
+   the Webull mobile app, then reused. It carries an absolute 15-day expiry
+   that ordinary API traffic does NOT extend; ``ensure_token`` renews it by
+   calling the refresh endpoint once it is within a few days of lapsing.
+
+Webull issues one key pair per approved account holder, so supporting more
+than one Webull login means carrying more than one key pair, each with its own
+independently verified trade token. Configure them as a JSON array in
+``WEBULL_PROFILES``::
+
+    [{"name": "main", "app_key": "us.xxxx", "app_secret": "yyyy"},
+     {"name": "second", "app_key": "us.xxxx", "app_secret": "yyyy"}]
+
+Per-profile ``region``, ``account_ids``, and ``trading_session`` keys override
+the global defaults. A flat ``WEBULL_APP_KEY`` / ``WEBULL_APP_SECRET`` pair is
+still honored and becomes a single implicit profile, so single-login setups
+need no migration.
+
+Signing is implemented from Webull's own SDK source rather than its published
+docs: the docs advertise HMAC-SHA1 with an MD5 body digest, but the SDK
+unconditionally overrides the signer to HMAC-SHA256 with a SHA256 body digest.
+The docs are stale; the wire format below is what the server actually accepts.
 """
 
 import asyncio
+import base64
 import hashlib
-import os
-import traceback
-import importlib
+import hmac
 import json
-from .base import rate_limiter, format_qty
+import os
+import re
+import socket
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from .base import api_cache, format_qty, http_client, rate_limiter
+
+BROKER_NAME = "Webull"
+
+# Region -> trading API host. Market-data and event hosts are not used here.
+_HOSTS = {
+    "us": "api.webull.com",
+    "hk": "api.webull.hk",
+    "jp": "api.webull.co.jp",
+}
+
+_SIGN_ALGORITHM = "HMAC-SHA256"
+_SIGN_VERSION = "1.0"
+_API_VERSION = "v2"
+_ISO_8601 = "%Y-%m-%dT%H:%M:%SZ"
+
+# Webull expires an unverified token 5 minutes after creation.
+_VERIFY_TIMEOUT_SECONDS = 300
+_VERIFY_POLL_SECONDS = 5
+
+_TOKEN_DIR = Path("tokens")
+_TRADING_SESSIONS = ("CORE", "ALL", "NIGHT")
 
 
-def _normalize_account_ids(raw_value):
-    if raw_value is None:
-        return []
+def _default_region():
+    return (os.getenv("WEBULL_API_REGION") or "us").strip().lower()
 
-    values = []
-    if isinstance(raw_value, list):
-        source = raw_value
+
+def _host_for(region):
+    return _HOSTS.get((region or "us").strip().lower(), _HOSTS["us"])
+
+
+def _split_csv(raw):
+    return [token.strip() for token in str(raw or "").split(",") if token.strip()]
+
+
+def _slug(name):
+    """Filesystem-safe profile slug for the token filename."""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name or "default")).strip("_")
+    return cleaned.lower() or "default"
+
+
+def _normalize_session(value, profile_name=""):
+    """Validate a configured trading session, warning and defaulting on junk."""
+    session = (value or "ALL").strip().upper()
+    if session not in _TRADING_SESSIONS:
+        where = f" for profile {profile_name!r}" if profile_name else ""
+        print(
+            f"Unknown trading session {session!r}{where}; "
+            f"expected one of {', '.join(_TRADING_SESSIONS)}. Falling back to ALL."
+        )
+        return "ALL"
+    return session
+
+
+def _profile_from_raw(raw, default_name):
+    if not isinstance(raw, dict):
+        return None
+    app_key = str(raw.get("app_key") or raw.get("appKey") or "").strip()
+    app_secret = str(raw.get("app_secret") or raw.get("appSecret") or "").strip()
+    if not app_key or not app_secret:
+        return None
+
+    name = str(raw.get("name") or default_name).strip() or default_name
+    account_ids = raw.get("account_ids")
+    if account_ids is None:
+        account_ids = raw.get("accountIds")
+    if isinstance(account_ids, list):
+        account_ids = [str(a).strip() for a in account_ids if str(a).strip()]
     else:
-        source = [raw_value]
+        account_ids = _split_csv(account_ids)
 
-    for item in source:
-        for token in str(item).split(","):
-            text = token.strip()
-            if text:
-                values.append(text)
-
-    deduped = []
-    seen = set()
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        deduped.append(value)
-    return deduped
-
-
-def _profile_from_raw(raw_profile, default_name):
-    if not isinstance(raw_profile, dict):
-        return None
-
-    account_source = raw_profile.get("account_ids")
-    if account_source is None:
-        account_source = raw_profile.get("account_id")
-
-    profile = {
-        "name": str(raw_profile.get("name") or default_name),
-        "access_token": str(raw_profile.get("access_token") or "").strip(),
-        "refresh_token": str(raw_profile.get("refresh_token") or "").strip(),
-        "uuid": str(raw_profile.get("uuid") or "").strip(),
-        "account_ids": _normalize_account_ids(account_source),
-        "device_id": str(
-            raw_profile.get("device_id") or raw_profile.get("did") or ""
-        ).strip(),
-        "username": str(
-            raw_profile.get("username") or raw_profile.get("user") or ""
-        ).strip(),
-        "password": str(
-            raw_profile.get("password") or raw_profile.get("pass") or ""
-        ).strip(),
-        "trading_pin": str(raw_profile.get("trading_pin") or "").strip(),
+    return {
+        "name": name,
+        "app_key": app_key,
+        "app_secret": app_secret,
+        "region": str(raw.get("region") or _default_region()).strip().lower(),
+        "account_ids": account_ids,
+        "trading_session": _normalize_session(raw.get("trading_session"), name),
     }
-    return profile
 
 
-def _load_webull_profiles_from_env():
-    raw_profiles = os.getenv("WEBULL_PROFILES")
-    if not raw_profiles:
-        return []
+def load_profiles():
+    """Every configured Webull login, newest config shape first.
 
-    try:
-        parsed = json.loads(raw_profiles)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return []
-
-    if isinstance(parsed, dict):
-        parsed = parsed.get("profiles", [])
-
-    profiles = []
-    if isinstance(parsed, list):
-        for idx, raw_profile in enumerate(parsed):
-            normalized = _profile_from_raw(raw_profile, f"profile-{idx + 1}")
-            if normalized:
-                profiles.append(normalized)
-    return profiles
-
-
-def _has_valid_trade_token(profiles):
-    """Check if any profile has a valid trade token."""
-    for profile in profiles:
-        client = profile.get("client")
-        if client:
-            trade_token = str(getattr(client, "_trade_token", "") or "").strip()
-            if trade_token:
-                return True
-    return False
-
-
-def _session_profiles(webull_session):
-    profiles = (
-        webull_session.get("profiles") if isinstance(webull_session, dict) else None
-    )
-    if profiles:
-        return profiles
-
-    if isinstance(webull_session, dict) and webull_session.get("client"):
-        return [
-            {
-                "name": "default",
-                "client": webull_session["client"],
-                "accounts": webull_session.get("accounts", []),
-            }
-        ]
-    return []
-
-
-async def _discover_accounts(
-    wb, start_index=0, max_accounts=11, existing_account_ids=None
-):
+    ``WEBULL_PROFILES`` (a JSON array, or an object with a ``profiles`` key)
+    wins when present. Otherwise the flat ``WEBULL_APP_KEY`` /
+    ``WEBULL_APP_SECRET`` pair becomes one implicit profile so existing
+    single-login setups keep working untouched.
     """
-    Discover accounts by probing indices. Returns list of account dicts.
-
-    Args:
-        wb: Webull client instance
-        start_index: Starting index to probe (default 0)
-        max_accounts: Maximum number of accounts to probe (default 11)
-        existing_account_ids: Set of account IDs to skip (default None)
-
-    Returns:
-        List of dicts with keys: account_id, index
-    """
-    accounts = []
-    existing_set = set(existing_account_ids) if existing_account_ids else set()
-
-    for i in range(start_index, max_accounts):
-        account_id = None
+    raw_profiles = (os.getenv("WEBULL_PROFILES") or "").strip()
+    if raw_profiles:
         try:
-            account_id = await asyncio.to_thread(wb.get_account_id, i)
-        except (IndexError, AttributeError, KeyError):
-            # Expected: no more accounts at this index
-            break
-        except Exception as e:
-            # Unexpected error - log but continue
-            print(f"⚠ Unexpected error getting account at index {i}: {e}")
-            break
+            parsed = json.loads(raw_profiles)
+        except (TypeError, ValueError):
+            print("WEBULL_PROFILES is not valid JSON; ignoring it")
+            parsed = None
 
-        if account_id and account_id not in existing_set:
-            accounts.append({"account_id": account_id, "index": i})
-            existing_set.add(account_id)
-        elif not account_id:
-            # No account at this index - stop probing
-            break
+        if isinstance(parsed, dict):
+            parsed = parsed.get("profiles")
+        if isinstance(parsed, dict):
+            parsed = [parsed]
 
-    return accounts
+        if isinstance(parsed, list):
+            profiles = []
+            seen = set()
+            for index, entry in enumerate(parsed):
+                profile = _profile_from_raw(entry, f"profile{index + 1}")
+                if not profile:
+                    continue
+                # Names key the token file, so they must be unique.
+                name = profile["name"]
+                if name in seen:
+                    name = f"{name}-{index + 1}"
+                    profile["name"] = name
+                seen.add(name)
+                profiles.append(profile)
+            if profiles:
+                return profiles
+            # The retired fork used this same env var with a completely
+            # different shape (access_token/refresh_token/uuid). Say so, rather
+            # than leaving the operator to guess why their profiles vanished.
+            legacy = any(
+                isinstance(entry, dict)
+                and ("access_token" in entry or "refresh_token" in entry)
+                for entry in parsed
+            )
+            if legacy:
+                print(
+                    "WEBULL_PROFILES is in the retired browser-extension format "
+                    "(access_token/refresh_token). The OpenAPI needs app_key/"
+                    "app_secret per profile; ignoring it. Remove the stale entry."
+                )
+            else:
+                print("WEBULL_PROFILES contained no usable app_key/app_secret pairs")
+
+    key = (os.getenv("WEBULL_APP_KEY") or "").strip()
+    secret = (os.getenv("WEBULL_APP_SECRET") or "").strip()
+    if not key or not secret:
+        return []
+
+    return [
+        {
+            "name": "default",
+            "app_key": key,
+            "app_secret": secret,
+            "region": _default_region(),
+            "account_ids": _split_csv(os.getenv("WEBULL_API_ACCOUNT_IDS")),
+            "trading_session": _normalize_session(os.getenv("WEBULL_TRADING_SESSION")),
+        }
+    ]
 
 
-def _extract_quote_price(quote):
-    """Extract the best available limit price from a Webull quote dict.
+def _first_profile():
+    profiles = load_profiles()
+    return profiles[0] if profiles else None
 
-    Prefers ask price (for buys), then falls back to close/open.
-    Returns a string price, or None if no usable price found.
+
+def _trading_session(is_limit_order, profile=None):
+    """Which sessions an order may route into.
+
+    ``CORE`` is regular hours only, ``ALL`` includes extended hours, ``NIGHT``
+    is night trading only. Defaults to ``ALL`` so post-split sells are not
+    stranded by a closed regular session.
+
+    Webull only accepts a non-CORE session on a LIMIT order: previewing a
+    market order with ``ALL`` or ``NIGHT`` is rejected outright with
+    ``OPENAPI_PARAM_ERR`` (verified against both a listed and an OTC symbol).
+    A market order is therefore pinned back to ``CORE`` rather than being sent
+    in a shape the server is guaranteed to refuse. Pass a limit price to
+    actually reach extended hours.
     """
-    if not quote:
+    if profile is not None:
+        value = _normalize_session(profile.get("trading_session"))
+    else:
+        value = _normalize_session(os.getenv("WEBULL_TRADING_SESSION"))
+    if not is_limit_order and value != "CORE":
+        return "CORE"
+    return value
+
+
+def _nonce():
+    name = socket.gethostname() + str(uuid.uuid1())
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+def _sign(uri, query=None, body=None, access_token=None, profile=None):
+    """Build signed headers (and the exact body string that was signed).
+
+    The body must be transmitted byte-for-byte as signed, so the serialized
+    string is returned alongside the headers rather than re-serialized later.
+    """
+    if profile is None:
+        profile = _first_profile()
+    if not profile:
+        raise RuntimeError("No Webull credentials are configured")
+
+    app_key = profile["app_key"]
+    app_secret = profile["app_secret"]
+
+    headers = {
+        "x-app-key": app_key,
+        "x-timestamp": datetime.now(timezone.utc).strftime(_ISO_8601),
+        "x-signature-version": _SIGN_VERSION,
+        "x-signature-algorithm": _SIGN_ALGORITHM,
+        "x-signature-nonce": _nonce(),
+    }
+
+    # Signed params are the lowercased signing headers plus host and query.
+    sign_params = {k.lower(): v for k, v in headers.items()}
+    sign_params["host"] = _host_for(profile.get("region"))
+    for key, value in (query or {}).items():
+        existing = sign_params.get(key)
+        sign_params[key] = str(value) if existing is None else f"{existing}&{value}"
+
+    raw_body = None
+    if body is not None:
+        raw_body = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+    string_to_sign = uri + "&" + "&".join(
+        f"{k}={v}" for k, v in sorted(sign_params.items())
+    )
+    if raw_body is not None:
+        string_to_sign += "&" + hashlib.sha256(raw_body.encode()).hexdigest().upper()
+
+    signature = base64.b64encode(
+        hmac.new(
+            (app_secret + "&").encode(),
+            quote(string_to_sign, safe="").encode(),
+            hashlib.sha256,
+        ).digest()
+    ).decode()
+
+    headers["x-signature"] = signature
+    headers["x-version"] = _API_VERSION
+    if access_token:
+        headers["x-access-token"] = access_token
+    if raw_body is not None:
+        headers["Content-Type"] = "application/json"
+    return headers, raw_body
+
+
+async def _request(
+    method,
+    uri,
+    query=None,
+    body=None,
+    access_token=None,
+    extra_headers=None,
+    profile=None,
+):
+    """Signed request against the trading host. Returns the httpx response."""
+    if profile is None:
+        profile = _first_profile()
+    await rate_limiter.wait_if_needed(BROKER_NAME)
+    headers, raw_body = _sign(
+        uri, query=query, body=body, access_token=access_token, profile=profile
+    )
+    if extra_headers:
+        headers.update(extra_headers)
+
+    host = _host_for(profile.get("region") if profile else None)
+    url = f"https://{host}{uri}"
+    if method == "GET":
+        return await http_client.get(url, params=query or None, headers=headers)
+    return await http_client.post(url, content=raw_body, headers=headers)
+
+
+def _token_path(profile):
+    return _TOKEN_DIR / f"webull_openapi_{_slug(profile['name'])}.json"
+
+
+def _legacy_token_path():
+    """Pre-multi-profile token location, adopted once by the first profile."""
+    return _TOKEN_DIR / "webull_openapi.json"
+
+
+def _load_token(profile):
+    path = _token_path(profile)
+    if not path.exists():
+        legacy = _legacy_token_path()
+        # A single-login install predating profiles keeps its verified token
+        # instead of forcing a fresh SMS round-trip.
+        if profile["name"] == "default" and legacy.exists():
+            path = legacy
+        else:
+            return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as e:
+        print(f"Could not read Webull token file {path}: {e}")
         return None
-    for field in ("ask", "close", "open", "pPrice"):
-        val = quote.get(field)
-        if val:
-            try:
-                f = float(val)
-                if f > 0:
-                    return str(f)
-            except (ValueError, TypeError):
-                pass
-    ask_list = quote.get("askList")
-    if ask_list and isinstance(ask_list, list):
-        first = ask_list[0]
-        if isinstance(first, dict):
-            val = first.get("price")
-            if val:
-                try:
-                    f = float(val)
-                    if f > 0:
-                        return str(f)
-                except (ValueError, TypeError):
-                    pass
+    if not isinstance(data, dict) or not data.get("token"):
+        return None
+    return data
+
+
+def _save_token(profile, data):
+    path = _token_path(profile)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.chmod(path, 0o600)
+    except OSError as e:
+        print(f"Could not persist Webull token for {profile['name']}: {e}")
+
+
+async def _create_token(profile, existing_token=None):
+    body = {"token": existing_token} if existing_token else {}
+    response = await _request(
+        "POST", "/openapi/auth/token/create", body=body, profile=profile
+    )
+    if response.status_code != 200:
+        print(
+            f"Webull token create failed for {profile['name']} "
+            f"(HTTP {response.status_code}): {response.text[:200]}"
+        )
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        print(f"Webull token create returned non-JSON: {response.text[:200]}")
+        return None
+
+
+def _token_expiry(data):
+    """Parse a token's absolute expiry into an aware datetime, or None.
+
+    Webull reports milliseconds since epoch; seconds are tolerated in case the
+    field ever changes shape, since guessing wrong by 1000x would either renew
+    constantly or never renew at all.
+    """
+    raw = (data or {}).get("expires")
+    if raw in (None, ""):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+
+    for divisor in (1000.0, 1.0):
+        try:
+            moment = datetime.fromtimestamp(value / divisor, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if 2000 < moment.year < 2100:
+            return moment
     return None
 
 
-async def webullValidate(side, qty, ticker, price):
-    """Validate order via Webull ticker lookup.
-
-    Returns:
-        (True, ""): Ticker is valid and tradeable
-        (False, reason): Ticker not found
-        (None, ""): No credentials
-    """
-    await rate_limiter.wait_if_needed("Webull")
-
-    from .session_manager import session_manager
-
-    webull_session = await session_manager.get_session("Webull")
-    if not webull_session:
-        return (None, "")
-
-    profiles = _session_profiles(webull_session)
-    if not profiles:
-        return (None, "")
-
-    first_error = ""
-    for profile in profiles:
-        wb = profile["client"]
-        try:
-            ticker_id = await asyncio.to_thread(wb.get_ticker, ticker)
-            if ticker_id:
-                quote = await asyncio.to_thread(wb.get_quote, ticker.upper())
-                trade_status = str(quote.get("tradeStatus", "")).upper()
-                if trade_status in {"D", "S", "H", "P"}:
-                    return (
-                        False,
-                        f"Ticker is not currently tradeable on Webull (tradeStatus={trade_status})",
-                    )
-
-                exchange_code = str(quote.get("exchangeCode", "")).upper()
-                is_market_order = not price or str(price).lower() == "market"
-                _OTC_PREFIXES = ("OTC", "PNK", "PINX", "GREY")
-                if is_market_order and exchange_code.startswith(_OTC_PREFIXES):
-                    if _extract_quote_price(quote):
-                        return (True, "")  # webullTrade will auto-convert to limit at current price
-                    return (
-                        False,
-                        f"Webull OTC/Pink Sheet trades require a limit price (exchangeCode={exchange_code}); rerun with --price",
-                    )
-
-                return (True, "")
-        except Exception as e:
-            if not first_error:
-                first_error = str(e).split("\n")[0][:100]
-
-    return (False, first_error or "Ticker not found")
-
-
-def _check_result_allows_order(check_result):
-    if not isinstance(check_result, dict):
-        return (False, "Malformed order-check response")
-
-    if not check_result:
-        # An empty body ({} from a contentless response) is not a clearance —
-        # never let it authorize an unvetted order.
-        return (False, "Empty order-check response — order not verified")
-
-    forward_flag = check_result.get("forward")
-    if forward_flag is False:
-        check_list = check_result.get("checkResultList") or []
-        if check_list and isinstance(check_list, list):
-            first = check_list[0] if isinstance(check_list[0], dict) else {}
-            code = first.get("code", "")
-            msg = first.get("msg", "Order blocked by Webull")
-            return (False, f"{code}: {msg}" if code else str(msg))
-        return (False, str(check_result.get("msg") or "Order blocked by Webull"))
-
-    if forward_flag is None and check_result.get("success") is False:
-        return (False, str(check_result.get("msg") or "Order check failed"))
-
-    return (True, "")
-
-
-def _webull_place_result(status_code, content, payload):
-    """Interpret a Webull place-order HTTP response into a ``{"success", "msg"}``
-    dict (or the confirming payload itself).
-
-    ``content`` is the raw response body (falsy when empty); ``payload`` is the
-    parsed JSON, or ``None`` when the body was empty or unparseable. An empty
-    body is NEVER a success — a real placement returns a JSON payload with an
-    order identifier — so an empty 2xx must not be booked as a filled trade.
-    """
-    if not content:
-        return {
-            "success": False,
-            "msg": f"Empty response from order place (HTTP {status_code}) — order not confirmed",
-        }
-    if payload is None:
-        return {
-            "success": False,
-            "msg": f"Invalid JSON from order place: HTTP {status_code}",
-        }
-    if isinstance(payload, dict):
-        return payload
-    return {"success": False, "msg": "Unexpected order response payload"}
-
-
-def _raw_webull_place_order(wb, account_id, ticker, action, order_type, qty, price):
-    requests = importlib.import_module("requests")
-
-    ticker_id = wb.get_ticker(ticker.upper())
-    if not ticker_id:
-        return {"success": False, "msg": f"Ticker not found: {ticker}"}
-
-    quantity = float(qty) if order_type == "MKT" else int(float(qty))
-    order_data = {
-        "action": action,
-        "comboType": "NORMAL",
-        "orderType": order_type,
-        "outsideRegularTradingHour": False if order_type == "MKT" else True,
-        "quantity": quantity,
-        "serialId": __import__("uuid").uuid4().hex,
-        "tickerId": ticker_id,
-        "timeInForce": "GTC",
-    }
-    if order_type == "LMT":
-        order_data["lmtPrice"] = float(price)
-
-    headers = wb.build_req_headers(include_trade_token=True, include_time=True)
-
-    check_resp = requests.post(
-        wb._urls.check_stock_order(account_id),
-        json=order_data,
-        headers=headers,
-        timeout=wb.timeout,
-    )
-    check_result = check_resp.json() if check_resp.content else {}
-
-    allowed, reason = _check_result_allows_order(check_result)
-    if not allowed:
-        return {"success": False, "msg": reason}
-
-    place_resp = requests.post(
-        wb._urls.place_orders(account_id),
-        json=order_data,
-        headers=headers,
-        timeout=wb.timeout,
-    )
-
-    content = place_resp.content
-    payload = None
-    if content:
-        try:
-            payload = place_resp.json()
-        except ValueError:
-            payload = None
-    return _webull_place_result(place_resp.status_code, content, payload)
-
-
-async def _place_webull_order_with_fallback(
-    wb, account_id, ticker, action, order_type, qty, price
-):
+def _refresh_threshold_days():
+    raw = os.getenv("WEBULL_TOKEN_REFRESH_DAYS") or "3"
     try:
-        if order_type == "MKT":
-            return await asyncio.to_thread(
-                wb.place_order,
-                stock=ticker.upper(),
-                action=action,
-                orderType=order_type,
-                quant=qty,
-            )
-
-        return await asyncio.to_thread(
-            wb.place_order,
-            stock=ticker.upper(),
-            action=action,
-            orderType=order_type,
-            price=float(price),
-            quant=qty,
-        )
-    except KeyError as ke:
-        missing_key = str(ke).strip("'\"")
-        if missing_key != "forward":
-            raise
-
-        return await asyncio.to_thread(
-            _raw_webull_place_order,
-            wb,
-            account_id,
-            ticker,
-            action,
-            order_type,
-            qty,
-            price,
-        )
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        print(f"Invalid WEBULL_TOKEN_REFRESH_DAYS {raw!r}; using 3")
+        return 3.0
 
 
-_WEBULL_NEW_DEVICE_PHRASE = "log in on a new device"
+def _needs_refresh(data):
+    """True when a verified token is close enough to expiry to renew early."""
+    expiry = _token_expiry(data)
+    if expiry is None:
+        return False
+    remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+    return remaining <= _refresh_threshold_days() * 86400
 
-# Webull tiered minimum order size restrictions (reactive — detected from API error codes)
-_WEBULL_MIN_ORDER_TIERS = [
-    ("CANT_TRADE_FOR_PRICE_BETWEEN_001_AND_0099", 1000),   # $0.01–$0.099: min 1000 shares
-    ("CANT_TRADE_FOR_PRICE_BETWEEN_0099_AND_0999", 100),   # $0.10–$0.999: min 100 shares
-]
 
-
-async def _place_order_with_min_adjustment(wb, account_id, ticker, action, order_type, qty, price):
-    """Place a Webull order, automatically handling tiered minimum share requirements.
-
-    Webull enforces minimum order sizes for low-priced stocks:
-      - $0.01–$0.099: minimum 1000 shares
-      - $0.10–$0.999: minimum 100 shares
-
-    When the minimum fires on a BUY, we buy the minimum quantity and sell the excess
-    to net the originally requested quantity.
-
-    Returns:
-        (response, excess_qty): response dict from place_order, and how many excess shares
-        were bought (0 unless the minimum-order workaround fired).
-    Raises:
-        Exception: any error other than a handled minimum-order restriction.
-    """
-    try:
-        response = await _place_webull_order_with_fallback(
-            wb, account_id, ticker, action, order_type, qty, price
-        )
-        return response, 0
-    except Exception as e:
-        if action != "BUY":
-            raise
-
-        err_str = str(e)
-        min_shares = None
-        for error_code, minimum in _WEBULL_MIN_ORDER_TIERS:
-            if error_code in err_str:
-                min_shares = minimum
-                break
-
-        if min_shares is None:
-            raise
-
-        requested = int(float(qty))
-        if requested >= min_shares:
-            raise  # Already at minimum — different issue
-
-        excess_qty = min_shares - requested
+async def _refresh_token(profile, token):
+    response = await _request(
+        "POST", "/openapi/auth/token/refresh", body={"token": token}, profile=profile
+    )
+    if response.status_code != 200:
         print(
-            f"[Webull] {ticker} requires {min_shares} share minimum; "
-            f"buying {min_shares}, will sell {excess_qty} excess to net {requested} shares"
+            f"Webull token refresh failed for {profile['name']} "
+            f"(HTTP {response.status_code}): {response.text[:200]}"
         )
-        await rate_limiter.wait_if_needed("Webull")
-        response = await _place_webull_order_with_fallback(
-            wb, account_id, ticker, action, order_type, min_shares, price
-        )
-        return response, excess_qty
-
-
-async def webullTrade(side, qty, ticker, price):
-    """Execute a trade on Webull.
-
-    Returns:
-        True: Trade executed successfully on at least one account
-        False: Trade failed on all accounts
-        None: No credentials supplied
-    """
-    await rate_limiter.wait_if_needed("Webull")
-
-    from .session_manager import session_manager
-
-    webull_session = await session_manager.get_session("Webull")
-    if not webull_session:
-        print("No Webull credentials supplied, skipping")
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        print(f"Webull token refresh returned non-JSON: {response.text[:200]}")
         return None
 
-    profiles = _session_profiles(webull_session)
 
-    # Auto-trigger browser re-auth if session has no valid profiles or trade token
-    if not profiles or not _has_valid_trade_token(profiles):
-        print("Webull session expired or missing trade token, re-authenticating via browser...")
-        webull_session = await reauth_webull_session(session_manager)
-        if not webull_session:
-            print("Webull browser re-authentication failed, skipping")
-            return None
-        profiles = _session_profiles(webull_session)
+async def _try_refresh(profile, cached):
+    """Renew a near-expiry token, keeping the old one on any doubt.
+
+    Verified live: this endpoint *extends* the existing token rather than
+    issuing a new one -- the token string comes back unchanged with its expiry
+    pushed to 15 days from now, so the window is rolling, not fixed at mint.
+    (Webull's adjacent OAuth and market-data flows do rotate and invalidate;
+    the trade token does not.) The write still only happens on an
+    unambiguously verified response, so a malformed or PENDING reply leaves
+    the working token untouched instead of stranding the session.
+    """
+    refreshed = await _refresh_token(profile, cached["token"])
+    if not refreshed or not refreshed.get("token"):
+        print(
+            f"Keeping existing Webull token for {profile['name']} "
+            "(refresh did not return a token)"
+        )
+        return cached["token"]
+
+    if refreshed.get("status") != "NORMAL":
+        print(
+            f"Keeping existing Webull token for {profile['name']} "
+            f"(refresh returned status {refreshed.get('status')!r})"
+        )
+        return cached["token"]
+
+    _save_token(profile, refreshed)
+    expiry = _token_expiry(refreshed)
+    when = expiry.date().isoformat() if expiry else "unknown"
+    print(f"✓ Refreshed Webull token for {profile['name']} (now expires {when})")
+    return refreshed["token"]
+
+
+async def _check_token(profile, token):
+    response = await _request(
+        "POST", "/openapi/auth/token/check", body={"token": token}, profile=profile
+    )
+    if response.status_code != 200:
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+async def ensure_token(profile=None, interactive=True):
+    """Return a verified trade token for one profile, minting one if needed.
+
+    A cached NORMAL token is returned as-is. Otherwise a new token is created,
+    which sends an SMS to the phone on that Webull login; the operator confirms
+    it in the app under Menu -> Messages -> OpenAPI Notifications. Polls until
+    verified or the 5-minute server-side window expires.
+    """
+    if profile is None:
+        profile = _first_profile()
+    if not profile:
+        return None
+
+    cached = _load_token(profile)
+    if cached and cached.get("status") == "NORMAL":
+        # Renew before the 15-day expiry rather than after, so a lapse never
+        # costs an SMS round-trip mid-sweep.
+        if _needs_refresh(cached):
+            return await _try_refresh(profile, cached)
+        return cached["token"]
+
+    created = await _create_token(profile, cached.get("token") if cached else None)
+    if not created or not created.get("token"):
+        return None
+
+    if created.get("status") == "NORMAL":
+        _save_token(profile, created)
+        return created["token"]
+
+    if not interactive:
+        print(
+            f"Webull profile {profile['name']!r} needs token verification; "
+            "run `./stockshotgun webull-token`."
+        )
+        return None
+
+    print(
+        f"\nWebull sent a verification code by SMS for profile "
+        f"{profile['name']!r}.\n"
+        "Open the Webull app -> Menu -> Messages -> OpenAPI Notifications and "
+        "enter it.\nWaiting for verification (expires in 5 minutes)..."
+    )
+
+    deadline = time.monotonic() + _VERIFY_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        await asyncio.sleep(_VERIFY_POLL_SECONDS)
+        checked = await _check_token(profile, created["token"])
+        if checked and checked.get("status") == "NORMAL":
+            _save_token(profile, checked)
+            print(f"✓ Webull token verified for {profile['name']}")
+            return checked["token"]
+
+    print(
+        f"✗ Webull token for {profile['name']} was not verified in time; "
+        "re-run to try again."
+    )
+    return None
+
+
+async def ensure_all_tokens(interactive=True):
+    """Mint/verify a token for every configured profile. Returns per-profile ok."""
+    results = {}
+    for profile in load_profiles():
+        token = await ensure_token(profile, interactive=interactive)
+        results[profile["name"]] = bool(token)
+    return results
+
+
+async def _fetch_accounts(profile, token):
+    """Return a list of account IDs for one profile, or None on failure."""
+    cache_key = f"webull_accounts_{profile['region']}_{profile['app_key']}"
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    response = await _request(
+        "GET",
+        "/openapi/account/list",
+        query={},
+        access_token=token,
+        profile=profile,
+    )
+    if response.status_code != 200:
+        print(
+            f"Error listing Webull accounts for {profile['name']} "
+            f"(HTTP {response.status_code}): {response.text[:200]}"
+        )
+        return None
+
+    try:
+        payload = response.json()
+    except ValueError:
+        print(f"Unexpected Webull account response: {response.text[:200]}")
+        return None
+
+    # The endpoint has shipped both a bare list and a wrapped object.
+    records = (
+        payload
+        if isinstance(payload, list)
+        else payload.get("data") or payload.get("accounts")
+    )
+    if not isinstance(records, list):
+        print(f"Unexpected Webull account payload shape: {str(payload)[:200]}")
+        return None
+
+    account_ids = []
+    for record in records:
+        if isinstance(record, dict):
+            account_id = record.get("account_id") or record.get("accountId")
+            if account_id:
+                account_ids.append(str(account_id))
+        elif record:
+            account_ids.append(str(record))
+
+    api_cache.set(cache_key, account_ids)
+    return account_ids
+
+
+async def get_webull_session(session_manager):
+    """Initialize every configured Webull login and cache its account list."""
+    if "webull" not in session_manager._initialized:
+        profiles = load_profiles()
         if not profiles:
-            print("No Webull profiles after re-authentication, skipping")
-            return None
-
-    success_count = 0
-    failure_count = 0
-
-    # Map side to action
-    action = "BUY" if side.lower() == "buy" else "SELL"
-
-    # For market orders, try to auto-derive a limit price.
-    # Webull requires limit orders for OTC/Pink Sheet stocks; auto-conversion
-    # avoids the "Inner server error" that market orders produce on those stocks.
-    effective_price = price
-    if not price and profiles:
-        try:
-            await rate_limiter.wait_if_needed("Webull")
-            quote = await asyncio.to_thread(profiles[0]["client"].get_quote, ticker.upper())
-            derived = _extract_quote_price(quote)
-            if derived:
-                effective_price = derived
-                print(f"[Webull] Market order auto-converted to limit at ${float(derived):.4f} (ask/close)")
-        except Exception:
-            pass  # Fall through to market order
-
-    order_type = "LMT" if effective_price else "MKT"
-
-    for profile in profiles:
-        wb = profile["client"]
-        profile_name = profile.get("name", "default")
-        accounts = profile.get("accounts", [])
-
-        trade_token = getattr(wb, "_trade_token", "")
-        if not str(trade_token).strip():
-            print(
-                f"Skipping Webull profile {profile_name}: no trade token. Add trading_pin to the profile in WEBULL_PROFILES."
-            )
-            failure_count += max(1, len(accounts))
-            continue
-
-        for account in accounts:
-            account_id = account["account_id"]
-            try:
-                await asyncio.to_thread(wb.set_account_id, account_id)
-                await rate_limiter.wait_if_needed("Webull")
-
+            session_manager.sessions["webull"] = None
+        else:
+            ready = []
+            for profile in profiles:
                 try:
-                    response, excess_qty = await _place_order_with_min_adjustment(
-                        wb, account_id, ticker, action, order_type, qty, effective_price
-                    )
-                except KeyError as ke:
-                    print(
-                        f"⚠ Webull API error for {ticker} on profile {profile_name} account {account_id}"
-                    )
-                    print(
-                        "  The stock might not be tradeable, or there's an issue with the order"
-                    )
-                    print(f"  Library error: Missing key '{ke}'")
-                    failure_count += 1
-                    continue
-                except Exception as order_error:
-                    err_str = str(order_error)
-                    if _WEBULL_NEW_DEVICE_PHRASE in err_str:
+                    token = await ensure_token(profile, interactive=False)
+                    if not token:
                         print(
-                            f"[Webull] Device not authorized for profile {profile_name}. "
-                            f"Ensure WEBULL_DID is set in .env (capture it from the Chrome extension). "
-                            f"Skipping remaining accounts for this profile."
+                            f"✗ Webull profile {profile['name']} has no verified "
+                            "token (run `./stockshotgun webull-token`)"
                         )
-                        failure_count += len(accounts)
-                        break  # skip remaining accounts — same device issue
-                    print(
-                        f"Error placing order for {ticker} on Webull profile {profile_name} account {account_id}: {err_str}"
-                    )
-                    traceback.print_exc()
-                    failure_count += 1
-                    continue
+                        continue
 
-                if response and response.get("success"):
-                    action_str = "Bought" if side.lower() == "buy" else "Sold"
-                    if not price and effective_price:
-                        order_type_str = f"auto-limit @ ${float(effective_price):.4f}"
-                    elif effective_price:
-                        order_type_str = f"limit @ ${effective_price}"
-                    else:
-                        order_type_str = "market"
-                    print(
-                        f"{action_str} {format_qty(qty)} shares of {ticker} on Webull profile {profile_name} account {account_id} ({order_type_str})"
-                    )
-                    success_count += 1
+                    accounts = await _fetch_accounts(profile, token)
+                    if accounts is None:
+                        continue
 
-                    if excess_qty > 0:
-                        try:
-                            sell_resp = await _place_webull_order_with_fallback(
-                                wb, account_id, ticker, "SELL", "LMT", excess_qty, effective_price
-                            )
-                            if sell_resp and sell_resp.get("success"):
-                                print(
-                                    f"  ↩ Sold {excess_qty} excess {ticker} shares on {profile_name} account {account_id}"
-                                )
-                            else:
-                                sell_err = (sell_resp.get("msg", "Unknown error") if sell_resp else "No response")
-                                print(
-                                    f"  ⚠ EXCESS SELL FAILED for {ticker} on {profile_name} account {account_id}: {sell_err}"
-                                )
-                                print(f"    ⚠ Manual action required: sell {excess_qty} shares of {ticker}")
-                        except Exception as sell_e:
-                            print(
-                                f"  ⚠ EXCESS SELL ERROR for {ticker} on {profile_name} account {account_id}: {sell_e}"
-                            )
-                            print(f"    ⚠ Manual action required: sell {excess_qty} shares of {ticker}")
-                else:
-                    error_msg = (
-                        response.get("msg", "Unknown error")
-                        if response
-                        else "No response"
-                    )
-                    if _WEBULL_NEW_DEVICE_PHRASE in error_msg:
-                        print(
-                            f"[Webull] Device not authorized for profile {profile_name}. "
-                            f"Ensure WEBULL_DID is set in .env (capture it from the Chrome extension). "
-                            f"Skipping remaining accounts for this profile."
-                        )
-                        failure_count += len(accounts)
-                        break  # skip remaining accounts — same device issue
-                    print(
-                        f"Failed to place order for {ticker} on Webull profile {profile_name} account {account_id}: {error_msg}"
-                    )
-                    failure_count += 1
+                    allowlist = profile.get("account_ids") or []
+                    if allowlist:
+                        accounts = [a for a in accounts if a in allowlist]
 
-            except Exception as e:
+                    ready.append(
+                        {
+                            "name": profile["name"],
+                            "token": token,
+                            "account_ids": accounts,
+                            "profile": profile,
+                        }
+                    )
+                except Exception as e:
+                    print(f"✗ Error initializing Webull profile {profile['name']}: {e}")
+
+            if not ready:
+                session_manager.sessions["webull"] = None
+            else:
+                total_accounts = sum(len(p["account_ids"]) for p in ready)
+                session_manager.sessions["webull"] = {
+                    "profiles": ready,
+                    # Flat view so single-profile callers keep working.
+                    "token": ready[0]["token"],
+                    "account_ids": [
+                        account for p in ready for account in p["account_ids"]
+                    ],
+                }
+                plural = "s" if total_accounts != 1 else ""
+                profile_note = f" across {len(ready)} profiles" if len(ready) > 1 else ""
                 print(
-                    f"Error placing order for {ticker} on Webull profile {profile_name} account {account_id}: {str(e)}"
+                    f"✓ Webull OpenAPI initialized "
+                    f"({total_accounts} account{plural}{profile_note})"
                 )
-                traceback.print_exc()
-                failure_count += 1
 
-    return success_count > 0
+        session_manager._initialized.add("webull")
+
+    return session_manager.sessions.get("webull")
 
 
-def _parse_webull_position(position, ticker=None):
+def _session_profiles(session):
+    """Normalize a session into a list of profile entries."""
+    if not session:
+        return []
+    profiles = session.get("profiles")
+    if profiles:
+        return profiles
+    # Defensive: a hand-built single-profile session payload.
+    return [
+        {
+            "name": "default",
+            "token": session.get("token"),
+            "account_ids": session.get("account_ids", []),
+            "profile": _first_profile(),
+        }
+    ]
+
+
+def _holdings_key(entry, account_id, multi_profile):
+    """Key holdings by account, disambiguated by profile when there are many.
+
+    The CLI and TUI renderers already split a ``profile:account`` key, so a
+    multi-login setup shows which login an account belongs to without any
+    renderer change.
     """
-    Parse a Webull position from either v1 or v2 API format.
+    if multi_profile:
+        return f"{entry['name']}:{account_id}"
+    return account_id
 
-    Args:
-        position: Position dict from Webull API (v1 or v2 format)
-        ticker: Optional ticker symbol to filter by
 
-    Returns:
-        Dict with keys: symbol, quantity, cost_basis, current_value, or None if invalid/filtered
-    """
-    # Detect API version by checking for v1 format marker
-    has_ticker = "ticker" in position and isinstance(position.get("ticker"), dict)
-    has_items = "items" in position and isinstance(position.get("items"), list)
-
-    if has_ticker:
-        # v1 format: flat structure with ticker object
-        symbol = position.get("ticker", {}).get("symbol", "")
-        quantity = float(position.get("position", 0))
-        market_value = float(position.get("marketValue", 0))
-        cost_basis = float(position.get("costBasis", market_value))
-
-    elif has_items:
-        # v2 format: nested items array with lot-level detail
-        items = position.get("items", [])
-        if not items:
-            return None
-
-        # Extract symbol from first item (all items should have same symbol)
-        symbol = items[0].get("symbol", "")
-        if not symbol:
-            return None
-
-        # Aggregate quantities, cost basis, and unrealized P&L across all items (lots)
-        total_quantity = 0.0
-        total_cost = 0.0
-        total_unrealized_pl = 0.0
-
-        for item in items:
-            # v2 uses strings for numeric values
-            item_quantity = float(item.get("quantity", "0") or "0")
-            item_cost_price = float(item.get("cost_price", "0") or "0")
-            item_unrealized_pl = float(item.get("unrealized_profit_loss", "0") or "0")
-
-            total_quantity += item_quantity
-            total_cost += item_cost_price * item_quantity  # Weighted cost basis
-            total_unrealized_pl += item_unrealized_pl
-
-        quantity = total_quantity
-        cost_basis = total_cost if total_quantity > 0 else 0.0
-        # Calculate market value: cost_basis + unrealized_profit_loss
-        market_value = cost_basis + total_unrealized_pl
-
-    else:
-        # Unknown format - skip this position
+def _parse_position(position, ticker=None):
+    """Normalize one Webull OpenAPI position record."""
+    if not isinstance(position, dict):
         return None
 
-    # Skip zero quantity positions
-    if quantity <= 0:
+    symbol = position.get("symbol") or position.get("ticker")
+    if not symbol:
+        return None
+    if ticker and str(symbol).upper() != str(ticker).upper():
         return None
 
-    # Filter by ticker if specified
-    if ticker and symbol.upper() != ticker.upper():
-        return None
+    def _number(*keys):
+        for key in keys:
+            value = position.get(key)
+            if value in (None, ""):
+                continue
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+        return 0.0
 
     return {
-        "symbol": symbol,
-        "quantity": quantity,
-        "cost_basis": cost_basis,
-        "current_value": market_value,
+        "symbol": str(symbol).upper(),
+        "quantity": _number("quantity", "position", "qty"),
+        "price": _number("last_price", "lastPrice", "market_price"),
+        # Webull reports both directly, so pass them through rather than
+        # letting the renderer re-derive value as price * quantity.
+        "cost_basis": _number("cost", "cost_price"),
+        "current_value": _number("market_value", "marketValue"),
     }
 
 
 async def webullGetHoldings(ticker=None):
-    """Get holdings from Webull."""
-    await rate_limiter.wait_if_needed("Webull")
-
+    """Get holdings across every configured Webull login."""
     from .session_manager import session_manager
 
-    webull_session = await session_manager.get_session("Webull")
-    if not webull_session:
+    session = await session_manager.get_session(BROKER_NAME)
+    if not session:
         print("No Webull credentials supplied, skipping")
         return None
 
-    profiles = _session_profiles(webull_session)
+    entries = _session_profiles(session)
+    if not entries:
+        print("No Webull accounts found.")
+        return None
+    multi_profile = len(entries) > 1
 
-    # Auto-trigger browser re-auth if session has no valid profiles or trade token
-    if not profiles or not _has_valid_trade_token(profiles):
-        print("Webull session expired or missing trade token, re-authenticating via browser...")
-        webull_session = await reauth_webull_session(session_manager)
-        if not webull_session:
-            print("Webull browser re-authentication failed, skipping")
-            return None
-        profiles = _session_profiles(webull_session)
-        if not profiles:
-            print("No Webull profiles after re-authentication, skipping")
-            return None
-
-    try:
-        holdings_data = {}
-
-        multiple_profiles = len(profiles) > 1
-        for profile in profiles:
-            wb = profile["client"]
-            profile_name = profile.get("name", "default")
-            accounts = profile.get("accounts", [])
-
-            for account in accounts:
-                account_id = account["account_id"]
-                account_key = (
-                    f"{profile_name}:{account_id}" if multiple_profiles else account_id
+    holdings_data = {}
+    for entry in entries:
+        for account_id in entry.get("account_ids", []):
+            response = await _request(
+                "GET",
+                "/openapi/assets/positions",
+                query={"account_id": account_id},
+                access_token=entry["token"],
+                profile=entry.get("profile"),
+            )
+            if response.status_code != 200:
+                print(
+                    f"Error getting Webull positions for {account_id} "
+                    f"(HTTP {response.status_code}): {response.text[:200]}"
                 )
-
-                try:
-                    await asyncio.to_thread(wb.set_account_id, account_id)
-
-                    positions = None
-
-                    try:
-                        positions = await asyncio.to_thread(wb.get_positions)
-                    except (KeyError, AttributeError, TypeError) as e:
-                        try:
-                            positions = await asyncio.to_thread(
-                                wb.get_positions, v2=True
-                            )
-                        except Exception as v2_error:
-                            print(
-                                f"⚠ Both v1 and v2 get_positions failed for profile {profile_name} account {account_id}"
-                            )
-                            print(f"  v1 error: {type(e).__name__}: {e}")
-                            print(f"  v2 error: {type(v2_error).__name__}: {v2_error}")
-                            positions = None
-
-                    if not positions:
-                        holdings_data[account_key] = []
-                        continue
-
-                    formatted_positions = []
-
-                    for position in positions:
-                        parsed = _parse_webull_position(position, ticker)
-                        if parsed:
-                            formatted_positions.append(parsed)
-
-                    holdings_data[account_key] = formatted_positions
-
-                except Exception as e:
-                    print(
-                        f"Error getting holdings for Webull profile {profile_name} account {account_id}: {str(e)}"
-                    )
-                    traceback.print_exc()
-                    holdings_data[account_key] = []
-
-        return holdings_data if holdings_data else None
-
-    except Exception as e:
-        print(f"Error getting Webull holdings: {str(e)}")
-        traceback.print_exc()
-        return None
-
-
-def _try_trade_token(wb, trading_pin):
-    """Attempt to obtain a trade token with diagnostic response capture.
-
-    Replicates the webull library's get_trade_token logic but captures
-    the full API response for diagnostics on failure.
-
-    Returns (success: bool, response_body: dict | None).
-    """
-    _requests = importlib.import_module("requests")
-
-    headers = wb.build_req_headers()
-    salted = ("wl_app-a&b@!423^" + trading_pin).encode("utf-8")
-    data = {"pwd": hashlib.md5(salted).hexdigest()}
-    url = wb._urls.trade_token()
-    try:
-        resp = _requests.post(url, json=data, headers=headers, timeout=wb.timeout)
-        result = resp.json()
-    except Exception:
-        return False, None
-    if "tradeToken" in result:
-        wb._trade_token = result["tradeToken"]
-        return True, result
-    return False, result
-
-
-async def _obtain_trade_token(wb, trading_pin, profile_name):
-    """Obtain a trade token, retrying once after a token refresh on failure."""
-    ok, body = await asyncio.to_thread(_try_trade_token, wb, trading_pin)
-    if ok:
-        return True
-
-    print(
-        f"[Webull] Trade token request failed for profile {profile_name}, "
-        f"attempting token refresh..."
-    )
-    if body:
-        print(f"[Webull] Trade token API response: {body}")
-
-    try:
-        refresh_result = await asyncio.to_thread(wb.refresh_login)
-        if refresh_result.get("accessToken"):
-            print(f"[Webull] Token refresh succeeded for profile {profile_name}, retrying trade token...")
-            ok2, body2 = await asyncio.to_thread(_try_trade_token, wb, trading_pin)
-            if ok2:
-                return True
-            print(
-                f"⚠ Trade token still failed after refresh for profile {profile_name}"
-            )
-            if body2:
-                print(f"[Webull] Trade token API response (post-refresh): {body2}")
-        else:
-            print(
-                f"⚠ Token refresh did not return new access token for profile {profile_name}: {refresh_result}"
-            )
-    except Exception as refresh_err:
-        print(
-            f"⚠ Token refresh failed for profile {profile_name}: {refresh_err}"
-        )
-
-    return False
-
-
-async def get_webull_session(session_manager):
-    if "webull" in session_manager._initialized:
-        return session_manager.sessions.get("webull")
-
-    profiles = _load_webull_profiles_from_env()
-    if not profiles:
-        session_manager.sessions["webull"] = None
-        session_manager._initialized.add("webull")
-        return None
-
-    initialized_profiles = []
-
-    try:
-        webull_module = importlib.import_module("webull")
-        webull_factory = getattr(webull_module, "webull")
-
-        for raw_profile in profiles:
-            profile_name = raw_profile.get("name", "default")
-            access_token = raw_profile.get("access_token", "")
-            refresh_token = raw_profile.get("refresh_token", "")
-            uuid = raw_profile.get("uuid", "")
-            account_ids = list(raw_profile.get("account_ids", []))
-            device_id = raw_profile.get("device_id", "")
-            username = raw_profile.get("username", "")
-            password = raw_profile.get("password", "")
-            trading_pin = raw_profile.get("trading_pin", "")
-
-            has_token_creds = all([access_token, refresh_token, uuid])
-            has_login_creds = all([username, password])
-
-            if not has_token_creds and not has_login_creds:
-                print(f"⚠ Skipping Webull profile {profile_name}: missing credentials")
                 continue
 
-            wb = webull_factory()
-
-            if device_id:
-                did_setter = getattr(wb, "set_did", None)
-                if did_setter is None:
-                    did_setter = getattr(wb, "_set_did", None)
-                if did_setter is not None:
-                    await asyncio.to_thread(did_setter, device_id)
-                elif hasattr(wb, "_did"):
-                    wb._did = device_id
-
-            if not has_token_creds and has_login_creds:
-                try:
-                    from setup import _capture_webull_tokens_with_zendriver  # type: ignore[import-untyped]
-
-                    print(
-                        f"Attempting Zendriver Webull token capture for profile {profile_name}..."
-                    )
-                    captured = (
-                        await _capture_webull_tokens_with_zendriver(username, password)
-                        or {}
-                    )
-
-                    captured_access = str(captured.get("access_token", "")).strip()
-                    captured_refresh = str(captured.get("refresh_token", "")).strip()
-                    captured_uuid = str(captured.get("uuid", "")).strip()
-                    captured_did = str(captured.get("device_id", "")).strip()
-                    captured_accounts = _normalize_account_ids(
-                        captured.get("account_ids") or []
-                    )
-
-                    if captured_access and captured_refresh and captured_uuid:
-                        access_token = captured_access
-                        refresh_token = captured_refresh
-                        uuid = captured_uuid
-                        has_token_creds = True
-
-                        if captured_did:
-                            device_id = captured_did
-                            did_setter = getattr(wb, "set_did", None)
-                            if did_setter is None:
-                                did_setter = getattr(wb, "_set_did", None)
-                            if did_setter is not None:
-                                await asyncio.to_thread(did_setter, device_id)
-                            elif hasattr(wb, "_did"):
-                                wb._did = device_id
-
-                        if captured_accounts and not account_ids:
-                            account_ids = captured_accounts
-
-                        print(
-                            f"✓ Zendriver capture produced Webull token credentials for profile {profile_name}"
-                        )
-                    else:
-                        print(
-                            f"⚠ Zendriver capture did not return complete token credentials for profile {profile_name}"
-                        )
-                except Exception as capture_error:
-                    print(
-                        f"⚠ Zendriver token capture failed for profile {profile_name}: {capture_error}"
-                    )
-
-            if has_token_creds:
-                print(
-                    f"Using pre-obtained Webull credentials (api_login) for profile {profile_name}..."
-                )
-                await asyncio.to_thread(
-                    wb.api_login,
-                    access_token=access_token,
-                    refresh_token=refresh_token,
-                    token_expire="2099-01-01T00:00:00.000+0000",
-                    uuid=uuid,
-                )
-                if account_ids:
-                    wb._account_id = account_ids[0]
-            else:
-                print(
-                    f"⚠ Using traditional login for Webull profile {profile_name} (likely to fail due to Webull API changes)"
-                )
-                await asyncio.to_thread(wb.login, username, password)
-
-            if trading_pin:
-                if not device_id:
-                    print(
-                        f"⚠ No WEBULL_DID set for profile {profile_name} — "
-                        f"trade token may fail without a valid device ID"
-                    )
-                try:
-                    trade_token_ok = await _obtain_trade_token(
-                        wb, trading_pin, profile_name
-                    )
-                    if not trade_token_ok:
-                        print(
-                            f"⚠ WEBULL_TRADING_PIN was provided but trade token retrieval failed for profile {profile_name}. "
-                            f"Trading will be disabled for this profile."
-                        )
-                except Exception as pin_error:
-                    print(
-                        f"⚠ Failed to set Webull trade token for profile {profile_name}: {pin_error}"
-                    )
-
-            accounts = []
-            if account_ids:
-                print(
-                    f"Using {len(account_ids)} provided account ID(s) for profile {profile_name}"
-                )
-                for idx, aid in enumerate(account_ids):
-                    accounts.append({"account_id": aid, "index": idx})
-
-                print(
-                    f"Attempting to discover additional accounts for profile {profile_name}..."
-                )
-                existing_ids = [acc["account_id"] for acc in accounts]
-                discovered = await _discover_accounts(
-                    wb,
-                    start_index=0,
-                    existing_account_ids=existing_ids,
-                )
-
-                for account in discovered:
-                    account["index"] = len(accounts)
-                    accounts.append(account)
-                    print(
-                        f"  + Discovered additional account for {profile_name}: {account['account_id']}"
-                    )
-            else:
-                accounts = await _discover_accounts(wb)
-
-            if not accounts:
-                print(f"⚠ No Webull accounts found for profile {profile_name}")
+            try:
+                payload = response.json()
+            except ValueError:
+                print(f"Error parsing Webull positions for {account_id}")
                 continue
 
-            initialized_profiles.append(
-                {
-                    "name": profile_name,
-                    "client": wb,
-                    "accounts": accounts,
-                }
-            )
+            if isinstance(payload, list):
+                records = payload
+            elif isinstance(payload, dict):
+                records = payload.get("positions") or payload.get("data") or []
+            else:
+                records = []
 
-        if not initialized_profiles:
-            raise Exception("No Webull profiles could be initialized")
+            parsed = [p for p in (_parse_position(r, ticker) for r in records) if p]
+            holdings_data[_holdings_key(entry, account_id, multi_profile)] = parsed
 
-        merged_accounts = []
-        for profile in initialized_profiles:
-            merged_accounts.extend(profile["accounts"])
+    return holdings_data
 
-        session_manager.sessions["webull"] = {
-            "profiles": initialized_profiles,
-            "client": initialized_profiles[0]["client"],
-            "accounts": merged_accounts,
+
+def _build_order(side, qty, ticker, price, profile=None):
+    """Build one ``new_orders`` entry for a simple US equity order."""
+    order = {
+        "client_order_id": uuid.uuid4().hex,
+        "combo_type": "NORMAL",
+        "instrument_type": "EQUITY",
+        "entrust_type": "QTY",
+        "support_trading_session": _trading_session(bool(price), profile),
+        "symbol": str(ticker).upper(),
+        "market": "US",
+        "side": str(side).upper(),
+        "order_type": "LIMIT" if price else "MARKET",
+        "time_in_force": "DAY",
+        "quantity": format_qty(qty),
+    }
+    if price:
+        order["limit_price"] = str(price)
+    return order
+
+
+async def webullValidate(side, qty, ticker, price):
+    """Pre-flight a ticker via the order preview endpoint on the first login."""
+    from .session_manager import session_manager
+
+    session = await session_manager.get_session(BROKER_NAME)
+    if not session:
+        return (None, "")
+
+    entries = _session_profiles(session)
+    entry = next((e for e in entries if e.get("account_ids")), None)
+    if not entry:
+        return (None, "")
+
+    try:
+        profile = entry.get("profile")
+        body = {
+            "account_id": entry["account_ids"][0],
+            "new_orders": [_build_order(side, qty, ticker, price, profile)],
         }
-
-        total_accounts = sum(
-            len(profile["accounts"]) for profile in initialized_profiles
+        response = await _request(
+            "POST",
+            "/openapi/trade/order/preview",
+            body=body,
+            access_token=entry["token"],
+            extra_headers={"category": "US_EQUITY"},
+            profile=profile,
         )
-        print(
-            f"✓ Webull session initialized ({len(initialized_profiles)} profile(s), {total_accounts} account(s))"
-        )
+        if response.status_code != 200:
+            return (False, f"Preview failed (HTTP {response.status_code})")
 
+        payload = response.json()
+        if isinstance(payload, dict) and payload.get("error_code"):
+            return (False, str(payload.get("message") or payload["error_code"])[:100])
+        return (True, "")
     except Exception as e:
-        print(f"✗ Failed to initialize Webull session: {e}")
-        traceback.print_exc()
-        session_manager.sessions["webull"] = None
-
-    session_manager._initialized.add("webull")
-    return session_manager.sessions.get("webull")
+        return (False, str(e).split("\n")[0][:100])
 
 
-async def reauth_webull_session(session_manager):
-    """Re-authenticate Webull via Zendriver browser capture when tokens are expired.
+async def webullTrade(side, qty, ticker, price):
+    """Execute a trade on every account of every configured Webull login."""
+    from .session_manager import session_manager
 
-    Opens a browser to capture fresh tokens, then re-initializes the session
-    with trade token support.
-    """
-    from setup import _capture_webull_tokens_with_zendriver  # type: ignore[import-untyped]
-
-    profiles = _load_webull_profiles_from_env()
-    if not profiles:
-        print("⚠ No Webull profiles configured")
+    session = await session_manager.get_session(BROKER_NAME)
+    if not session:
+        print("No Webull credentials supplied, skipping")
         return None
 
-    profile = profiles[0]
-    username = profile.get("username", "")
-    password = profile.get("password", "")
-    trading_pin = profile.get("trading_pin", "")
-
-    print(f"Opening browser for Webull re-authentication ({profile['name']})...")
-    captured = await _capture_webull_tokens_with_zendriver(username, password) or {}
-
-    access_token = str(captured.get("access_token", "")).strip()
-    refresh_token = str(captured.get("refresh_token", "")).strip()
-    uuid = str(captured.get("uuid", "")).strip()
-    device_id = str(captured.get("device_id", "")).strip()
-    captured_accounts = _normalize_account_ids(captured.get("account_ids") or [])
-
-    print(
-        f"[Webull reauth] Captured: access_token={'yes' if access_token else 'NO'}, "
-        f"refresh_token={'yes' if refresh_token else 'NO'}, "
-        f"uuid={'yes' if uuid else 'NO'}, "
-        f"device_id={'yes' if device_id else 'NO'}, "
-        f"accounts={len(captured_accounts)}"
-    )
-
-    if not all([access_token, refresh_token, uuid]):
-        print("⚠ Zendriver capture did not return complete token credentials")
+    entries = _session_profiles(session)
+    if not any(entry.get("account_ids") for entry in entries):
+        print("No Webull accounts found.")
         return None
 
-    webull_module = importlib.import_module("webull")
-    webull_factory = getattr(webull_module, "webull")
-    wb = webull_factory()
+    multi_profile = len(entries) > 1
+    success_count = 0
+    for entry in entries:
+        profile = entry.get("profile")
+        label = f"{entry['name']}:" if multi_profile else ""
+        for account_id in entry.get("account_ids", []):
+            try:
+                body = {
+                    "account_id": account_id,
+                    "new_orders": [_build_order(side, qty, ticker, price, profile)],
+                }
+                response = await _request(
+                    "POST",
+                    "/openapi/trade/order/place",
+                    body=body,
+                    access_token=entry["token"],
+                    extra_headers={"category": "US_EQUITY"},
+                    profile=profile,
+                )
 
-    if device_id:
-        did_setter = getattr(wb, "set_did", None) or getattr(wb, "_set_did", None)
-        if did_setter is not None:
-            await asyncio.to_thread(did_setter, device_id)
-        elif hasattr(wb, "_did"):
-            wb._did = device_id
+                if response.status_code != 200:
+                    print(
+                        f"Error placing Webull order on {label}{account_id} "
+                        f"(HTTP {response.status_code}): {response.text[:200]}"
+                    )
+                    continue
 
-    await asyncio.to_thread(
-        wb.api_login,
-        access_token=access_token,
-        refresh_token=refresh_token,
-        token_expire="2099-01-01T00:00:00.000+0000",
-        uuid=uuid,
-    )
+                payload = response.json()
+                if isinstance(payload, dict) and payload.get("error_code"):
+                    print(
+                        f"Webull rejected order on {label}{account_id}: "
+                        f"{payload.get('message') or payload['error_code']}"
+                    )
+                    continue
 
-    account_ids = captured_accounts or _normalize_account_ids(profile.get("account_ids") or [])
-    if account_ids:
-        wb._account_id = account_ids[0]
+                action = "Bought" if str(side).lower() == "buy" else "Sold"
+                print(
+                    f"{action} {format_qty(qty)} {ticker} on Webull "
+                    f"account {label}{account_id}"
+                )
+                success_count += 1
+            except Exception as e:
+                print(
+                    f"Error trading {ticker} on Webull account "
+                    f"{label}{account_id}: {e}"
+                )
 
-    # Obtain trade token
-    trade_ok = False
-    if trading_pin:
-        trade_ok = await _obtain_trade_token(wb, trading_pin, profile["name"])
-
-    if not trade_ok:
-        print(f"⚠ Webull re-auth: session created but trade token failed")
-        return None
-
-    # Discover accounts
-    accounts = []
-    if account_ids:
-        for idx, aid in enumerate(account_ids):
-            accounts.append({"account_id": aid, "index": idx})
-        existing_ids = [acc["account_id"] for acc in accounts]
-        discovered = await _discover_accounts(wb, start_index=0, existing_account_ids=existing_ids)
-        for account in discovered:
-            account["index"] = len(accounts)
-            accounts.append(account)
-    else:
-        accounts = await _discover_accounts(wb)
-
-    if not accounts:
-        print(f"⚠ Webull re-auth: no accounts found")
-        return None
-
-    new_profile = {
-        "name": profile["name"],
-        "client": wb,
-        "accounts": accounts,
-    }
-
-    session_manager.sessions["webull"] = {
-        "profiles": [new_profile],
-        "client": wb,
-        "accounts": accounts,
-    }
-
-    print(f"✓ Webull re-authenticated ({len(accounts)} account(s), trade token active)")
-    return session_manager.sessions["webull"]
+    return success_count > 0

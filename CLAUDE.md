@@ -318,7 +318,7 @@ The following 13 brokers are currently integrated and enabled (canonical order =
 | **BBAE** | Username/Password | `BBAE_USER`, `BBAE_PASS` | May require CAPTCHA/OTP |
 | **DSPAC** | Username/Password | `DSPAC_USER`, `DSPAC_PASS` | May require CAPTCHA/OTP |
 | **SoFi** | Username/Password | `SOFI_USER`, `SOFI_PASS`, optional: `SOFI_TOTP` | `curl_cffi` with `impersonate="chrome"` (TLS fingerprint), no SDK |
-| **Webull** | Pre-obtained credentials | `WEBULL_PROFILES` (JSON, multi-profile) | Chrome extension required (see Notes); configure via `./stockshotgun setup` |
+| **Webull** | Official OpenAPI (signed key) | `WEBULL_APP_KEY`, `WEBULL_APP_SECRET` (or `WEBULL_PROFILES` JSON for multiple logins), optional: `WEBULL_API_REGION`, `WEBULL_API_ACCOUNT_IDS`, `WEBULL_TRADING_SESSION`, `WEBULL_TOKEN_REFRESH_DAYS` | Needs a verified trade token per login: `./stockshotgun webull-token` |
 | **Wells Fargo** | Browser automation | `WELLSFARGO_USER`, `WELLSFARGO_PASS`, optional: `WELLSFARGO_PHONE_SUFFIX` | Zendriver; may need manual CAPTCHA |
 | **Chase** | Browser automation | `CHASE_USER`, `CHASE_PASS` | Zendriver via `browser_utils`; `ChaseClient` class pattern |
 
@@ -454,7 +454,6 @@ Broker-specific SDKs:
 - **robin-stocks** (3.4.0) - Robinhood API wrapper
 - **bbae-invest-api** (0.1.5) - BBAE broker API
 - **dspac-invest-api** (0.1.4) - DSPAC broker API
-- **webull** (git pin) - Webull API (custom fork for api_login support)
 
 ## Notes
 
@@ -467,14 +466,53 @@ Broker-specific SDKs:
 - **Fennel**: Uses personal access tokens from their dashboard, not email/password authentication
 - **BBAE/DSPAC**: Both are Redbridge Securities brokers sharing one implementation via `src/brokers/_redbridge_broker.py`'s `make_redbridge_broker` factory — fix one and both get it. May require CAPTCHA or OTP codes during initial login
 - **Schwab**: Uses OAuth with token persistence in `tokens/` directory
-- **Webull**: Due to Webull API changes (Sept 2025), traditional username/password login is broken. Instead, use pre-obtained credentials from a browser session:
-  1. Install Chrome extension: https://github.com/ImNotOssy/webull/releases/tag/1
-  2. Login to Webull in Chrome with extension active
-  3. Extension captures credentials (access_token, refresh_token, uuid, account_id)
-  4. Run `./stockshotgun setup` to write them into `WEBULL_PROFILES` (a JSON array — one entry per profile, each with its own accounts and optional `trading_pin`)
-  5. The integration uses `api_login()` instead of traditional login
-  6. Trades are skipped for any profile with no trade token — add `trading_pin` to that profile
-  7. Background: https://github.com/tedchou12/webull/issues/456
+- **Webull**: Uses the official Webull OpenAPI, not the retired tedchou12 fork:
+  1. Apply in the Webull site's *OpenAPI Management* section (individual applications
+     accepted; review takes 1-2 business days and there is no fee beyond normal
+     trading commissions). Approval requires a funded account -- the published
+     minimum is a $100 net account value plus a discretionary risk/trading-history
+     review, and applications have historically been rejected against a higher bar.
+  2. Approval issues an **App Key** and **App Secret**; store them as
+     `WEBULL_APP_KEY` / `WEBULL_APP_SECRET` via `./stockshotgun setup`.
+  3. Run `./stockshotgun webull-token` once. This creates a trade token, Webull
+     sends an SMS, and you confirm it in the mobile app under
+     Menu -> Messages -> OpenAPI Notifications. The token is then reused
+     indefinitely with no per-order PIN.
+  4. The token carries an absolute 15-day expiry (an unverified one expires 5
+     minutes after creation). Tokens are cached per profile under `tokens/`
+     at mode 600. Renewal is automatic: when a verified token is within
+     `WEBULL_TOKEN_REFRESH_DAYS` (default 3) of expiring, session init calls
+     `/openapi/auth/token/refresh`, which **extends the existing token in
+     place** -- the token string is unchanged and its expiry moves to 15 days
+     out, so the window is rolling rather than fixed at mint (verified live
+     2026-08-29). The result is only written when it comes back verified, so a
+     malformed or PENDING reply keeps the working token. If a token does
+     lapse, `./stockshotgun webull-token` mints a fresh one via SMS.
+  5. Signing is HMAC-SHA256 with a SHA256 body digest. Webull's published docs
+     still describe HMAC-SHA1 with an MD5 body digest; that is stale, and the
+     server rejects it. The implementation follows their SDK, not their docs.
+  6. One approved account holder per key pair. A second Webull login needs its
+     own application, its own key pair, and its own SMS-verified token.
+     Configure multiple logins as a JSON array in `WEBULL_PROFILES`:
+     ```json
+     [{"name": "main",   "app_key": "us.xxxx", "app_secret": "yyyy"},
+      {"name": "second", "app_key": "us.xxxx", "app_secret": "yyyy"}]
+     ```
+     Per-profile `region`, `account_ids`, and `trading_session` keys override
+     the globals. Tokens are stored per profile at
+     `tokens/webull_openapi_<name>.json`, and `webull-token` mints every
+     profile that needs one (each sends its own SMS). Trades and holdings fan
+     out across all accounts of all logins; with more than one login, holdings
+     are keyed `profile:account_id` so identical account ids never collide.
+     A single flat `WEBULL_APP_KEY`/`WEBULL_APP_SECRET` pair still works and
+     is treated as one profile named `default`, which also adopts the older
+     `tokens/webull_openapi.json` token file.
+  7. `WEBULL_TRADING_SESSION` picks which sessions an order may route into:
+     `CORE` (regular hours only), `ALL` (includes extended hours, the default),
+     or `NIGHT`. **Webull only accepts a non-CORE session on a LIMIT order** --
+     a market order sent with `ALL` or `NIGHT` is rejected with
+     `OPENAPI_PARAM_ERR`, so market orders are pinned back to `CORE`
+     automatically. Pass a limit price to actually trade extended hours.
 - **Wells Fargo**: Uses browser automation (Zendriver) instead of API:
   - Requires `WELLSFARGO_USER` and `WELLSFARGO_PASS` environment variables
   - Optional: `WELLSFARGO_PHONE_SUFFIX` for MFA (last 4 digits of phone)
