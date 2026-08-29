@@ -72,18 +72,37 @@ def _on_request(ev) -> None:
 
 
 def _make_response_handler(page):
-    async def _on_response(ev) -> None:
-        rid = str(getattr(ev, "request_id", ""))
-        entry = _by_request_id.get(rid)
+    """Return a SYNCHRONOUS handler that schedules the body fetch itself.
+
+    zendriver dispatches a non-coroutine callback inline as `callback(event)`
+    (connection.py:870). An `async def` handler registered directly was accepted
+    and then never awaited, producing only a RuntimeWarning and silently capturing
+    zero response bodies -- which is the entire point of this script. Staying sync
+    and spawning the task explicitly removes the dependency on that detection.
+    """
+
+    async def _fetch(request_id, entry) -> None:
+        try:
+            body, _ = await page.send(cdp_network.get_response_body(request_id))
+            entry["response_body"] = body
+        except Exception as exc:  # body can be evicted from the CDP buffer
+            entry["response_body"] = f"<unavailable: {type(exc).__name__}>"
+
+    # zendriver dispatches this callback from a thread with NO running event loop,
+    # so asyncio.get_running_loop() inside the handler raises and every body came
+    # back "<no running loop>". Capture the loop here, where one IS running, and
+    # schedule onto it thread-safely.
+    loop = asyncio.get_event_loop()
+
+    def _on_response(ev) -> None:
+        entry = _by_request_id.get(str(getattr(ev, "request_id", "")))
         if entry is None:
             return
-        resp = getattr(ev, "response", None)
-        entry["status"] = getattr(resp, "status", None)
+        entry["status"] = getattr(getattr(ev, "response", None), "status", None)
         try:
-            body, _b64 = await page.send(cdp_network.get_response_body(ev.request_id))
-            entry["response_body"] = body
-        except Exception as exc:  # body may already be evicted from the buffer
-            entry["response_body"] = f"<unavailable: {type(exc).__name__}>"
+            asyncio.run_coroutine_threadsafe(_fetch(ev.request_id, entry), loop)
+        except Exception as exc:
+            entry["response_body"] = f"<schedule failed: {type(exc).__name__}>"
 
     return _on_response
 
@@ -129,12 +148,29 @@ async def _dump_buttons(page) -> None:
         print(f"    {text[:34]:36} #{bid[:26]:28} {tag}")
 
 
-async def main(symbol: str, wait: int) -> int:
+async def _watch(page, seconds: int) -> None:
+    """Operator drives; this drives nothing. No click, fill, or submit call is made."""
+    print("=" * 66)
+    print("WATCH MODE. I am recording only, and will not click or type anything.")
+    print("Build the order and click Preview order. Do NOT click Place order.")
+    print(f"Recording for {seconds}s.")
+    print("=" * 66)
+    for left in range(seconds, 0, -15):
+        await asyncio.sleep(min(15, left))
+        kinds = sorted({t["url"].split("/trade-equity/")[-1] for t in traffic})
+        print(f"  ...{left - 15}s left | {len(traffic)} calls | {kinds}")
+        if any("commissioncalculator" in t["url"] for t in traffic):
+            print("  preview detected, wrapping up")
+            await asyncio.sleep(4)
+            return
+
+
+async def main(symbol: str, wait: int, watch: int) -> int:
     if not JAR.exists():
         print("no cookie jar at", JAR)
         return 2
 
-    browser = await create_browser(headless=True)
+    browser = await create_browser(headless=not watch)
     try:
         await browser.cookies.load(str(JAR))
         page = await browser.get("about:blank")
@@ -142,6 +178,10 @@ async def main(symbol: str, wait: int) -> int:
         page.add_handler(cdp_network.ResponseReceived, _make_response_handler(page))
         await navigate_and_wait(page, TRADE_URL)
         await asyncio.sleep(8)
+
+        if watch:
+            await _watch(page, watch)
+            return await _verdict()
 
         print(f"\nbuilding LIMIT BUY 1 {symbol} @ ${SAFE_LIMIT_PRICE} (cannot fill)\n")
 
@@ -190,37 +230,7 @@ async def main(symbol: str, wait: int) -> int:
             if any("placeOrder" in t["url"] for t in traffic):
                 break
 
-        print("\n=== verdict ===")
-        # Precondition. "No placeOrder fired" only means something if the preview
-        # ACTUALLY RAN. A ticket that failed validation also fires no placeOrder,
-        # and the first version of this script reported that as a confident
-        # "client-generated" verdict. getquote and commissioncalculator are the
-        # calls a real preview always makes, so absence of both means the form was
-        # never completed and no conclusion may be drawn.
-        ran = [t for t in traffic
-               if any(k in t["url"] for k in ("getquote", "commissioncalculator"))]
-        place = [t for t in traffic if "placeOrder" in t["url"]]
-        if not ran:
-            print("INCONCLUSIVE: neither getquote nor commissioncalculator fired,")
-            print("so the ticket was never completed and Preview did not really run.")
-            print("Calls seen:", sorted({t['url'].split('/trade-equity/')[-1] for t in traffic}))
-            print("=> draw no conclusion about confNum from this run.")
-            return 1
-        if not place:
-            print("Preview ran (saw:", sorted({t['url'].split('/trade-equity/')[-1] for t in ran}),
-                  ") and NO placeOrder fired.")
-            print("=> confNum is NOT server-issued at preview: it is client-generated.")
-            print("=> trade() is a single call and writes are unblocked.")
-        else:
-            for t in place:
-                body = t.get("request_body") or ""
-                conf = re.search(r'"confInd":(\w+)', body)
-                got = re.search(r'"confNum"\s*:\s*"([^"]+)"', t.get("response_body") or "")
-                print(f"placeOrder fired: status={t['status']} "
-                      f"confInd={conf.group(1) if conf else '?'} "
-                      f"response_has_confNum={bool(got)}")
-            print("=> preview IS placeOrder; trade() is a two-call sequence.")
-        return 0
+        return await _verdict()
     finally:
         await stop_browser(browser)
         if traffic:
@@ -229,13 +239,49 @@ async def main(symbol: str, wait: int) -> int:
             print(f"\n{len(traffic)} trade-equity calls -> {OUT} (SECRET)")
 
 
+async def _verdict() -> int:
+    print("\n=== verdict ===")
+    # Precondition. "No placeOrder fired" only means something if the preview
+    # ACTUALLY RAN. A ticket that failed validation also fires no placeOrder,
+    # and the first version of this script reported that as a confident
+    # "client-generated" verdict. getquote and commissioncalculator are the
+    # calls a real preview always makes, so absence of both means the form was
+    # never completed and no conclusion may be drawn.
+    ran = [t for t in traffic
+           if any(k in t["url"] for k in ("getquote", "commissioncalculator"))]
+    place = [t for t in traffic if "placeOrder" in t["url"]]
+    if not ran:
+        print("INCONCLUSIVE: neither getquote nor commissioncalculator fired,")
+        print("so the ticket was never completed and Preview did not really run.")
+        print("Calls seen:", sorted({t['url'].split('/trade-equity/')[-1] for t in traffic}))
+        print("=> draw no conclusion about confNum from this run.")
+        return 1
+    if not place:
+        print("Preview ran (saw:", sorted({t['url'].split('/trade-equity/')[-1] for t in ran}),
+              ") and NO placeOrder fired.")
+        print("=> confNum is NOT server-issued at preview: it is client-generated.")
+        print("=> trade() is a single call and writes are unblocked.")
+    else:
+        for t in place:
+            body = t.get("request_body") or ""
+            conf = re.search(r'"confInd":(\w+)', body)
+            got = re.search(r'"confNum"\s*:\s*"([^"]+)"', t.get("response_body") or "")
+            print(f"placeOrder fired: status={t['status']} "
+                  f"confInd={conf.group(1) if conf else '?'} "
+                  f"response_has_confNum={bool(got)}")
+        print("=> preview IS placeOrder; trade() is a two-call sequence.")
+    return 0
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--symbol", default="F", help="ticker to preview (default F)")
     ap.add_argument("--seconds", type=int, default=25, help="wait after preview click")
+    ap.add_argument("--watch", type=int, default=0,
+                    help="headed watch mode: record only for N seconds, drive nothing")
     args = ap.parse_args()
     try:
-        sys.exit(asyncio.run(main(args.symbol, args.seconds)))
+        sys.exit(asyncio.run(main(args.symbol, args.seconds, args.watch)))
     except KeyboardInterrupt:
         print("\ninterrupted")
         sys.exit(130)
