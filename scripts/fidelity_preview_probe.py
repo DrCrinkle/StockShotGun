@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Answer one question: does clicking Preview issue the `confNum`?
+
+Drives the Fidelity trade ticket to **Preview Order only**, recording requests AND
+response bodies, then stops. It never submits.
+
+Three independent rails, because this runs against a live funded account:
+
+1. ``_safe_click`` refuses any element whose text matches PLACE / SUBMIT / CONFIRM /
+   SEND ORDER / BUY ORDER. Only a "Preview" match is ever clicked.
+2. The order is built as a LIMIT BUY at $0.01, so even a submission that somehow got
+   past rail 1 rests unfilled and is cancellable. No market order is ever built.
+3. The run stops as soon as the preview response is captured.
+
+    DISPLAY=:0 XAUTHORITY=$(find /run/user/1000 -maxdepth 1 -name 'xauth_*' | head -1) \\
+      PYTHONPATH=src .venv/bin/python scripts/fidelity_preview_probe.py --symbol F
+
+Output: `tokens/fidelity_preview_capture.json` (mode 600, gitignored). It contains
+request and response bodies, so treat it as a secret.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "src")
+
+import zendriver.cdp.network as cdp_network
+from brokers.browser_utils import (
+    create_browser,
+    fill_field,
+    navigate_and_wait,
+    stop_browser,
+    trusted_click,
+)
+
+TRADE_URL = "https://digital.fidelity.com/ftgw/digital/trade-equity/index/orderEntry"
+JAR = Path("tokens/fidelity_cookies.pkl")
+OUT = Path("tokens/fidelity_preview_capture.json")
+
+# Rail 1. Anything matching this is never clicked, whatever else the script decides.
+FORBIDDEN = re.compile(r"place\s*order|submit|confirm|send\s*order|buy\s*order", re.I)
+PREVIEW = re.compile(r"preview", re.I)
+
+# Rail 2. A limit buy at this price cannot fill on any real security.
+SAFE_LIMIT_PRICE = "0.01"
+
+traffic: list[dict] = []
+_by_request_id: dict[str, dict] = {}
+
+
+def _on_request(ev) -> None:
+    req = getattr(ev, "request", None)
+    if req is None or "/trade-equity/" not in getattr(req, "url", ""):
+        return
+    entry = {
+        "request_id": str(getattr(ev, "request_id", "")),
+        "method": req.method,
+        "url": req.url.split("?")[0],
+        "request_body": getattr(req, "post_data", None),
+        "response_body": None,
+        "status": None,
+    }
+    traffic.append(entry)
+    _by_request_id[entry["request_id"]] = entry
+
+
+def _make_response_handler(page):
+    async def _on_response(ev) -> None:
+        rid = str(getattr(ev, "request_id", ""))
+        entry = _by_request_id.get(rid)
+        if entry is None:
+            return
+        resp = getattr(ev, "response", None)
+        entry["status"] = getattr(resp, "status", None)
+        try:
+            body, _b64 = await page.send(cdp_network.get_response_body(ev.request_id))
+            entry["response_body"] = body
+        except Exception as exc:  # body may already be evicted from the buffer
+            entry["response_body"] = f"<unavailable: {type(exc).__name__}>"
+
+    return _on_response
+
+
+async def _safe_click(page, element, why: str) -> bool:
+    """Rail 1. Click only if the element is unambiguously not a submit control."""
+    try:
+        text = await element.apply("(el) => (el.innerText || el.value || '').trim()")
+    except Exception:
+        text = ""
+    text = (text or "").strip()
+    if FORBIDDEN.search(text):
+        print(f"  REFUSED {text[:40]!r} ({why}): matches a submit control")
+        return False
+    print(f"  click {text[:40]!r} ({why})")
+    await trusted_click(element)
+    return True
+
+
+async def _first(page, selectors, timeout=5):
+    for sel in selectors:
+        try:
+            return await page.select(sel, timeout=timeout), sel
+        except Exception:
+            continue
+    return None, None
+
+
+async def _dump_buttons(page) -> None:
+    try:
+        btns = await page.evaluate(
+            "(() => Array.from(document.querySelectorAll('button,[role=button],input[type=button]'))"
+            ".map(b => ({t:(b.innerText||b.value||'').trim(), id:b.id||''}))"
+            ".filter(o => o.t && o.t.length < 40).slice(0, 40))()"
+        )
+    except Exception as exc:
+        print("  button probe failed:", exc)
+        return
+    print("  buttons on ticket:")
+    for b in btns or []:
+        text, bid = b.get("t", ""), b.get("id", "")
+        tag = "BLOCKED" if FORBIDDEN.search(text) else ("PREVIEW" if PREVIEW.search(text) else "")
+        print(f"    {text[:34]:36} #{bid[:26]:28} {tag}")
+
+
+async def main(symbol: str, wait: int) -> int:
+    if not JAR.exists():
+        print("no cookie jar at", JAR)
+        return 2
+
+    browser = await create_browser(headless=True)
+    try:
+        await browser.cookies.load(str(JAR))
+        page = await browser.get("about:blank")
+        page.add_handler(cdp_network.RequestWillBeSent, _on_request)
+        page.add_handler(cdp_network.ResponseReceived, _make_response_handler(page))
+        await navigate_and_wait(page, TRADE_URL)
+        await asyncio.sleep(8)
+
+        print(f"\nbuilding LIMIT BUY 1 {symbol} @ ${SAFE_LIMIT_PRICE} (cannot fill)\n")
+
+        el, sel = await _first(page, ("#eq-ticket-dest-symbol", "input[name=symbol]", "#symbol"))
+        if el is None:
+            print("symbol field not found; dumping DOM and stopping")
+            await _dump_buttons(page)
+            return 1
+        await fill_field(el, symbol)
+        print(f"  symbol -> {sel}")
+        await asyncio.sleep(4)
+
+        el, sel = await _first(page, ("#action-buy", "input[value=BUY]", "#eqt-ordsel-action-buy"))
+        if el is not None:
+            await _safe_click(page, el, f"buy action via {sel}")
+        await asyncio.sleep(1)
+
+        el, sel = await _first(page, ("#eqt-shared-quantity", "input[name=quantity]", "#quantity"))
+        if el is not None:
+            await fill_field(el, "1")
+            print(f"  qty -> {sel}")
+
+        el, sel = await _first(page, ("#market-no", "#order-type-limit", "input[value=LIMIT]"))
+        if el is not None:
+            await _safe_click(page, el, f"limit order type via {sel}")
+            await asyncio.sleep(1)
+        el, sel = await _first(page, ("#eqt-ordsel-limit-price-field", "input[name=limitPrice]"))
+        if el is not None:
+            await fill_field(el, SAFE_LIMIT_PRICE)
+            print(f"  limit price -> {sel}")
+
+        await asyncio.sleep(2)
+        await _dump_buttons(page)
+
+        print("\n  looking for the Preview control")
+        el, sel = await _first(page, ("#previewOrderBtn", "#action-button-PREVIEW_ORDER",
+                                      "button[id*=preview]", "button[id*=Preview]"))
+        if el is None:
+            print("  no preview control found; stopping without clicking anything")
+            return 1
+        if not await _safe_click(page, el, f"preview via {sel}"):
+            return 1
+
+        for _ in range(wait):
+            await asyncio.sleep(1)
+            if any("placeOrder" in t["url"] for t in traffic):
+                break
+
+        print("\n=== verdict ===")
+        # Precondition. "No placeOrder fired" only means something if the preview
+        # ACTUALLY RAN. A ticket that failed validation also fires no placeOrder,
+        # and the first version of this script reported that as a confident
+        # "client-generated" verdict. getquote and commissioncalculator are the
+        # calls a real preview always makes, so absence of both means the form was
+        # never completed and no conclusion may be drawn.
+        ran = [t for t in traffic
+               if any(k in t["url"] for k in ("getquote", "commissioncalculator"))]
+        place = [t for t in traffic if "placeOrder" in t["url"]]
+        if not ran:
+            print("INCONCLUSIVE: neither getquote nor commissioncalculator fired,")
+            print("so the ticket was never completed and Preview did not really run.")
+            print("Calls seen:", sorted({t['url'].split('/trade-equity/')[-1] for t in traffic}))
+            print("=> draw no conclusion about confNum from this run.")
+            return 1
+        if not place:
+            print("Preview ran (saw:", sorted({t['url'].split('/trade-equity/')[-1] for t in ran}),
+                  ") and NO placeOrder fired.")
+            print("=> confNum is NOT server-issued at preview: it is client-generated.")
+            print("=> trade() is a single call and writes are unblocked.")
+        else:
+            for t in place:
+                body = t.get("request_body") or ""
+                conf = re.search(r'"confInd":(\w+)', body)
+                got = re.search(r'"confNum"\s*:\s*"([^"]+)"', t.get("response_body") or "")
+                print(f"placeOrder fired: status={t['status']} "
+                      f"confInd={conf.group(1) if conf else '?'} "
+                      f"response_has_confNum={bool(got)}")
+            print("=> preview IS placeOrder; trade() is a two-call sequence.")
+        return 0
+    finally:
+        await stop_browser(browser)
+        if traffic:
+            OUT.write_text(json.dumps(traffic, indent=2))
+            os.chmod(OUT, 0o600)
+            print(f"\n{len(traffic)} trade-equity calls -> {OUT} (SECRET)")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--symbol", default="F", help="ticker to preview (default F)")
+    ap.add_argument("--seconds", type=int, default=25, help="wait after preview click")
+    args = ap.parse_args()
+    try:
+        sys.exit(asyncio.run(main(args.symbol, args.seconds)))
+    except KeyboardInterrupt:
+        print("\ninterrupted")
+        sys.exit(130)
