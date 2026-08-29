@@ -148,7 +148,43 @@ token harvest is required before `trade()` can work. The only CSRF-shaped cookie
 visible on the trade page is `PORTSUM_XSRF-TOKEN`, whose name suggests portfolio
 scope, which is consistent with the theory.
 
-Until this is resolved `trade()` cannot place an order. Reads are unaffected.
+**Resolved the same day.** Fidelity issues a separate CSRF token per front-end
+app; a single jar carries `portsum_.csrf`, `_ap126216-pwe.csrf`,
+`_tradecontainer.csrf` and `_brkg.<id>.equitytradeticket.csrf` at once. Six
+candidate tokens were tested against the read-only `getquote` endpoint and all
+six returned 403, including the one that authenticates the positions read. Only a
+token lifted from a live trade-ticket request returned 200.
+
+`FidelitySession.harvest_trade_token()` therefore loads the trade page, types a
+symbol, and reads `x-csrf-token` off the resulting `autosuggest` request. It
+clicks nothing and creates no order. The jar is re-saved from that same browser
+session, because the token is only valid alongside those cookies.
+
+`FidelitySession.trade_token()` then **validates** the cached token against
+`getquote` before returning it. That ordering is load-bearing rather than
+cosmetic: because `trade()` must never retry a `placeOrder`, a bad token has to
+surface as a clean pre-flight failure instead of an ambiguous half-sent order.
+
+**Verified live 2026-08-29:** nine market sell orders placed across four accounts,
+every one HTTP 200.
+
+### `trade()` places exactly ONE order per call
+
+Even when a sell resolves to four holding accounts, `trade()` submits a single
+leg and logs that the caller should re-run to reach the others. That follows from
+`multi_account=False` / `account_scoped_trade=False`: the engine sends one leg and
+the module must not silently expand it into four live orders. Callers that want
+every account either re-run, or build per-account orders explicitly. Migrating
+both registry flags together removes the asymmetry, and is still the end state.
+
+### Still open: `fidelityGetOrders`
+
+`POST /ftgw/digital/activityapi/api/v1/transactions/pending` is the open-orders
+endpoint, and it authenticates with `appId`/`appName` headers rather than
+`X-CSRF-Token`. It returns **500 even when a captured request is replayed
+byte-for-byte** with a live jar, so something session-bound is missing. Reading
+open orders matters for the sweep -- knowing a sell is already pending is what
+stops a double-sell -- so this is worth solving, but it is unbuilt.
 
 `orderDetails` has 18 fields. The ones that carry meaning for RSA:
 
