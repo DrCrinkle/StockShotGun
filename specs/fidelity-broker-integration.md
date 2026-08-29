@@ -176,7 +176,31 @@ inferred rather than observed and asked for the first live order to tighten it;
 the 200s were then read as confirmation instead. Both mistakes are the same one:
 treating a transport status as an application outcome.
 
-`_order_outcome` now **fails closed** — an unrecognised 200 body is UNKNOWN, so
+**The real response contract, finally observed 2026-08-29.** Fidelity answers
+**HTTP 200 for a rejected order** and puts the verdict in the body:
+
+```json
+{"place": {"orderConfirmDetail": {"respTypeCode": "E", "errorCategories": ["UNKNOWN"],
+                                  "priceDetail": {"price": 0, "askPrice": 0}},
+           "orderConfirmMsgs": {"orderConfirmMessage": [
+               {"type": "error", "code": "2999",
+                "detail": "Code=000972,Text=We are unable to process your order at this time..."}]}}}
+```
+
+`respTypeCode` is authoritative: `E` is a rejection. Every one of the nine sells
+was being **rejected** by Fidelity, not lost. `_order_outcome` now reads that
+field and the `type: "error"` messages, with the body above pinned as a test
+fixture.
+
+Why the rejection is still open. The rejected response carries `price: 0`,
+`askPrice: 0` and `valOfOrder: 0`, so the server had no pricing context for the
+order. The leading hypothesis is that `placeOrder` requires the preceding
+`getquote` and `commissioncalculator` calls **in the same session** to establish
+that context, which the browser always does and this module never did. Error
+`000972` is generic, so this is inference, not fact, until the full sequence is
+tried end to end.
+
+`_order_outcome` also **fails closed** — an unrecognised 200 body is UNKNOWN, so
 `trade()` raises `FidelityOrderAmbiguous` rather than reporting a fill it cannot
 see. The meaning of the `place` payload is still unknown, so **the write path is
 unverified and must be treated as non-working** until one order is placed with

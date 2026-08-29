@@ -1106,6 +1106,37 @@ class FidelityClient:
         if not isinstance(payload, dict):
             return (None, f"unparseable response body ({_summarise_keys(payload)})")
 
+        # OBSERVED contract (2026-08-29, real response body at last). Fidelity
+        # answers HTTP 200 for a REJECTED order and puts the verdict in the body:
+        #   {"place": {"orderConfirmDetail": {"respTypeCode": "E", ...},
+        #              "orderConfirmMsgs": {"orderConfirmMessage": [
+        #                  {"type": "error", "code": "2999",
+        #                   "detail": "Code=000972,Text=We are unable to process
+        #                              your order at this time..."}]}}}
+        # `respTypeCode` "E" is the authoritative rejection flag. Reading a 200 as
+        # success is what let nine rejected sells be reported as placed.
+        place = payload.get("place")
+        if isinstance(place, dict):
+            detail = place.get("orderConfirmDetail")
+            resp_type = (detail or {}).get("respTypeCode") if isinstance(detail, dict) else None
+            messages = (
+                ((place.get("orderConfirmMsgs") or {}).get("orderConfirmMessage") or [])
+                if isinstance(place.get("orderConfirmMsgs"), dict)
+                else []
+            )
+            errors = [
+                str(m.get("detail") or m.get("message") or "")
+                for m in messages
+                if isinstance(m, dict) and str(m.get("type", "")).lower() == "error"
+            ]
+            if str(resp_type).upper() == "E" or errors:
+                return (False, "; ".join(e for e in errors if e) or "Fidelity rejected the order")
+            if resp_type is not None:
+                return (True, "")
+            # A `place` body with no verdict field is not a success we can assert.
+            return (None, f"placeOrder returned a `place` body with no respTypeCode "
+                          f"({_summarise_keys(place)})")
+
         for key in ("confNum", "confirmationNumber", "orderNum", "orderNumber", "orderId"):
             if payload.get(key):
                 return (True, "")

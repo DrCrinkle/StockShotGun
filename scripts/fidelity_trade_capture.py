@@ -39,6 +39,7 @@ INTERESTING = ("order", "trade", "preview", "verify", "validat", "submit",
                "quote", "eligib", "cash", "balance")
 
 captured: list[dict] = []
+_by_request_id: dict[str, dict] = {}
 
 
 def _record(ev) -> None:
@@ -49,13 +50,84 @@ def _record(ev) -> None:
     url = req.url
     if "fidelity.com" not in url or any(n in url.lower() for n in NOISE):
         return
-    captured.append({
+    entry = {
         "type": rtype,
         "method": req.method,
         "url": url,
         "headers": dict(req.headers or {}),
         "body": getattr(req, "post_data", None),
-    })
+        "response_body": None,
+        "status": None,
+    }
+    captured.append(entry)
+    _by_request_id[str(getattr(ev, "request_id", ""))] = entry
+    _flush()
+
+
+def _make_response_handler(page):
+    """Record response BODIES too.
+
+    The first two captures recorded requests only. That is precisely why the
+    origin of `confNum` stayed unknown and why an unrecognised success body went
+    unexamined until nine orders silently failed to place. zendriver dispatches
+    this callback off the loop thread, so the fetch is scheduled thread-safely.
+    """
+    import zendriver.cdp.network as cdp_net
+
+    loop = asyncio.get_event_loop()
+
+    async def _fetch(request_id, entry):
+        try:
+            body, _ = await page.send(cdp_net.get_response_body(request_id))
+            entry["response_body"] = body
+        except Exception as exc:
+            entry["response_body"] = f"<unavailable: {type(exc).__name__}>"
+
+    def _on_response(ev):
+        entry = _by_request_id.get(str(getattr(ev, "request_id", "")))
+        if entry is None:
+            return
+        entry["status"] = getattr(getattr(ev, "response", None), "status", None)
+        try:
+            asyncio.run_coroutine_threadsafe(_fetch(ev.request_id, entry), loop)
+        except Exception:
+            pass
+
+    return _on_response
+
+
+def _flush() -> None:
+    """Persist what has been captured SO FAR.
+
+    Learned 2026-08-29: this script used to write only in its `finally` block,
+    and it is normally launched backgrounded from a non-interactive shell, which
+    sets SIGINT to SIG_IGN. The result was an uninterruptible process holding the
+    only copy of a live order capture in memory, with no way to get it out early.
+    Flushing on every recorded call means the data survives a SIGTERM, a crash,
+    or simply losing patience.
+    """
+    if not captured:
+        return
+    try:
+        OUT.write_text(json.dumps(captured, indent=2))
+        os.chmod(OUT, 0o600)
+    except Exception:
+        pass
+
+
+def _install_signal_handlers() -> None:
+    """Flush and exit on SIGTERM as well as SIGINT."""
+    import signal
+
+    def _bail(signum, _frame):
+        _flush()
+        raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            signal.signal(sig, _bail)
+        except Exception:
+            pass
 
 
 def _redact(value, keep: int = 8) -> str:
@@ -112,6 +184,7 @@ async def main(seconds: int) -> int:
                     continue
                 try:
                     tab.add_handler(cdp_network.RequestWillBeSent, _record)
+                    tab.add_handler(cdp_network.ResponseReceived, _make_response_handler(tab))
                     handled.add(id(tab))
                 except Exception:
                     pass
@@ -128,6 +201,7 @@ async def main(seconds: int) -> int:
         for remaining in range(seconds, 0, -15):
             await asyncio.sleep(min(15, remaining))
             _attach_all()  # pick up tabs opened mid-flow
+            _flush()  # response bodies arrive after the request row was written
             print(f"  ...{remaining - 15}s left, {len(captured)} calls, "
                   f"{len(handled)} tab(s) watched")
         return 0
@@ -147,6 +221,7 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=int, default=420,
                         help="how long to record (default 420)")
     args = parser.parse_args()
+    _install_signal_handlers()
     try:
         sys.exit(asyncio.run(main(args.seconds)))
     except KeyboardInterrupt:

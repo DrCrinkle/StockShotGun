@@ -1046,3 +1046,55 @@ class TestLiveWireFormat:
         })
         assert out["price"] == 3.09
         assert out["cost_basis"] == 2.32
+
+
+class TestRealRejectionContract:
+    """The response body Fidelity actually returns for a REJECTED order.
+
+    Captured live 2026-08-29. Fidelity answers **HTTP 200** for a rejection and
+    puts the verdict in the body. `_order_outcome` previously treated any
+    unrecognised 200 as success, so nine rejected sells were reported as placed
+    and only the operator noticing them missing on the mobile app caught it.
+    """
+
+    REJECTION = {
+        "place": {
+            "acctNum": "X1",
+            "orderConfirmMsgs": {
+                "orderConfirmMessage": [
+                    {
+                        "message": "other",
+                        "detail": "Code=000972,Text=We are unable to process your "
+                                  "order at this time. Please try again.,Source=",
+                        "source": "EquityOptionPlace",
+                        "code": "2999",
+                        "type": "error",
+                    }
+                ]
+            },
+            "orderConfirmDetail": {
+                "respTypeCode": "E",
+                "errorCategories": ["UNKNOWN"],
+                "acctNum": "X1",
+                "priceDetail": {"price": 0, "bidPrice": 0, "askPrice": 0},
+            },
+        }
+    }
+
+    def test_a_200_rejection_is_reported_as_failure_not_success(self):
+        ok, reason = fidelity.FidelityClient._order_outcome(200, self.REJECTION)
+        assert ok is False, (
+            "HTTP 200 with respTypeCode 'E' is a REJECTION. Reading it as success "
+            "is the exact bug that reported nine unplaced orders as placed."
+        )
+        assert "unable to process" in reason.lower(), reason
+
+    def test_an_unrecognised_place_body_is_unknown_not_success(self):
+        ok, _ = fidelity.FidelityClient._order_outcome(200, {"place": {"acctNum": "X1"}})
+        assert ok is None, "a `place` body with no verdict field must not assert success"
+
+    def test_a_clean_place_body_is_success(self):
+        ok, _ = fidelity.FidelityClient._order_outcome(
+            200, {"place": {"orderConfirmDetail": {"respTypeCode": "S"}}}
+        )
+        assert ok is True
