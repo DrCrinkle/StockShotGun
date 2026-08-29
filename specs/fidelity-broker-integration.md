@@ -162,8 +162,23 @@ migrated together or it multiplies live orders.
 ### Two open questions, both blocking a safe `trade()`
 
 **1. Where does `confNum` come from?** It is present on the submitted call but no
-captured request produces it, so it must arrive in a response body, most likely
-from `commissioncalculator`. Responses were not recorded.
+captured request produces it, and the capture stored requests only. Ruled out by
+direct replay on 2026-08-29: `commissioncalculator` returns 84 bytes with no
+confirmation-shaped field, so it is **not** the issuer.
+
+Two hypotheses remain, and they have opposite consequences:
+
+- **Preview is `placeOrder` itself**, called with `confInd: false`, returning the
+  `confNum` that the confirm call then echoes. This fits `previewInd` and `confInd`
+  being independent booleans. If so, `trade()` is a two-call sequence.
+- **`confNum` is a client-generated nonce** (it is 8 uppercase alphanumerics). If so
+  there is nothing to fetch, `trade()` is a single call, and writes are unblocked
+  immediately.
+
+A preview-only capture with response recording separates them at zero cost: drive to
+Preview and watch for a `placeOrder` with `confInd: false`. If one fires, hypothesis
+one holds and its response body hands over the answer. If none fires, the value is
+client-side.
 
 **2. Is `confNum` an idempotency key?** The capture contains **two byte-identical
 `placeOrder` requests**, same `confNum`, and the operator confirmed a single order.
@@ -177,8 +192,8 @@ Until both are answered, `trade()` stays unwritten and this spec stays Proposed.
 **Resolving them costs nothing.** A preview-only capture, driven to the
 Preview Order screen and stopped before submit, plus response-body recording added
 to the capture script (`cdp.network.ResponseReceived` and `get_response_body`),
-answers question 1 outright and should reveal whether the server hands back an
-idempotency token. Only question 2's negative case would need another live order.
+separates the two hypotheses above. Only question 2's negative case would need
+another live order.
 
 ## Security and privacy
 
