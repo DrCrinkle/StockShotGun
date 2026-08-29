@@ -442,6 +442,26 @@ class FidelitySession:
             },
         )
 
+    def save_trade_token(self, token: str) -> None:
+        """Merge a trade-scoped CSRF token into the cached context.
+
+        Fidelity issues a SEPARATE CSRF token per front-end app -- the cookie jar
+        carries `portsum_.csrf`, `_ap126216-pwe.csrf`, `_tradecontainer.csrf` and
+        `_brkg.<id>.equitytradeticket.csrf` simultaneously. The token harvested
+        from the positions page authenticates the positions read and returns
+        **403** on every `/trade-equity/` endpoint, which is why `placeOrder`
+        failed live on 2026-08-29 with both a stale and a freshly re-harvested
+        token. Verified: a token taken from a trade-ticket request returns 200
+        from `getquote`, where all six other candidates returned 403.
+        """
+        ctx = self.load_ctx() or {}
+        merged = dict(ctx)
+        merged["trade_csrf_token"] = token
+        merged["trade_token_harvested_at"] = time.time()
+        if self._ctx_override is not None:
+            self._ctx_override = merged
+        _write_private_json(self.ctx_path, merged)
+
     def load_ctx(self) -> Optional[dict[str, Any]]:
         """Read the cached context, or ``None`` when it is missing/unusable."""
         if self._ctx_override is not None:
@@ -631,6 +651,92 @@ class FidelitySession:
         )
 
     # -- L1: headless re-harvest ------------------------------------------
+
+    async def harvest_trade_token(self, headless: bool = True) -> str:
+        """Harvest a trade-scoped CSRF token from the equity ticket page.
+
+        Typing a symbol fires an ``autosuggest`` request that carries the token.
+        Nothing is clicked, no order control is touched, and no order is created:
+        this only reads a header off an outgoing autocomplete lookup.
+        """
+        import zendriver.cdp.network as cdp_network
+
+        from .browser_utils import (
+            create_browser,
+            fill_field,
+            navigate_and_wait,
+            stop_browser,
+        )
+
+        found: dict[str, str] = {}
+
+        def _on_request(event: Any) -> None:
+            request = getattr(event, "request", None)
+            if request is None or "/trade-equity/" not in getattr(request, "url", ""):
+                return
+            headers = {k.lower(): v for k, v in (request.headers or {}).items()}
+            token = headers.get("x-csrf-token")
+            if token:
+                found.setdefault("token", token)
+
+        browser = await create_browser(headless=headless)
+        try:
+            await browser.cookies.load(str(self.cookies_path))
+            page = await browser.get("about:blank")
+            page.add_handler(cdp_network.RequestWillBeSent, _on_request)
+            await navigate_and_wait(page, TRADE_PAGE_URL)
+            await asyncio.sleep(8)
+            element = await page.select("#eq-ticket-dest-symbol", timeout=10)
+            await fill_field(element, "F")
+            for _ in range(8):
+                await asyncio.sleep(1)
+                if found:
+                    break
+            # The jar is re-saved from the same session that minted the token,
+            # because the token is only valid alongside these cookies.
+            await browser.cookies.save(str(self.cookies_path))
+        finally:
+            await stop_browser(browser)
+
+        token = found.get("token", "")
+        if not token:
+            raise FidelityAuthRequired(_L2_MESSAGE)
+        self.save_trade_token(token)
+        broker_event("\u2713 Fidelity trade token harvested", logger=logger)
+        return token
+
+    async def trade_token(self, headless: bool = True) -> str:
+        """A trade-scoped CSRF token that is VALIDATED before any order is sent.
+
+        Validation runs against ``getquote``, which needs the same token but is
+        read-only. This ordering is deliberate and load-bearing: ``trade()`` must
+        never retry a ``placeOrder``, so a bad token has to be discovered and
+        replaced BEFORE the order goes out, never after.
+        """
+        ctx = self.load_ctx() or {}
+        token = ctx.get("trade_csrf_token") or ""
+        if token and await self._trade_token_works(token):
+            return token
+        return await self.harvest_trade_token(headless=headless)
+
+    async def _trade_token_works(self, token: str) -> bool:
+        """True when ``getquote`` accepts the token. Read-only; places nothing."""
+        cookies = self.load_cookies()
+        if not cookies:
+            return False
+        try:
+            response = await asyncio.to_thread(
+                curl_requests.post,
+                GET_QUOTE_URL,
+                impersonate="chrome",
+                cookies=cookies,
+                headers=self.headers(token, TRADE_PAGE_URL),
+                json={"symbols": "F"},
+                timeout=_HTTP_TIMEOUT,
+            )
+        except Exception:
+            return False
+        return int(getattr(response, "status_code", 0)) == 200
 
     async def harvest(self, headless: bool = True) -> Any:
         """Re-harvest the CSRF token, body template, and cookie jar (L1).
@@ -890,11 +996,12 @@ class FidelityClient:
 
     async def get_quote(self, ticker: str) -> Optional[dict[str, Any]]:
         """``POST /trade-equity/getquote``. ``None`` when the symbol is unknown."""
-        ctx = self.session.load_ctx()
-        if ctx is None:
-            return None
         cookies = self.session.load_cookies()
         if not cookies:
+            return None
+        try:
+            trade_token = await self.session.trade_token()
+        except FidelityError:
             return None
         try:
             response = await asyncio.to_thread(
@@ -902,7 +1009,7 @@ class FidelityClient:
                 GET_QUOTE_URL,
                 impersonate="chrome",
                 cookies=cookies,
-                headers=self.session.headers(ctx["csrf_token"], TRADE_PAGE_URL),
+                headers=self.session.headers(trade_token, TRADE_PAGE_URL),
                 json={"symbols": ticker.upper()},
                 timeout=_HTTP_TIMEOUT,
                 allow_redirects=True,
@@ -1023,13 +1130,25 @@ class FidelityClient:
         if not cookies:
             return (False, "no Fidelity cookie jar")
 
+        # Resolve and VALIDATE the trade-scoped token before the order goes out.
+        # `ctx["csrf_token"]` is the positions token and 403s on every
+        # /trade-equity/ endpoint. Doing this here, ahead of the POST, is what
+        # lets `trade()` keep its never-retry rule: a bad token becomes a clean
+        # pre-flight failure instead of an ambiguous half-sent order.
+        try:
+            trade_token = await self.session.trade_token()
+        except FidelityError as exc:
+            return (False, f"could not obtain a Fidelity trade token: {exc}")
+        # Re-read: harvesting rewrites the jar from the minting session.
+        cookies = self.session.load_cookies()
+
         try:
             response = await asyncio.to_thread(
                 curl_requests.post,
                 PLACE_ORDER_URL,
                 impersonate="chrome",
                 cookies=cookies,
-                headers=self.session.headers(ctx["csrf_token"], TRADE_PAGE_URL),
+                headers=self.session.headers(trade_token, TRADE_PAGE_URL),
                 json={"orderDetails": order_details},
                 timeout=_HTTP_TIMEOUT,
                 allow_redirects=True,
@@ -1121,8 +1240,8 @@ class FidelityClient:
             str(row.get("actNum"))
             for row in rows
             if str(row.get("rowType") or "").upper() == _POSITION_ROW_TYPE
-            and str(row.get("sym") or "").strip().upper() == symbol
-            and _num(row.get("qty")) > 0
+            and _row_symbol(row) == symbol  # sym is a dict; see _row_symbol
+            and _cell(row, "qty") > 0
         }
         candidates = [a for a in accounts if a["actNum"] in holders]
         if not candidates:

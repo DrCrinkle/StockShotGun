@@ -260,6 +260,12 @@ def seeded_session(tmp_path):
         json.dumps(
             {
                 "csrf_token": "fake-csrf-token",
+                # Fidelity issues a SEPARATE token per front-end app. The
+                # positions token 403s on every /trade-equity/ endpoint, so an
+                # order path needs its own. Seeding it here keeps these tests
+                # off the browser harvest path.
+                "trade_csrf_token": "fake-trade-csrf-token",
+                "trade_token_harvested_at": time.time(),
                 "positions_body": POSITIONS_BODY,
                 "harvested_at": time.time(),
             }
