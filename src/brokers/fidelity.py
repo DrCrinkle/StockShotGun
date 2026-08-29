@@ -72,6 +72,11 @@ POSITIONS_API_URL = f"{ORIGIN}/ftgw/digital/positions/poswebex/api/positions"
 POSITIONS_API_PATH = "/ftgw/digital/positions/poswebex/api/positions"
 TRADE_PAGE_URL = f"{ORIGIN}/ftgw/digital/trade-equity/index/orderEntry"
 PLACE_ORDER_URL = f"{ORIGIN}/ftgw/digital/trade-equity/placeOrder"
+# The preview stage. It is what ISSUES the confirmation number: `placeOrder`
+# will not accept one we invented. Found by reading the ticket's own bundle,
+# which does `baseOrderDetail.confNum = orderConfirmDetail.confNum` -- the client
+# copies the value out of a response and never generates it.
+PREVIEW_ORDER_URL = f"{ORIGIN}/ftgw/digital/trade-equity/previewSrvc"
 GET_QUOTE_URL = f"{ORIGIN}/ftgw/digital/trade-equity/getquote"
 
 COOKIES_PATH = Path("./tokens/fidelity_cookies.pkl")
@@ -186,6 +191,27 @@ def _row_symbol(row: dict[str, Any]) -> str:
     if isinstance(sym, dict):
         sym = sym.get("name") or sym.get("cusip") or ""
     return str(sym or "").strip().upper()
+
+
+def _confirm_messages(section: dict[str, Any], kind: str) -> list[str]:
+    """Pull `orderConfirmMessage` entries of one `type` out of a preview/place body."""
+    msgs = section.get("orderConfirmMsgs")
+    entries = msgs.get("orderConfirmMessage") if isinstance(msgs, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [
+        str(m.get("detail") or m.get("message") or "")
+        for m in entries
+        if isinstance(m, dict) and str(m.get("type", "")).lower() == kind
+    ]
+
+
+def _confirm_errors(section: dict[str, Any]) -> list[str]:
+    return [m for m in _confirm_messages(section, "error") if m]
+
+
+def _confirm_warnings(section: dict[str, Any]) -> list[str]:
+    return [m for m in _confirm_messages(section, "warning") if m]
 
 
 def _is_login_path(url: str) -> bool:
@@ -1161,16 +1187,99 @@ class FidelityClient:
             f"({_summarise_keys(payload)}); cannot confirm the order was accepted",
         )
 
+    async def _preview_one(
+        self, order_details: dict[str, Any]
+    ) -> tuple[Optional[str], str]:
+        """Run the PREVIEW stage and return the confirmation number it issues.
+
+        This is the step the module was missing entirely. Fidelity's `confNum` is
+        server-issued: `previewSrvc` answers with
+        ``preview.orderConfirmDetail.confNum`` (format ``2C10xxxx``) alongside
+        real pricing, and `placeOrder` rejects any other value -- nine sells with
+        client-minted numbers were refused with code 000972/098765 while
+        reporting HTTP 200.
+
+        Preview is non-committal, so unlike `placeOrder` this call is safe to
+        repeat. ``respTypeCode`` ``"V"`` means the preview validated; ``"E"`` is a
+        rejection. Warnings (``type: "warning"``) are NOT failures: a market order
+        placed out of hours previews with code 000915 saying it will trade at the
+        next open, which is exactly the intended behaviour.
+        """
+        cookies = self.session.load_cookies()
+        if not cookies:
+            return (None, "no Fidelity cookie jar")
+        try:
+            trade_token = await self.session.trade_token()
+        except FidelityError as exc:
+            return (None, f"could not obtain a Fidelity trade token: {exc}")
+        cookies = self.session.load_cookies()
+
+        body = dict(order_details)
+        body["confInd"] = False
+        body.pop("confNum", None)
+
+        try:
+            response = await asyncio.to_thread(
+                curl_requests.post,
+                PREVIEW_ORDER_URL,
+                impersonate="chrome",
+                cookies=cookies,
+                headers=self.session.headers(trade_token, TRADE_PAGE_URL),
+                json={"orderDetails": body},
+                timeout=_HTTP_TIMEOUT,
+            )
+        except Exception as exc:
+            return (None, f"preview did not return ({type(exc).__name__})")
+
+        status = int(getattr(response, "status_code", 0))
+        if status != 200:
+            return (None, f"preview HTTP {status}")
+        try:
+            payload = response.json()
+        except Exception:
+            return (None, "preview returned an unparseable body")
+
+        preview = payload.get("preview")
+        if not isinstance(preview, dict):
+            return (None, f"preview body had no `preview` key ({_summarise_keys(payload)})")
+
+        detail = preview.get("orderConfirmDetail")
+        if not isinstance(detail, dict):
+            errors = _confirm_errors(preview)
+            return (None, "; ".join(errors) or "preview returned no orderConfirmDetail")
+
+        if str(detail.get("respTypeCode", "")).upper() == "E":
+            errors = _confirm_errors(preview)
+            return (None, "; ".join(errors) or "Fidelity rejected the preview")
+
+        conf_num = detail.get("confNum")
+        if not conf_num:
+            return (None, "preview validated but issued no confNum")
+
+        for warning in _confirm_warnings(preview):
+            broker_event(f"Fidelity preview warning: {warning}", level="warning", logger=logger)
+        return (str(conf_num), "")
+
     async def _place_one(
         self, order_details: dict[str, Any]
-    ) -> tuple[Optional[bool], str]:
+    ) -> tuple[Optional[bool], str, str]:
         """Send exactly ONE placeOrder. Never retries. See ``trade``."""
         ctx = self.session.load_ctx()
         if ctx is None:
-            return (False, "no cached Fidelity session context")
+            return (False, "no cached Fidelity session context", "")
         cookies = self.session.load_cookies()
         if not cookies:
-            return (False, "no Fidelity cookie jar")
+            return (False, "no Fidelity cookie jar", "")
+
+        # PREVIEW FIRST. `confNum` is server-issued; a minted one is refused.
+        # Preview is non-committal and therefore safe to run here, and it also
+        # surfaces pricing and out-of-hours warnings before anything is placed.
+        conf_num, preview_reason = await self._preview_one(order_details)
+        if not conf_num:
+            return (False, f"preview failed, order not sent: {preview_reason}", "")
+        order_details = dict(order_details)
+        order_details["confNum"] = conf_num
+        order_details["confInd"] = True
 
         # Resolve and VALIDATE the trade-scoped token before the order goes out.
         # `ctx["csrf_token"]` is the positions token and 403s on every
@@ -1180,7 +1289,7 @@ class FidelityClient:
         try:
             trade_token = await self.session.trade_token()
         except FidelityError as exc:
-            return (False, f"could not obtain a Fidelity trade token: {exc}")
+            return (False, f"could not obtain a Fidelity trade token: {exc}", conf_num)
         # Re-read: harvesting rewrites the jar from the minting session.
         cookies = self.session.load_cookies()
 
@@ -1203,6 +1312,7 @@ class FidelityClient:
                 None,
                 f"placeOrder did not return ({type(exc).__name__}) — the order may "
                 "have reached Fidelity",
+                conf_num,
             )
 
         payload: Any = None
@@ -1216,7 +1326,8 @@ class FidelityClient:
             f"{_summarise_keys(payload)}",
             logger=logger,
         )
-        return self._order_outcome(response.status_code, payload)
+        _ok, _reason = self._order_outcome(response.status_code, payload)
+        return (_ok, _reason, conf_num)
 
     async def _resolve_target_accounts(
         self, side: str, symbol: str
@@ -1357,7 +1468,6 @@ class FidelityClient:
         ambiguous: list[str] = []
 
         for index, account in enumerate(accounts, start=1):
-            conf_num = _mint_conf_num()  # one per logical order, used exactly once
             order_details = self.build_order_details(
                 side=side_l,
                 qty=qty,
@@ -1365,18 +1475,18 @@ class FidelityClient:
                 price=price,
                 acct_num=account["actNum"],
                 acct_name=account["actNam"],
-                conf_num=conf_num,
+                conf_num="",  # issued by previewSrvc inside _place_one
             )
             # Account numbers are never logged — a positional index and the
             # confNum are enough to reconcile, and neither is a secret.
             broker_event(
                 f"Fidelity: {side_l} {normalize_qty(qty)} {symbol} "
                 f"({'limit ' + str(price) if price is not None else 'market'}) "
-                f"on account {index}/{len(accounts)}, confNum {conf_num}",
+                f"on account {index}/{len(accounts)}",
                 logger=logger,
             )
 
-            ok, reason = await self._place_one(order_details)
+            ok, reason, conf_num = await self._place_one(order_details)
 
             if ok is True:
                 placed += 1

@@ -113,6 +113,14 @@ class FakeResponse:
         return self._payload
 
 
+def _looks_like_preview(result: Any) -> bool:
+    """True when a handler deliberately answered the preview call itself."""
+    payload = getattr(result, "_payload", None)
+    if payload is None:
+        payload = getattr(result, "payload", None)
+    return isinstance(payload, dict) and "preview" in payload
+
+
 class RecordingHttp:
     """Replaces ``brokers.fidelity.curl_requests``.
 
@@ -128,9 +136,23 @@ class RecordingHttp:
         self.calls.append(("GET", url, kwargs))
         return self._handler("GET", url, kwargs)
 
+    # A valid preview, as `previewSrvc` really answers. `confNum` is SERVER
+    # issued -- the client never invents one -- so every order path must preview
+    # first. Tests that care about preview override it via their own handler;
+    # the rest get this so they can stay focused on placement.
+    PREVIEW_OK = {
+        "preview": {
+            "acctNum": "X1",
+            "orderConfirmDetail": {"respTypeCode": "V", "confNum": "2C10TEST"},
+        }
+    }
+
     def post(self, url: str, **kwargs: Any) -> Any:
         self.calls.append(("POST", url, kwargs))
-        return self._handler("POST", url, kwargs)
+        result = self._handler("POST", url, kwargs)
+        if "previewSrvc" in url and not _looks_like_preview(result):
+            return FakeResponse(200, self.PREVIEW_OK)
+        return result
 
     # -- query helpers used by the assertions --
 
@@ -715,19 +737,51 @@ class TestConfNumDiscipline:
         assert conf.isalnum(), f"expected alphanumeric, got {conf!r}"
         assert conf == conf.upper(), f"expected uppercase, got {conf!r}"
 
-    def test_two_distinct_orders_get_distinct_conf_nums(
+    def test_conf_num_comes_from_the_preview_response_not_from_us(
         self, fake_http, seeded_session
     ):
-        http = fake_http(_trade_handler())
+        """`confNum` is SERVER-issued. Inventing one gets the order refused.
 
+        Nine live sells were rejected (codes 000972 / 098765) while returning
+        HTTP 200, because they carried client-minted numbers. The ticket's own
+        bundle settles it: it does
+        ``baseOrderDetail.confNum = orderConfirmDetail.confNum``, copying the
+        value out of a `previewSrvc` response and never generating one.
+        """
+        issued = "2C10ABCD"
+
+        def handler(method, url, kwargs):
+            if "previewSrvc" in url:
+                return FakeResponse(200, {"preview": {
+                    "orderConfirmDetail": {"respTypeCode": "V", "confNum": issued}}})
+            return _trade_handler()(method, url, kwargs)
+
+        http = fake_http(handler)
         _run(fidelity.fidelityTrade("sell", 1, "AAPL", None))
-        _run(fidelity.fidelityTrade("sell", 1, "TSLA", None))
 
-        confs = [leg["confNum"] for leg in _place_order_details(http)]
-        assert len(confs) == 2, "two logical orders, two placeOrder calls"
-        assert confs[0] != confs[1], (
-            "each logical order mints its own confNum; reuse across distinct "
-            "orders makes the audit log ambiguous"
+        legs = _place_order_details(http)
+        assert len(legs) == 1
+        assert legs[0]["confNum"] == issued, (
+            f"placeOrder must carry the preview's confNum, got {legs[0]['confNum']!r}"
+        )
+        assert legs[0]["confInd"] is True
+
+    def test_a_failed_preview_means_no_order_is_sent(self, fake_http, seeded_session):
+        """A rejected preview must stop the flow before placeOrder."""
+
+        def handler(method, url, kwargs):
+            if "previewSrvc" in url:
+                return FakeResponse(200, {"preview": {
+                    "orderConfirmDetail": {"respTypeCode": "E"},
+                    "orderConfirmMsgs": {"orderConfirmMessage": [
+                        {"type": "error", "detail": "Code=000972,Text=nope"}]}}})
+            return _trade_handler()(method, url, kwargs)
+
+        http = fake_http(handler)
+        ok = _run(fidelity.fidelityTrade("sell", 1, "AAPL", None))
+        assert ok is False
+        assert not http.posts_to("placeOrder"), (
+            "a rejected preview must not be followed by a live placeOrder"
         )
 
     def test_a_symbol_held_in_two_accounts_still_sells_only_once(

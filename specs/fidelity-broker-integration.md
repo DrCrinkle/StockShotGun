@@ -192,7 +192,39 @@ was being **rejected** by Fidelity, not lost. `_order_outcome` now reads that
 field and the `type: "error"` messages, with the body above pinned as a test
 fixture.
 
-Why the rejection is still open. The rejected response carries `price: 0`,
+**SOLVED.** The order flow has a stage this module was missing entirely:
+
+```
+POST /ftgw/digital/trade-equity/previewSrvc   {"orderDetails": {... confInd: false}}
+   -> {"preview": {"orderConfirmDetail": {"respTypeCode": "V",
+                                          "confNum": "2C106V5Z",
+                                          "priceDetail": {...}}}}
+POST /ftgw/digital/trade-equity/placeOrder    {"orderDetails": {... confNum: "2C106V5Z",
+                                                                confInd: true}}
+```
+
+`confNum` is **server-issued**, not a client nonce. The earlier "client-generated"
+conclusion came from captures that recorded requests only, so the response that
+issues it structurally could not appear. The ticket's own JS bundle settles it:
+`baseOrderDetail.confNum = orderConfirmDetail.confNum` copies the value out of a
+response. The endpoint list also lives in that bundle, as `APP_BASE_URL + "/..."`
+string literals -- `previewSrvc`, `placeOrder`, `orderStatus`, `replacePreview`,
+`saveOrder`, `taxlots` and more. Reading the bundle would have found this hours
+earlier than capturing traffic did.
+
+`respTypeCode` is `V` for a validated preview and `E` for a rejection. Warnings
+are not failures: a market order previewed out of hours returns code `000915`
+saying it will trade at the next open, which is the intended behaviour and is
+logged rather than treated as an error.
+
+Preview is non-committal and therefore safe to repeat, which is what lets the
+never-retry rule survive: `_place_one` previews, takes the issued `confNum`, and
+then sends `placeOrder` exactly once.
+
+**Verified live 2026-08-29** against Fidelity's own activity page, not against an
+HTTP status: a COPR sell moved the pending count from 0 to 1.
+
+Why the earlier rejection happened. The rejected response carries `price: 0`,
 `askPrice: 0` and `valOfOrder: 0`, so the server had no pricing context for the
 order. The leading hypothesis is that `placeOrder` requires the preceding
 `getquote` and `commissioncalculator` calls **in the same session** to establish
