@@ -1,6 +1,6 @@
 # Spec: Fidelity broker integration (HTTP-first, browser only for login)
 
-- **Status**: Proposed design (2026-08-29). Reads validated live; order path unvalidated.
+- **Status**: Proposed design (2026-08-29). Reads validated live; order endpoint captured, order semantics partly open (see The open gap).
 - **Relates**: ADR 0004 (broker registry single source), ADR 0006 (engine as core), `src/brokers/sofi.py` (curl_cffi precedent), `src/brokers/wellsfargo.py` (cookie-jar precedent)
 - **Non-goal**: a fourteenth zendriver broker. Wells Fargo and Chase keep a browser hot for the whole session; this one does not.
 
@@ -119,18 +119,66 @@ as `scripts/fidelity_cookie_probe.py`, which should be folded into the CLI and d
 On this host the command needs `DISPLAY=:0` and the session's `XAUTHORITY`
 (`/run/user/1000/xauth_*`, randomised per session — discover it, never hardcode it).
 
-## The open gap
+## The order path
 
-**Only reads are validated.** The order-placement endpoint has not been captured, because
-capturing it means driving a real trade ticket on a funded account. Until that is done:
+Captured 2026-08-29 from an operator-driven order on a live account, via
+`scripts/fidelity_trade_capture.py`. **Requests only were recorded, not responses.**
 
-- the `trade()` implementation is unwritten, and this spec does not claim it will look
-  like the positions call;
-- it is plausible but unproven that the order endpoint shares the same CSRF token and
-  cookie context;
-- the capture must be done with the operator present, on a ticker and size he approves.
+Observed lifecycle on the trade ticket, in order:
 
-This gap is the reason the spec's status is "Proposed" rather than "Accepted".
+```
+POST /ftgw/digital/trade-equity/getquote               {"symbols": "<TICKER>"}
+POST /ftgw/digital/trade-equity/commissioncalculator   {"orderDetails": {...}}
+POST /ftgw/digital/trade-equity/placeOrder             {"orderDetails": {...}}
+```
+
+`placeOrder` is an `XHR` `POST` carrying `Content-Type: application/json`,
+`Accept: application/json`, a `Referer` of the order-entry page, and the same
+`X-CSRF-Token` the positions call uses. That last point matters: **one cached CSRF
+token covers both reads and orders**, so the L0/L1 design needs no separate token
+path for trading.
+
+`orderDetails` has 18 fields. The ones that carry meaning for RSA:
+
+| Field | Observed | Meaning |
+|---|---|---|
+| `orderAction` / `orderActionCode` | `"S"` | `S` sell, `B` buy (both fields set, same value) |
+| `priceTypeCode` | `"M"` | market. A limit order is expected to set this and `limitPrice` |
+| `qty` / `qtyTypeCode` | `1` / `"S"` | quantity, in shares |
+| `tifCode` | `"D"` | day order |
+| `condition` | `"N"` | no conditional |
+| `acctNum` / `acctName` | account-specific | the target account, one per request |
+| `previewInd` / `confInd` | `true` / `true` | both true on the submitted call |
+| `confNum` | 8-char alphanumeric | see below |
+| `limitPrice` / `stopPrice` / `routeCode` / `acctTypeCode` | `null` | unset for a market order |
+
+Note that `acctNum` is per-request. Unlike the positions read, which takes every
+account in one body, an order targets exactly one account. Fidelity is therefore a
+genuine multi-account broker at the order layer, and a future migration to
+`multi_account=True` plus `account_scoped_trade=True` is the correct end state.
+This spec keeps both `False` for the first version, because that pairing must be
+migrated together or it multiplies live orders.
+
+### Two open questions, both blocking a safe `trade()`
+
+**1. Where does `confNum` come from?** It is present on the submitted call but no
+captured request produces it, so it must arrive in a response body, most likely
+from `commissioncalculator`. Responses were not recorded.
+
+**2. Is `confNum` an idempotency key?** The capture contains **two byte-identical
+`placeOrder` requests**, same `confNum`, and the operator confirmed a single order.
+That is consistent with server-side deduplication on `confNum`, but it is equally
+consistent with a duplicate that simply lost a race. This is not a detail we can
+guess at: if `confNum` is not idempotent, a retry in `trade()` double-executes, and
+for a post-split sweep a double-sell is the worst available outcome.
+
+Until both are answered, `trade()` stays unwritten and this spec stays Proposed.
+
+**Resolving them costs nothing.** A preview-only capture, driven to the
+Preview Order screen and stopped before submit, plus response-body recording added
+to the capture script (`cdp.network.ResponseReceived` and `get_response_body`),
+answers question 1 outright and should reveal whether the server hands back an
+idempotency token. Only question 2's negative case would need another live order.
 
 ## Security and privacy
 
@@ -140,11 +188,17 @@ This gap is the reason the spec's status is "Proposed" rather than "Accepted".
   committed. Diagnostics report structural facts only (row counts, status codes, account
   counts), which is the convention the probe scripts already follow.
 - This repository is public. No captured session artifact belongs in it.
+- `tokens/fidelity_trade_capture.json` holds raw order bodies including account
+  numbers. It is gitignored and mode `600`, and must be deleted once the two open
+  questions above are closed.
 
 ## Testing
 
 - `tests/test_fidelity.py` — unit tests over the escalation ladder with the HTTP layer
   faked: L0 success, `403` → L1 → retry success, L1 failure → loud `L2` raise. No network.
+- A `placeOrder` body-construction test asserting `orderActionCode` tracks
+  `orderAction`, that a market order leaves `limitPrice` null, and that a limit order
+  sets both `priceTypeCode` and `limitPrice`. Pure construction, no network.
 - A regression test for the path-only authentication check, asserting that
   `/prgw/digital/signin/retail?AuthRedUrl=...portfolio/positions` reads as **not**
   authenticated. This is the exact bug the probe hit.
