@@ -165,8 +165,22 @@ session, because the token is only valid alongside those cookies.
 cosmetic: because `trade()` must never retry a `placeOrder`, a bad token has to
 surface as a clean pre-flight failure instead of an ambiguous half-sent order.
 
-**Verified live 2026-08-29:** nine market sell orders placed across four accounts,
-every one HTTP 200.
+**RETRACTED.** An earlier revision of this section claimed nine market sells were
+"placed... every one HTTP 200". The HTTP 200s were real; the orders were not.
+Fidelity's own activity page showed **none** of the nine existed. What actually
+happened: `placeOrder` answered 200 with a body keyed `place`, which matched
+neither the confirmation-shaped keys nor the error-shaped keys in
+`_order_outcome`, and that function's final branch returned success for any
+otherwise-unrecognised 200. Its docstring had flagged the success shape as
+inferred rather than observed and asked for the first live order to tighten it;
+the 200s were then read as confirmation instead. Both mistakes are the same one:
+treating a transport status as an application outcome.
+
+`_order_outcome` now **fails closed** — an unrecognised 200 body is UNKNOWN, so
+`trade()` raises `FidelityOrderAmbiguous` rather than reporting a fill it cannot
+see. The meaning of the `place` payload is still unknown, so **the write path is
+unverified and must be treated as non-working** until one order is placed with
+its full response body captured.
 
 ### `trade()` places exactly ONE order per call
 

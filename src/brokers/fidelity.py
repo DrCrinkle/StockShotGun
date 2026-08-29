@@ -1117,7 +1117,18 @@ class FidelityClient:
         if payload.get("success") is False:
             return (False, "Fidelity reported success=false")
 
-        return (True, "")
+        # FAIL CLOSED. This used to `return (True, "")` for any 200 whose body
+        # matched no known shape, on the theory that a 200 meant the order took.
+        # It does not. On 2026-08-29 nine sells returned HTTP 200 with a body
+        # keyed `place`, this branch reported every one of them as placed, and
+        # Fidelity's own activity page showed that NONE of them existed.
+        # An unrecognised body is now UNKNOWN, which makes `trade()` raise
+        # FidelityOrderAmbiguous instead of claiming a fill it cannot see.
+        return (
+            None,
+            "placeOrder returned HTTP 200 but an unrecognised body "
+            f"({_summarise_keys(payload)}); cannot confirm the order was accepted",
+        )
 
     async def _place_one(
         self, order_details: dict[str, Any]
