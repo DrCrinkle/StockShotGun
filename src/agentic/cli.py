@@ -208,7 +208,8 @@ HANDLERS = {
 
 def run(argv: list[str] | None = None, *, router: Router | None = None) -> int:
     """Entrypoint. `router` lets tests inject a fixture-bound Router; CLI builds
-    a default Router (in-process, all 13 brokers, real audit log) when called
+    a default Router (in-process, every enabled broker in the registry, real audit
+    log) when called
     from `python -m agentic.cli`.
     """
     parser = _build_parser()

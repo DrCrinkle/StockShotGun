@@ -233,6 +233,37 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.chase:get_chase_session",
         notes="Browser automation",
     ),
+    BrokerSpec(
+        name="Fidelity",
+        session_key="fidelity",
+        env_vars=("FIDELITY_USER", "FIDELITY_PASS"),
+        trade="brokers.fidelity:fidelityTrade",
+        holdings="brokers.fidelity:fidelityGetHoldings",
+        validate="brokers.fidelity:fidelityValidate",
+        session_getter="brokers.fidelity:get_fidelity_session",
+        requires_mfa=True,  # login only, not per-order
+        supports_fractional=True,  # metadata only; RSA buys 1 whole share
+        # DELIBERATE v1 CHOICE, not an oversight
+        # (`specs/fidelity-broker-integration.md` -> "Registry entry (ADR
+        # 0004)"): Fidelity IS a genuine multi-account broker at the order
+        # layer — `placeOrder` carries a per-request `acctNum`, so one order
+        # targets exactly one account — and `multi_account=True` +
+        # `account_scoped_trade=True` is the correct end state. But the
+        # holdings read takes every account in ONE body and `fidelityTrade`
+        # is account-blind in the registry's terms (no `account_id` kwarg),
+        # so the two flags must migrate together, exactly as Fennel's did.
+        # Flipping only `multi_account` on an account-blind trade fn is the
+        # documented N^2 live-order hazard described on those fields above.
+        # Both stay False until the trade fn takes an `account_id` kwarg and
+        # places a single order per call.
+        multi_account=False,
+        account_scoped_trade=False,
+        notes=(
+            "HTTP-first via curl_cffi; browser only for interactive login. "
+            "multi_account/account_scoped_trade deliberately False in v1 — "
+            "see specs/fidelity-broker-integration.md"
+        ),
+    ),
 )
 
 # Name -> BrokerSpec, in canonical order.

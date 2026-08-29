@@ -327,6 +327,10 @@ def setup(non_interactive=False, broker_filter=None):
         "Fennel": [
             ("FENNEL_ACCESS_TOKEN", "Personal Access Token (from Fennel Dashboard)")
         ],
+        "Fidelity": [
+            ("FIDELITY_USER", "Username"),
+            ("FIDELITY_PASS", "Password"),
+        ],
     }
 
     # Filter to specific broker(s) if requested

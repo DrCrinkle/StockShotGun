@@ -312,6 +312,26 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             "failed": failed,
         }
 
+    if args.action == "fidelity-login":
+        if context.non_interactive:
+            raise CliRuntimeError(
+                "fidelity-login requires interactive sign-in in a headed browser; "
+                "rerun without --non-interactive",
+                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
+            )
+
+        from brokers.fidelity import fidelity_interactive_login
+
+        logged_in = await fidelity_interactive_login(headless=False)
+        if not logged_in:
+            raise CliRuntimeError(
+                "Fidelity interactive login did not complete; no session was saved",
+                ExitCode.AUTH_SESSION_FAILURE,
+            )
+        return ExitCode.SUCCESS, {
+            "message": "Fidelity session saved; later runs reuse it headlessly",
+        }
+
     if args.action == "setup":
         if context.non_interactive:
             raise CliRuntimeError(
@@ -613,6 +633,21 @@ def _build_parser():
         help="Create and verify the Webull OpenAPI trade token",
     )
     webull_token_parser.set_defaults(quantity=None, ticker=None, price=None)
+
+    fidelity_login_parser = subparsers.add_parser(
+        "fidelity-login",
+        parents=[shared_parent],
+        help="Interactively sign in to Fidelity and save the browser session",
+        description=(
+            "One-time interactive Fidelity login. Opens a real (headed) browser so "
+            "you can enter your username, password, and MFA challenge by hand, then "
+            "saves the resulting cookie jar. Every later Fidelity call reuses that "
+            "saved session headlessly; re-run this command when the session expires. "
+            "Needs a graphical session -- on a headless shell, export DISPLAY and "
+            "XAUTHORITY for the logged-in desktop session before running it."
+        ),
+    )
+    fidelity_login_parser.set_defaults(quantity=None, ticker=None, price=None)
 
     holdings_parser = subparsers.add_parser(
         "holdings", parents=[shared_parent], help="Fetch holdings for one broker"

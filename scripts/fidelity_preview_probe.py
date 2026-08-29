@@ -148,17 +148,46 @@ async def _dump_buttons(page) -> None:
         print(f"    {text[:34]:36} #{bid[:26]:28} {tag}")
 
 
-async def _watch(page, seconds: int) -> None:
-    """Operator drives; this drives nothing. No click, fill, or submit call is made."""
+async def _watch(browser, page, seconds: int) -> None:
+    """Operator drives; this drives nothing. No click, fill, or submit call is made.
+
+    Handlers are attached to EVERY tab, and re-attached each tick. A handler bound
+    to one target sees only that target's traffic: a previous version watched a
+    single page while the operator worked, recorded nothing but the initial
+    document for ten minutes, and then reported INCONCLUSIVE. The liveness warning
+    below exists so that failure announces itself in seconds, not at the end.
+    """
+    handled: set[int] = set()
+
+    def attach_all() -> int:
+        for tab in list(getattr(browser, "tabs", []) or []) + [page]:
+            if id(tab) in handled:
+                continue
+            try:
+                tab.add_handler(cdp_network.RequestWillBeSent, _on_request)
+                tab.add_handler(cdp_network.ResponseReceived, _make_response_handler(tab))
+                handled.add(id(tab))
+            except Exception:
+                pass
+        return len(handled)
+
+    n = attach_all()
     print("=" * 66)
     print("WATCH MODE. I am recording only, and will not click or type anything.")
     print("Build the order and click Preview order. Do NOT click Place order.")
-    print(f"Recording for {seconds}s.")
+    print(f"Recording for {seconds}s across {n} tab(s).")
     print("=" * 66)
+
+    baseline = len(traffic)
     for left in range(seconds, 0, -15):
         await asyncio.sleep(min(15, left))
+        n = attach_all()
         kinds = sorted({t["url"].split("/trade-equity/")[-1] for t in traffic})
-        print(f"  ...{left - 15}s left | {len(traffic)} calls | {kinds}")
+        print(f"  ...{left - 15}s left | {len(traffic)} calls | {n} tab(s) | {kinds}")
+        if left <= seconds - 45 and len(traffic) == baseline:
+            print("  WARNING: nothing recorded since start. I am probably watching a")
+            print("  different tab than the one you are using. Stop and tell me.")
+            baseline = -1  # warn once
         if any("commissioncalculator" in t["url"] for t in traffic):
             print("  preview detected, wrapping up")
             await asyncio.sleep(4)
@@ -180,7 +209,7 @@ async def main(symbol: str, wait: int, watch: int) -> int:
         await asyncio.sleep(8)
 
         if watch:
-            await _watch(page, watch)
+            await _watch(browser, page, watch)
             return await _verdict()
 
         print(f"\nbuilding LIMIT BUY 1 {symbol} @ ${SAFE_LIMIT_PRICE} (cannot fill)\n")

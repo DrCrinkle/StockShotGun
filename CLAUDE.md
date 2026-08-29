@@ -13,14 +13,14 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 ### Core Components
 
 **src/brokers/** - Modular broker integrations
-- Each broker has its own module (13 brokers supported: Robinhood, Tradier, TastyTrade, Public, Firstrade, Fennel, Schwab, BBAE, DSPAC, SoFi, Webull, Wells Fargo, Chase)
+- Each broker has its own module (14 brokers supported: Robinhood, Tradier, TastyTrade, Public, Firstrade, Fennel, Schwab, BBAE, DSPAC, SoFi, Webull, Wells Fargo, Chase, Fidelity)
 - All broker modules follow a consistent pattern with two main functions:
   - `{broker}Trade(side, qty, ticker, price)` - Execute trades
   - `{broker}GetHoldings(ticker=None)` - Retrieve holdings
-- Most brokers use API-based authentication; Wells Fargo and Chase use browser automation (see Browser Automation Pattern section)
+- Most brokers use API-based authentication; Wells Fargo and Chase use browser automation (see Browser Automation Pattern section). Fidelity is HTTP-first — the browser is used only for a one-time interactive login and an occasional headless token re-harvest, never per order
 - `registry.py` - Single source of truth for broker identity and lazy function bindings (ADR 0004)
 - `_redbridge_broker.py` - Shared factory behind BBAE and DSPAC (both Redbridge Securities); each broker module is a ~13-line shim over `make_redbridge_broker`
-- `browser_utils.py` - Shared zendriver plumbing (`create_browser`, `stop_browser`, page-readiness polling) used by Wells Fargo and Chase
+- `browser_utils.py` - Shared zendriver plumbing (`create_browser`, `stop_browser`, page-readiness polling) used by Wells Fargo and Chase, and by Fidelity for login and token re-harvest only
 - `base.py` - Shared infrastructure including:
   - `BrokerConfig` - Centralized broker configuration (credentials, session keys, enabled status)
   - `http_client` - Shared async HTTP client with connection pooling and HTTP/2 support
@@ -304,7 +304,7 @@ The agentic MCP server for the new broker needs no new files — the generic
 
 ## Supported Brokers
 
-The following 13 brokers are currently integrated and enabled (canonical order = `_SPECS` order in `src/brokers/registry.py`, which is also the fan-out order):
+The following 14 brokers are currently integrated and enabled (canonical order = `_SPECS` order in `src/brokers/registry.py`, which is also the fan-out order):
 
 | Broker | Auth Method | Required Env Vars | MFA/Special Notes |
 |--------|-------------|-------------------|-------------------|
@@ -321,8 +321,9 @@ The following 13 brokers are currently integrated and enabled (canonical order =
 | **Webull** | Official OpenAPI (signed key) | `WEBULL_APP_KEY`, `WEBULL_APP_SECRET` (or `WEBULL_PROFILES` JSON for multiple logins), optional: `WEBULL_API_REGION`, `WEBULL_API_ACCOUNT_IDS`, `WEBULL_TRADING_SESSION`, `WEBULL_TOKEN_REFRESH_DAYS` | Needs a verified trade token per login: `./stockshotgun webull-token` |
 | **Wells Fargo** | Browser automation | `WELLSFARGO_USER`, `WELLSFARGO_PASS`, optional: `WELLSFARGO_PHONE_SUFFIX` | Zendriver; may need manual CAPTCHA |
 | **Chase** | Browser automation | `CHASE_USER`, `CHASE_PASS` | Zendriver via `browser_utils`; `ChaseClient` class pattern |
+| **Fidelity** | Browser login once, then HTTP | `FIDELITY_USER`, `FIDELITY_PASS` | One-time interactive login via `./stockshotgun fidelity-login`; session reused headlessly from a cookie jar |
 
-All 13 brokers support both `Trade` and `GetHoldings`. Nine also expose a `Validate`
+All 14 brokers support both `Trade` and `GetHoldings`. Ten also expose a `Validate`
 function (all but Public, Fennel, Wells Fargo, and Chase) — `resolve_validate()`
 returns `None` for those, and `validate_targets(...)` skips them.
 
@@ -431,6 +432,7 @@ The application uses environment variables for configuration, stored in `.env` f
 
 **Broker Credentials:** (see Supported Brokers table for complete list)
 - Each broker requires specific environment variables for authentication
+- `FIDELITY_USER`, `FIDELITY_PASS` - used only by `./stockshotgun fidelity-login`; the ordinary read and order paths run off the stored cookie jar, not the credentials
 - Use `./stockshotgun setup` to interactively configure credentials
 - Never commit `.env` file - it's in `.gitignore`
 
@@ -526,6 +528,25 @@ Broker-specific SDKs:
   - `ChaseClient` class pattern mirroring Wells Fargo; runs headed unless `HEADLESS=true`
   - `DRY_RUN=true` previews orders without submitting
   - Order status is read from Chase's own codes (`FULLY_EXECUTED` / `PARTIALLY_EXECUTED` = filled)
+- **Fidelity**: HTTP-first, with the browser as a login tool rather than a runtime dependency:
+  - No public retail trading API, so holdings and orders go over `curl_cffi` with
+    `impersonate="chrome"`, the same approach SoFi uses. Fidelity serves an Akamai bot-detection
+    sensor, so the TLS fingerprint is load-bearing — plain `httpx` is not a substitute
+  - Requires `FIDELITY_USER` and `FIDELITY_PASS`, consumed only by the one-time
+    `./stockshotgun fidelity-login` (headed, interactive). It writes a cookie jar and a cached
+    CSRF token/body template under `tokens/` at mode 600; every later call reuses those
+  - The browser is otherwise touched only for a headless CSRF re-harvest when a call comes back
+    `403` or bounces to `/prgw/`. That path uses no credentials, so it is safe unattended
+  - A dead session fails loudly, telling the operator to re-run `./stockshotgun fidelity-login`.
+    It never falls through to an automated login (unlike Wells Fargo): Fidelity's login issues an
+    MFA challenge no headless browser can answer, and a silent fall-through would surface as an
+    empty holdings list — which the post-split sweep reads as a state to act on
+  - Authentication checks test `urlsplit(url).path`, never the whole URL: the logged-out bounce
+    keeps the original destination in `AuthRedUrl`, so a substring test on the full URL reads a
+    redirect as success
+  - `trade()` never auto-retries a `placeOrder`. A timeout is not evidence the order failed to
+    reach Fidelity; the leg fails with a distinct reason for the operator to reconcile, because a
+    silent duplicate sell is the worst failure the post-split sweep can suffer
 
 ## Agent plugin (`plugin/`)
 

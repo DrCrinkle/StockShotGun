@@ -62,6 +62,7 @@ class RateLimiter:
         "Webull": 1,  # Official OpenAPI order limit is 1/s
         "WellsFargo": 5,  # Conservative
         "Chase": 5,  # Conservative (browser automation)
+        "Fidelity": 2,  # Conservative (undocumented web endpoints, cookie session)
     }
 
     def __init__(self):

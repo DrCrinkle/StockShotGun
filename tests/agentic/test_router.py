@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from agentic._base import BrokerMCPServer, BrokerMCPSpec
+from brokers.registry import enabled_names
 from agentic.router import (
     BrokerServerAccountStatusProvider,
     NullAccountStatusProvider,
@@ -287,12 +288,16 @@ def test_router_fastmcp_registers_expected_tools(fake_router):
 def test_router_loads_all_real_brokers(core: EnforcementCore):
     router = Router.from_all_brokers(core=core)
     out = asyncio.run(router.list_brokers())
-    assert out["count"] == 13
+    # Derived from the registry, not hardcoded: a literal count here goes stale
+    # every time a broker is added (it said 13 when Fidelity made 14) and the
+    # failure points at this assertion rather than at anything real.
+    assert out["count"] == len(enabled_names())
     names = {b["broker"] for b in out["brokers"]}
+    assert names == set(enabled_names())
     assert names == {
         "Robinhood", "Tradier", "TastyTrade", "Public", "Firstrade",
         "Fennel", "Schwab", "BBAE", "DSPAC", "SoFi", "Webull",
-        "WellsFargo", "Chase",
+        "WellsFargo", "Chase", "Fidelity",
     }
 
 
