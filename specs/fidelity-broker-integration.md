@@ -134,10 +134,21 @@ POST /ftgw/digital/trade-equity/placeOrder             {"orderDetails": {...}}
 ```
 
 `placeOrder` is an `XHR` `POST` carrying `Content-Type: application/json`,
-`Accept: application/json`, a `Referer` of the order-entry page, and the same
-`X-CSRF-Token` the positions call uses. That last point matters: **one cached CSRF
-token covers both reads and orders**, so the L0/L1 design needs no separate token
-path for trading.
+`Accept: application/json`, a `Referer` of the order-entry page, and an
+`X-CSRF-Token` header.
+
+**Correction (2026-08-29, live).** An earlier revision of this spec claimed one
+cached token covers both reads and orders. That was inferred from seeing the same
+header *name* in the capture and was never tested against the *value*. It is
+wrong: `placeOrder` returns **HTTP 403** with the token this module harvests,
+both when stale and when freshly re-harvested, while the positions read using the
+very same token succeeds. The token appears to be scoped to the page that issued
+it, and the harvest currently reads it from the positions page. A trade-page
+token harvest is required before `trade()` can work. The only CSRF-shaped cookie
+visible on the trade page is `PORTSUM_XSRF-TOKEN`, whose name suggests portfolio
+scope, which is consistent with the theory.
+
+Until this is resolved `trade()` cannot place an order. Reads are unaffected.
 
 `orderDetails` has 18 fields. The ones that carry meaning for RSA:
 
