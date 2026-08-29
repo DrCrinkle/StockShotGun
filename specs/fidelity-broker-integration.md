@@ -1,6 +1,7 @@
 # Spec: Fidelity broker integration (HTTP-first, browser only for login)
 
-- **Status**: Proposed design (2026-08-29). Reads validated live; order endpoint captured, order semantics partly open (see The open gap).
+- **Status**: Accepted (2026-08-29). Reads validated live; order endpoint and its
+  semantics captured, with one hard constraint on retries (see The order path).
 - **Relates**: ADR 0004 (broker registry single source), ADR 0006 (engine as core), `src/brokers/sofi.py` (curl_cffi precedent), `src/brokers/wellsfargo.py` (cookie-jar precedent)
 - **Non-goal**: a fourteenth zendriver broker. Wells Fargo and Chase keep a browser hot for the whole session; this one does not.
 
@@ -159,41 +160,38 @@ genuine multi-account broker at the order layer, and a future migration to
 This spec keeps both `False` for the first version, because that pairing must be
 migrated together or it multiplies live orders.
 
-### Two open questions, both blocking a safe `trade()`
+### `confNum` is client-generated, and that resolves both questions
 
-**1. Where does `confNum` come from?** It is present on the submitted call but no
-captured request produces it, and the capture stored requests only. Ruled out by
-direct replay on 2026-08-29: `commissioncalculator` returns 84 bytes with no
-confirmation-shaped field, so it is **not** the issuer.
+Settled 2026-08-29 by an operator-driven preview capture with response-body
+recording (`scripts/fidelity_preview_probe.py --watch`):
 
-Two hypotheses remain, and they have opposite consequences:
+- Preview genuinely ran: `getquote` returned 854 bytes and `commissioncalculator`
+  84 bytes, matching an independent `curl_cffi` replay of the same endpoint.
+- **No `placeOrder` call fired on preview.** This is a request-level fact and does
+  not depend on response capture at all, which makes it the strongest evidence here.
+- The literal strings `confNum` and `confirmation` appear **zero** times anywhere in
+  the capture, including in every response body that was recovered.
 
-- **Preview is `placeOrder` itself**, called with `confInd: false`, returning the
-  `confNum` that the confirm call then echoes. This fits `previewInd` and `confInd`
-  being independent booleans. If so, `trade()` is a two-call sequence.
-- **`confNum` is a client-generated nonce** (it is 8 uppercase alphanumerics). If so
-  there is nothing to fetch, `trade()` is a single call, and writes are unblocked
-  immediately.
+So no server call issues the value. `confNum` is minted client-side, and
+`trade()` is therefore a **single** `placeOrder` call. Preview is a pure client-side
+render plus a commission lookup; it is not a server-side order stage.
 
-A preview-only capture with response recording separates them at zero cost: drive to
-Preview and watch for a `placeOrder` with `confInd: false`. If one fires, hypothesis
-one holds and its response body hands over the answer. If none fires, the value is
-client-side.
+**The retry rule, which is a hard constraint rather than a preference.** Whether
+Fidelity deduplicates on `confNum` is still unknown and does not need to be known,
+because we own the value:
 
-**2. Is `confNum` an idempotency key?** The capture contains **two byte-identical
-`placeOrder` requests**, same `confNum`, and the operator confirmed a single order.
-That is consistent with server-side deduplication on `confNum`, but it is equally
-consistent with a duplicate that simply lost a race. This is not a detail we can
-guess at: if `confNum` is not idempotent, a retry in `trade()` double-executes, and
-for a post-split sweep a double-sell is the worst available outcome.
+- Mint exactly one `confNum` per logical order and reuse it verbatim on any retry.
+  If Fidelity dedupes, retries are then safe. If it does not, a retry is at least
+  distinguishable in the audit log rather than an anonymous second order.
+- **`trade()` must never retry a `placeOrder` automatically.** A timeout or a
+  connection reset is not evidence the order failed to reach Fidelity. Surface the
+  ambiguity as a failed leg with a distinct reason and let the operator reconcile.
+  The post-split sweep treats an unsold position as work to redo, so a silent
+  duplicate sell is the worst failure available in this system.
 
-Until both are answered, `trade()` stays unwritten and this spec stays Proposed.
-
-**Resolving them costs nothing.** A preview-only capture, driven to the
-Preview Order screen and stopped before submit, plus response-body recording added
-to the capture script (`cdp.network.ResponseReceived` and `get_response_body`),
-separates the two hypotheses above. Only question 2's negative case would need
-another live order.
+A capture caveat worth recording: 3 of 12 response bodies were recovered, the rest
+being duplicate requests or bodies already evicted from the CDP buffer. Both calls
+that matter came through with real content.
 
 ## Security and privacy
 
