@@ -21,7 +21,12 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from brokers import registry
-from execution.in_process import BrokerMCPServer, BrokerMCPSpec, build_broker_mcp_spec
+from execution.in_process import (
+    AccountDiscoveryError,
+    BrokerMCPServer,
+    BrokerMCPSpec,
+    build_broker_mcp_spec,
+)
 from execution.ports import BrokerPort
 from execution.telemetry import logged_tool
 from enforcement import (
@@ -1195,6 +1200,12 @@ class ExecutionEngine:
         )
         out: dict[str, list[str]] = {}
         for r in results:
+            if isinstance(r, AccountDiscoveryError):
+                # A spec that claims multi_account whose session yields no real
+                # ids is a misconfiguration, not a broker being unavailable.
+                # Swallowing it here would drop the broker from the proposal
+                # with no trace and defeat the guard entirely.
+                raise r
             if isinstance(r, Exception):
                 continue
             name, accounts = r

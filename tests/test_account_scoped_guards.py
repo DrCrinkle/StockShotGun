@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from enforcement import AuditLog, EnforcementCore, ProposalStore  # noqa: E402
 from enforcement.circuit_breaker import CircuitBreaker  # noqa: E402
+from execution.engine import ExecutionEngine, NullAccountStatusProvider  # noqa: E402
 from execution.in_process import (  # noqa: E402
     AccountDiscoveryError,
     BrokerMCPSpec,
@@ -121,6 +122,74 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
             core=self.core,
         )
         self.assertEqual(run(server.list_accounts_at_broker()), ["A1", "A2", "A3"])
+
+
+class _FakeBrokerServer:
+    """Minimal `BrokerPort`-shaped fake — `_discover_accounts` only ever
+    calls `list_accounts_at_broker` on it, so that's the only method that
+    needs a real implementation."""
+
+    def __init__(self, name: str, *, raises: BaseException | None = None,
+                 accounts: list[str] | None = None):
+        self.name = name
+        self._raises = raises
+        self._accounts = accounts or []
+
+    async def list_accounts_at_broker(self) -> list[str]:
+        if self._raises is not None:
+            raise self._raises
+        return self._accounts
+
+
+class DiscoverAccountsPropagationTest(unittest.TestCase):
+    """`ExecutionEngine._discover_accounts` (engine.py:1191) is `propose_order`'s
+    only caller of `list_accounts_at_broker` — the one path the
+    AccountDiscoveryError guard exists to protect. It gathers with
+    `return_exceptions=True` and used to swallow every exception, including
+    AccountDiscoveryError, dropping the misconfigured broker from the
+    proposal with no trace. It must re-raise AccountDiscoveryError
+    specifically while still tolerating ordinary per-broker failures."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp_path = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.core = EnforcementCore(
+            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
+            audit=AuditLog(tmp_path / "audit.jsonl"),
+            breaker=CircuitBreaker(),
+        )
+
+    def _engine(self, servers: dict[str, _FakeBrokerServer]) -> ExecutionEngine:
+        return ExecutionEngine(
+            broker_servers=servers,  # type: ignore[arg-type]
+            core=self.core,
+            provider=NullAccountStatusProvider(),
+        )
+
+    def test_propagates_account_discovery_error(self):
+        error = AccountDiscoveryError(
+            "Test: spec sets multi_account=True but account discovery "
+            "returned ['primary']."
+        )
+        servers = {
+            "Good": _FakeBrokerServer("Good", accounts=["A1", "A2"]),
+            "Test": _FakeBrokerServer("Test", raises=error),
+        }
+        engine = self._engine(servers)
+        with self.assertRaises(AccountDiscoveryError) as ctx:
+            run(engine._discover_accounts(["Good", "Test"]))
+        self.assertIn("Test", str(ctx.exception))
+
+    def test_tolerates_ordinary_exception_from_one_broker(self):
+        servers = {
+            "Flaky": _FakeBrokerServer("Flaky", raises=RuntimeError("network blip")),
+            "Good": _FakeBrokerServer("Good", accounts=["A1", "A2"]),
+        }
+        engine = self._engine(servers)
+        result = run(engine._discover_accounts(["Flaky", "Good"]))
+        self.assertNotIn("Flaky", result)
+        self.assertEqual(result["Good"], ["A1", "A2"])
 
 
 if __name__ == "__main__":
