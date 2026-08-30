@@ -43,6 +43,19 @@ ValidateFn = Callable[[str, float, str, float | None], Awaitable[Any]]
 ListAccountsFn = Callable[[], Awaitable[list[str]]]
 
 
+class AccountDiscoveryError(RuntimeError):
+    """A multi-account broker produced no real account ids.
+
+    `session_manager_accounts` falls back to `["primary"]` whenever a session
+    has no `account_ids` field. For an account-blind broker that placeholder is
+    correct. For one whose spec claims `multi_account=True` it means the
+    migration's step 2 (populate the session) was skipped, and continuing would
+    dispatch a leg addressed to "primary" that `place_at_broker` then rejects as
+    `account_scoped_dispatch_unsupported` — a message that blames the broker
+    rather than the migration. Fail here instead, where the cause is visible.
+    """
+
+
 async def _default_single_account() -> list[str]:
     """Default `list_accounts_fn` — single-account placeholder.
 
@@ -136,6 +149,13 @@ class BrokerMCPSpec:
     # other 12 (all still account-blind). Tests may also set it on fakes
     # that simulate a not-yet-migrated broker.
     account_scoped_trade: bool = False
+    # Mirrors the registry's `BrokerSpec.multi_account` (ADR 0007). Threaded
+    # through by `build_broker_mcp_spec` purely so `list_accounts_at_broker`
+    # can guard against a broker that claims real per-account fan-out but
+    # whose `list_accounts_fn` still returns the single-account placeholder
+    # — see `AccountDiscoveryError`. Not used to pick `list_accounts_fn`
+    # itself; that selection already happens in `build_broker_mcp_spec`.
+    multi_account: bool = False
     notes: str = ""
 
 
@@ -156,6 +176,11 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
     keeps rejecting them. Fennel is the first broker to flip it True: its
     trade fn now accepts an ``account_id`` kwarg and places exactly one
     order per call when given one.
+
+    ``multi_account`` also threads straight through, so
+    ``list_accounts_at_broker``'s ``AccountDiscoveryError`` guard (ADR 0007)
+    can tell "account-blind broker, ``['primary']`` is correct" apart from
+    "multi-account broker whose session hasn't populated real ids yet."
     """
     return BrokerMCPSpec(
         name=spec.name,
@@ -168,6 +193,7 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
             else _default_single_account
         ),
         account_scoped_trade=spec.account_scoped_trade,
+        multi_account=spec.multi_account,
         requires_mfa=spec.requires_mfa,
         supports_fractional=spec.supports_fractional,
         notes=spec.notes,
@@ -230,9 +256,18 @@ class InProcessBroker:
         """Return the account_ids this broker exposes for fan-out.
 
         Single-account brokers return `["primary"]` (the default). Multi-account
-        brokers override by supplying a `list_accounts_fn` in their SPEC.
+        brokers override by supplying a `list_accounts_fn` in their SPEC, and
+        must yield real ids — see AccountDiscoveryError (ADR 0007).
         """
-        return await self.spec.list_accounts_fn()
+        accounts = await self.spec.list_accounts_fn()
+        if self.spec.multi_account and (not accounts or accounts == ["primary"]):
+            raise AccountDiscoveryError(
+                f"{self.spec.name}: spec sets multi_account=True but account "
+                f"discovery returned {accounts!r}. Its session initializer must "
+                "populate real session['account_ids'] before the flags flip "
+                "(ADR 0007, migration step 2 before step 3)."
+            )
+        return accounts
 
     @logged_tool(tool="place_at_broker")
     async def place_at_broker(
