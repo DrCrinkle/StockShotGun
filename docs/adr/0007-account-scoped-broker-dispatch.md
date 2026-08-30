@@ -133,7 +133,11 @@ each broker's dispatch is decided by its own spec.
   eight with three accounts confirmed in `rsa_positions`, `account_ids` already
   populated, and a single identifier (`accountId`) shared by the session, the
   trade URL and the holdings key — so step 2 is done and only the registry flip
-  remains to prove.
+  remains to prove. That last property is a fifth criterion the survey's own
+  ranking list did not contain; read strictly, those stated criteria name
+  Robinhood rather than Public. **A reader who rejects identifier-namespace
+  consistency as a criterion should pilot Robinhood instead.** The survey notes
+  cited above carry the full argument.
 - **Single-account brokers.** Not every one of the thirteen has multiple accounts
   behind a login. Those that do not may stay blind indefinitely; the decision is
   per broker, made when it is read.
