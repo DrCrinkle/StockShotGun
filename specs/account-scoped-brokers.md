@@ -33,8 +33,52 @@ Brokers observed holding three accounts each, from `rsa_positions` for trade 7 a
 a live SoFi holdings read: Chase, Fennel, Public, Robinhood, TastyTrade, Wells
 Fargo, SoFi.
 
-Brokers whose session already populates `account_ids`, per the
-`session_manager_accounts` docstring: Fennel, Robinhood, Schwab, Webull.
+BBAE and DSPAC each show a single distinct `rsa_positions.account_id`, and that id
+is the literal string `"primary"` — the blind-dispatch placeholder. That is
+evidence of account-blindness, not a count of one account. Their real account
+counts are unknown.
+
+Brokers whose session already populates `account_ids`, verified against each
+session initializer on 2026-08-30: **Fennel, Tradier, Public, Webull**. Robinhood
+and Schwab do **not** — `sessions["robinhood"]` is the bool `True` and
+`sessions["schwab"]` is the schwab-py client object, so both fail
+`session_manager_accounts`' `isinstance(session, dict)` guard and fall through to
+`["primary"]` silently. The `session_manager_accounts` docstring still claims
+Fennel, Robinhood, Schwab and Webull; it is stale and should not be re-trusted.
+Loop-body survey: `docs/superpowers/notes/2026-08-30-loop-body-survey.md`.
+
+Account counts for **Tradier, Schwab and Webull** are undetermined: their loops
+support N accounts, but neither the code nor `rsa_positions` says whether these
+logins hold more than one. Having more than one account behind a login is the
+gate for migrating at all, so each needs a holdings read before it is scheduled.
+
+### Open questions this evidence raises
+
+- **Firstrade places two live orders per account, today.** When
+  `symbol_data.last < 1.00` — the price regime this system trades in —
+  `firstradeTrade` inflates a buy to `max(qty, 100)` (`brokers/firstrade.py:40`,
+  and again at `:144` in `firstradeValidate`) and, on success, immediately places
+  a second order selling the excess `adjusted_qty - qty` back. One leg, two live
+  orders. That is an existing per-leg accounting failure of exactly the kind this
+  change exists to remove, and it is not fixed by adding an `account_id` kwarg:
+  a scoped `firstradeTrade` would still return one leg result for two orders.
+  Migrating Firstrade requires first deciding what the excess-share sell is in a
+  per-account world — its own leg, or a suppressed side effect.
+- **Schwab has two identifiers.** It places with `account["hashValue"]` but keys
+  holdings by `accountNumber`, so the id the ledger carries is not the id
+  `place_order` takes. A scoped `schwabTrade` needs a per-call
+  accountNumber → hashValue resolution, and a decision about which is canonical.
+- **Webull's flat `account_ids` loses the profile binding.** Each account belongs
+  to a profile owning its own token and key pair, and `_holdings_key` emits
+  `profile:account_id` whenever there is more than one profile — so the session
+  list and the holdings key are in different formats in exactly the multi-profile
+  case where ids collide.
+- **SoFi's trade and holdings ids come from different endpoints.** Orders place
+  against `accountId` from `/v1/user/funded-brokerage-accounts`; holdings are
+  keyed by `apexAccountId` from `/v1/json/accounts`. Whether those are the same
+  string cannot be determined from the code. If they diverge, dispatch ids and
+  ledger ids disagree and the sweep reconciles against the wrong keys, so this
+  needs a live read before SoFi migrates.
 
 ## Decision
 
@@ -94,9 +138,10 @@ naming which brokers cannot target accounts yet. Today it fails per-leg with
 
 1. **Infrastructure, no broker migrated.** `--account`, the pre-flight guard, and
    guards 1 and 2. Fully unit-testable; nothing changes at execution time.
-2. **Read the eight loop bodies** and choose the pilot. Robinhood, Schwab and
-   Webull skip step 2; SoFi does not, but already threads a real `account_id` into
-   `_place_order`.
+2. **Read the eight loop bodies** and choose the pilot. Done 2026-08-30 — the
+   pilot is **Public**. Tradier and Public skip step 2; Robinhood and Schwab do
+   not, contrary to the docstring (see Evidence). SoFi does not either, but
+   already threads a real `account_id` into `_sofi_place_order`.
 3. **Pilot broker, all three steps**, establishing the pattern.
 4. **Remaining brokers**, one per commit, in ascending order of unknown.
 5. **Delete** `_expand_blind_account_legs` and `BLIND_ACCOUNT_IDS` once no blind

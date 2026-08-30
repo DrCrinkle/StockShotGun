@@ -119,10 +119,21 @@ each broker's dispatch is decided by its own spec.
 
 ## Open questions
 
-- **Which broker pilots this.** It should be one of the eight loopers, chosen
-  after reading those loop bodies. Robinhood, Schwab and Webull already populate
-  `account_ids`, which removes step 2 for them; SoFi does not, but its loop
-  already threads a real `account_id` into `_place_order`.
+- **Which broker pilots this — answered: Public.** The eight loop bodies were
+  read on 2026-08-30 (`docs/superpowers/notes/2026-08-30-loop-body-survey.md`).
+  This bullet previously said Robinhood, Schwab and Webull already populate
+  `account_ids`, which removes step 2 for them. That was taken from the
+  `session_manager_accounts` docstring and is false. Verified against the session
+  initializers: **Tradier and Public** populate `account_ids`; **Robinhood and
+  Schwab do not** — `sessions["robinhood"]` is the bool `True`
+  (`brokers/robinhood.py:283`) and `sessions["schwab"]` is the schwab-py client
+  object (`brokers/schwab.py:253`), and both are silently rejected by
+  `session_manager_accounts`' `isinstance(session, dict)` guard, falling through
+  to `["primary"]`. Public is the pilot because it is the only broker of the
+  eight with three accounts confirmed in `rsa_positions`, `account_ids` already
+  populated, and a single identifier (`accountId`) shared by the session, the
+  trade URL and the holdings key — so step 2 is done and only the registry flip
+  remains to prove.
 - **Single-account brokers.** Not every one of the thirteen has multiple accounts
   behind a login. Those that do not may stay blind indefinitely; the decision is
   per broker, made when it is read.
