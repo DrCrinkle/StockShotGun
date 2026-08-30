@@ -210,8 +210,9 @@ would sink all three undetermined brokers below both confirmed ones. One holding
 read could move any of them, which is why they are ranked on what is knowable
 now.
 
-1. **Public** — pilot. (a) confirmed, (c) done, one namespace, trivial step 1.
-   Fails (b) as stated: no helper, though the loop body is a verbatim hoist.
+1. **Public** — pilot. (a) confirmed, (c) done, one namespace, step 1 cost Low.
+   Fails (b) as stated: no helper, though the loop body is a near-mechanical
+   hoist — it moves intact, but its bookkeeping has to become return values.
 2. **Robinhood** — (a) confirmed, (b) satisfied but degraded, one namespace;
    costs a session shape change. **Ranks first under the brief's literal
    criteria** — see Pilot.
@@ -249,7 +250,7 @@ dicts come from a fresh API call rather than the session, so scoping it still
 means a lookup and a not-found branch — not the free win a satisfied (b) implies.
 
 **A reader who rejects the fifth criterion should pick Robinhood.** That is the
-honest fallback, and nothing else in this survey changes if it is taken:
+honest fallback, and none of the per-broker findings change if it is taken:
 Robinhood's step 1 stays low, its step 2 stays a session shape change, and its
 namespace is clean anyway. The choice is a judgment about which constraint binds
 hardest, not a forced conclusion.
@@ -261,9 +262,11 @@ fifth criterion at once — three accounts confirmed in `rsa_positions`
 the trade URL `/trading/{account_id}/order`, and as the key of the holdings dict,
 so dispatch ids, ledger rows and sweep reconciliation cannot drift apart. Its
 loop body is inlined but self-contained — a uuid `orderId`, a payload, one POST
-and one 401-refresh-and-retry — so step 1 is a verbatim hoist into a
-`_public_submit_order(...)` that mirrors `_fennel_submit_order`, and step 2 is
-already done, leaving only the registry flip to prove. It is also the cheapest
+and one 401-refresh-and-retry — so step 1 is a near-mechanical hoist into a
+`_public_submit_order(...)` that mirrors `_fennel_submit_order`: the body moves
+intact, and what changes is its bookkeeping, since the two `continue`s become
+`return False` and the success and failure counters become return values. Step 2
+is already done, leaving only the registry flip to prove. It is also the cheapest
 live proof: 27 position rows make Public one of the most-traded brokers in the
 ledger, so the next real RSA buy will exercise it without waiting for a
 broker-specific play.
