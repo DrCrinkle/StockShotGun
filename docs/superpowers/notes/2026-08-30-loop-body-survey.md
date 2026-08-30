@@ -218,7 +218,7 @@ now.
    criteria** — see Pilot.
 3. **SoFi** — best helper, real planned play, but (c) missing, auth is lazy by
    design, and the apexAccountId/accountId namespace question is open.
-4. **Tradier** — (c) done and step 1 is trivial, but (a) is undetermined.
+4. **Tradier** — (c) done and step 1 is low, but (a) is undetermined.
 5. **TastyTrade** — (a) confirmed and namespace clean, but the SDK-object session
    makes step 2 expensive.
 6. **Webull** — (c) nominally done, but (a) undetermined and the flat list loses
