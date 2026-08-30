@@ -56,6 +56,17 @@ def test_enabled_subset_of_all():
     ]
 
 
+def _violates_account_flag_invariant(spec: registry.BrokerSpec) -> bool:
+    """The ADR 0007 invariant, one-directional by design.
+
+    multi_account=True makes the engine send one leg per account; if the trade
+    fn is still account-blind it ALSO fans out internally, so N accounts become
+    N**2 live orders. The reverse pairing is safe and is the state a broker
+    occupies between migration steps.
+    """
+    return spec.multi_account and not spec.account_scoped_trade
+
+
 def test_multi_account_implies_account_scoped_trade():
     """ADR 0007's invariant, promoted from a prose warning on BrokerSpec.
 
@@ -64,22 +75,31 @@ def test_multi_account_implies_account_scoped_trade():
     become N**2 live orders. The two flags must move together, in one commit.
     """
     for spec in registry.all_specs():
-        if spec.multi_account:
-            assert spec.account_scoped_trade, (
-                f"{spec.name}: multi_account=True with account_scoped_trade=False "
-                "multiplies live orders N -> N**2. Flip both together (ADR 0007)."
-            )
+        assert not _violates_account_flag_invariant(spec), (
+            f"{spec.name}: multi_account=True with account_scoped_trade=False "
+            "multiplies live orders N -> N**2. Flip both together (ADR 0007)."
+        )
 
 
-def test_account_scoped_trade_without_multi_account_is_inert_not_broken():
-    """The reverse pairing is legal: a scoped trade fn that nobody fans out to.
+def test_account_scoped_trade_without_multi_account_is_legal():
+    """The state a broker occupies between migration steps 1 and 3.
 
-    This is the state a broker sits in between plan steps 1 and 3, so it must
-    not fail the suite.
+    Step 1 gives the trade fn its account_id kwarg (account_scoped_trade=True);
+    step 3 flips multi_account. In between, the engine does not fan out per
+    account, so the pairing is safe. This test fails if anyone makes the
+    invariant bidirectional.
     """
-    for spec in registry.all_specs():
-        if spec.account_scoped_trade and not spec.multi_account:
-            assert True, spec.name
+    midway = registry.BrokerSpec(
+        name="Midway",
+        session_key="midway",
+        env_vars=(),
+        trade="brokers.fennel:fennelTrade",
+        holdings="brokers.fennel:fennelGetHoldings",
+        session_getter="brokers.fennel:get_fennel_session",
+        multi_account=False,
+        account_scoped_trade=True,
+    )
+    assert not _violates_account_flag_invariant(midway)
 
 
 def test_malformed_ref_raises():
