@@ -16,3 +16,4 @@ __pycache__/
 /src/stockshotgun.egg-info/
 did.bin
 .env.bak.*
+/.omo/
