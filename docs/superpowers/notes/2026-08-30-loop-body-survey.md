@@ -239,8 +239,10 @@ outranks (c). This survey adds a fifth criterion the brief did not list —
 holdings key use one id — because the code makes it load-bearing in a way the
 brief could not have known before the loop bodies were read: the dispatch id, the
 `rsa_positions` row and the sweep's holdings lookup are the same string or the
-sweep reconciles against the wrong key, which is the failure this whole migration
-exists to fix. Public satisfies it and two of the eight demonstrably do not. The
+sweep reconciles against the wrong key. That corrupts the first of the four costs
+ADR 0007 lists — "the ledger has to guess" (line 24) — and leaves the other three
+untouched; it is one cost of four, not the whole reason the migration exists.
+Public satisfies it and two of the eight demonstrably do not. The
 second reason is that Robinhood's (b) is degraded rather than clean:
 `_submit_order_for_account` takes the whole account dict, not an id, and the
 dicts come from a fresh API call rather than the session, so scoping it still
