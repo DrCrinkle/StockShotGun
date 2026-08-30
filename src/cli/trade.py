@@ -12,6 +12,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
 )
 from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
+from cli.account_selector import AccountSelectorError, parse_account_selectors
 
 # Per-broker trade/holdings/validate functions, derived from the broker
 # registry (single source of truth; ADR 0004). Kept as a module-level name so
@@ -148,6 +149,12 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     # execute_order both run with dry_run=True end to end (limits, freeze
     # list, reconciliation, token minting all run; no orders are placed).
     # This replaces the old credentials-only readiness short-circuit.
+    # Parse before proposing: a malformed selector must not mint a token.
+    try:
+        account_selection = parse_account_selectors(getattr(args, "account", None))
+    except AccountSelectorError as exc:
+        raise CliRuntimeError(str(exc), ExitCode.INVALID_ARGS) from exc
+
     try:
         proposal = await engine.propose_order(
             ticker=args.ticker,
@@ -156,6 +163,7 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             brokers=brokers_to_use,
             price=args.price,
             dry_run=is_rehearsal,
+            accounts=account_selection,
         )
     except GateError as gate_err:
         raise CliRuntimeError(

@@ -523,6 +523,15 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
         help="Broker(s) to use. Can be specified multiple times (e.g., --broker Public --broker Robinhood)",
     )
     parser.add_argument(
+        "--account",
+        action="append",
+        default=default,
+        help=(
+            "Account(s) to target, qualified by broker (e.g. --account SoFi:ACCT1001). "
+            "Repeatable. Omit to use every account at every selected broker."
+        ),
+    )
+    parser.add_argument(
         "--output",
         choices=["text", "json"],
         default=text_default,

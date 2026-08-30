@@ -70,5 +70,32 @@ class ParseAccountSelectorsTest(unittest.TestCase):
         self.assertIn("nonsense", str(ctx.exception))
 
 
+class AccountFlagParsingTest(unittest.TestCase):
+    """The flag exists, appends, and defaults to None (meaning every account)."""
+
+    def _parse(self, argv):
+        import main  # type: ignore[import-untyped]
+
+        parser = main._build_parser()
+        return parser.parse_args(argv)
+
+    def test_account_flag_defaults_to_none(self):
+        args = self._parse(["buy", "1", "KAPA"])
+        self.assertIsNone(getattr(args, "account", None))
+
+    def test_account_flag_appends(self):
+        args = self._parse(
+            ["buy", "1", "KAPA", "--account", "SoFi:A1", "--account", "SoFi:A2"]
+        )
+        self.assertEqual(args.account, ["SoFi:A1", "SoFi:A2"])
+
+    def test_account_flag_coexists_with_broker(self):
+        args = self._parse(
+            ["buy", "1", "KAPA", "--broker", "SoFi", "--account", "SoFi:A1"]
+        )
+        self.assertEqual(args.broker, ["SoFi"])
+        self.assertEqual(args.account, ["SoFi:A1"])
+
+
 if __name__ == "__main__":
     unittest.main()
