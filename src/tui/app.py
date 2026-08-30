@@ -713,72 +713,48 @@ def run_tui():
             loop.draw_screen()
 
     async def auth_browser_brokers(button):
-        """Pre-authenticate selected browser-based brokers."""
-        from brokers.session_manager import session_manager
+        """Pre-authenticate selected browser-based brokers.
 
-        all_browser_brokers = ["Chase", "WellsFargo", "SoFi", "Webull"]
+        The per-broker decision lives in `tui.broker_auth.authenticate_broker`
+        so it can be tested without urwid; this closure only selects, loops and
+        renders.
+        """
+        from brokers.session_manager import session_manager
+        from tui.broker_auth import (
+            BROWSER_AUTH_BROKERS,
+            FAILED,
+            READY,
+            authenticate_broker,
+        )
+
         selected = current_order["selected_brokers"]
-        browser_brokers = [b for b in all_browser_brokers if b in selected]
+        browser_brokers = [b for b in BROWSER_AUTH_BROKERS if b in selected]
 
         if not browser_brokers:
             response_box.add_response(
-                "No browser brokers selected. Select Chase, WellsFargo, SoFi, or Webull first.",
+                "No browser brokers selected. Select "
+                f"{', '.join(BROWSER_AUTH_BROKERS)} first.",
                 force_redraw=True,
             )
             return
+
+        def show_progress(text):
+            response_box.add_response(text)
+            loop.draw_screen()
 
         authed = []
         failed = []
 
         for broker_name in browser_brokers:
             session = await session_manager.get_session(broker_name)
-            if not session or not isinstance(session, dict):
-                continue
-
-            # Webull's OpenAPI session is a signed key plus a verified trade
-            # token; there is no client object and no in-app re-auth. A token
-            # is minted out-of-band by `./stockshotgun webull-token`.
-            if broker_name == "Webull":
-                if str(session.get("token") or "").strip():
-                    authed.append(broker_name)
-                else:
-                    response_box.add_response(
-                        "Webull needs a verified trade token — "
-                        "run `./stockshotgun webull-token`"
-                    )
-                    failed.append(broker_name)
-                continue
-
-            client = session.get("client")
-            if not client:
-                # SoFi uses cookie-based auth, trigger it now
-                if broker_name == "SoFi":
-                    response_box.add_response(f"Authenticating {broker_name}...")
-                    loop.draw_screen()
-                    try:
-                        from brokers.sofi import _sofi_get_cookies
-
-                        cookies = await _sofi_get_cookies(session)
-                        if cookies:
-                            authed.append(broker_name)
-                        else:
-                            failed.append(broker_name)
-                    except Exception as e:
-                        response_box.add_response(f"{broker_name} auth failed: {e}")
-                        failed.append(broker_name)
-                continue
-
-            if hasattr(client, "_is_authenticated") and client._is_authenticated:
+            status, message = await authenticate_broker(
+                broker_name, session, progress=show_progress
+            )
+            if message:
+                response_box.add_response(message)
+            if status == READY:
                 authed.append(broker_name)
-                continue
-
-            response_box.add_response(f"Authenticating {broker_name}...")
-            loop.draw_screen()
-            try:
-                await client._ensure_authenticated()
-                authed.append(broker_name)
-            except Exception as e:
-                response_box.add_response(f"{broker_name} auth failed: {e}")
+            elif status == FAILED:
                 failed.append(broker_name)
 
         if authed:
