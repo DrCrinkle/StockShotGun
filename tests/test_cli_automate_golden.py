@@ -636,3 +636,132 @@ def test_automate_marks_all_signals_executed_on_full_success(
     assert data["executed_buy_signals"] == [1, 2]
     store = fake_store_two_buys["store"]
     assert sorted(store.marked_buys) == [1, 2]
+
+
+# --------------------------------------------------------------------------
+# Account-discovery skips (final review R22) on the UNATTENDED path.
+# `propose_order` drops a broker whose `multi_account=True` session yields no
+# real account_ids and reports it in `skipped_brokers` instead of aborting.
+# Nobody is watching a tty here, so a skip that isn't written into the run's
+# output is a leg nobody ever learns about — and a dropped SELL leg is an
+# unsold post-split position.
+# --------------------------------------------------------------------------
+class _PendingSellFakeStore(_FakeStore):
+    """One pending sell trigger, no due buys — the post-split sweep shape."""
+
+    def get_due_buy_signals(self, today_date):
+        return []
+
+    def get_pending_sell_triggers(self):
+        return [{"id": 7, "ticker": "KAPA", "brokers_json": '["Public"]'}]
+
+
+@pytest.fixture
+def one_broker_with_position(monkeypatch):
+    """`one_broker`'s holdings stub returns `{ticker: 5}`, which
+    `_sum_holdings_quantity` reads as zero shares (it iterates each account's
+    POSITION LIST). A sell leg is only generated when the sum is > 0, so this
+    fixture returns the real per-account position shape."""
+
+    async def _holdings_with_position(ticker=None):
+        return {"acct-1": [{"symbol": ticker or "KAPA", "quantity": 3}]}
+
+    monkeypatch.setattr(
+        automate_mod,
+        "BROKER_FUNCTIONS",
+        {"Public": {"trade": _some_trade, "holdings": _holdings_with_position}},
+    )
+
+
+@pytest.fixture
+def fake_store_pending_sell(monkeypatch):
+    store_holder = {}
+
+    def factory(db_path):
+        store = _PendingSellFakeStore(db_path)
+        store_holder["store"] = store
+        return store
+
+    monkeypatch.setattr(automate_mod, "AutomationRecapStore", factory)
+    return store_holder
+
+
+def _discovery_proposal(pid: str, broker: str = "Fennel") -> dict:
+    proposal = _proposal(pid)
+    proposal["skipped_brokers"] = [
+        {
+            "broker": broker,
+            "account_id": "",
+            "reason": "account_discovery_failed",
+            "detail": f"{broker}: spec sets multi_account=True but session "
+            "yielded no real account_ids",
+        }
+    ]
+    return proposal
+
+
+def test_automate_surfaces_discovery_skip_on_a_sell_leg(
+    tmp_path, one_broker_with_position, stub_session_init, stub_default_brokers,
+    stub_recap_parsing, fake_store_pending_sell, recap_file, monkeypatch,
+):
+    engine = _StubEngine(
+        proposals=[_discovery_proposal("p1")],
+        executions=[_execution("p1", "KAPA", "sell")],
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(automate_mod, "get_engine", fake_get_engine)
+
+    args = _args(recap_file, str(tmp_path / "automation.sqlite"))
+    exit_code, data = _run(
+        _run_automate_from_recap(args, parser=None, context=_ctx())
+    )
+
+    # The surviving leg sold untouched...
+    assert exit_code == ExitCode.SUCCESS
+    assert data["results"]["successful"] == 1
+    # ...and the dropped broker is named in the envelope, counted as a skip,
+    # and written into `messages` — the run's captured output, not a tty.
+    assert data["discovery_skipped"] == [
+        {
+            "broker": "Fennel",
+            "reason": "Fennel: spec sets multi_account=True but session "
+            "yielded no real account_ids",
+        }
+    ]
+    assert data["results"]["skipped"] == 1
+    discovery_lines = [m for m in data["messages"] if "[discovery]" in m]
+    assert len(discovery_lines) == 1
+    assert "Fennel" in discovery_lines[0]
+    assert "SELL" in discovery_lines[0]
+    assert "KAPA" in discovery_lines[0]
+
+
+def test_automate_discovery_skip_reaches_stdout_in_text_mode(
+    tmp_path, one_broker, stub_session_init, stub_default_brokers,
+    stub_recap_parsing, fake_store, recap_file, monkeypatch, capsys,
+):
+    """A text-mode unattended run has no JSON envelope; the line has to print
+    so a redirected stdout/cron mail carries it."""
+    engine = _StubEngine(
+        proposals=[_discovery_proposal("p1")],
+        executions=[_execution("p1", "TSLA", "buy")],
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(automate_mod, "get_engine", fake_get_engine)
+
+    args = _args(recap_file, str(tmp_path / "automation.sqlite"))
+    _run(
+        _run_automate_from_recap(
+            args, parser=None, context=_ctx(output_format="text")
+        )
+    )
+
+    out = capsys.readouterr().out
+    assert "[discovery] ⚠ Fennel skipped" in out
+    assert "no real account_ids" in out

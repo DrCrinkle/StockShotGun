@@ -23,6 +23,7 @@ from cli.common import (
     _mock_batch_results,
     _raise_parser_error,
     aggregate_execution_results,
+    extract_discovery_skips,
     gate_error_to_exit_code,
     get_engine,
     render_execution_result,
@@ -271,6 +272,11 @@ async def _run_batch_from_file(args, parser, context):
     #   full-pipeline rehearsal — propose and execute both run with
     #   dry_run=True end to end.
     proposals: list[dict[str, Any]] = []
+    # Brokers the engine excluded at account discovery, accumulated across
+    # every order so the envelope and the skip count reflect them. Reported,
+    # never fatal: the engine drops the broker and the rest of the fan-out
+    # still trades (see cli.common.extract_discovery_skips).
+    discovery_skipped: list[dict[str, str]] = []
     for order in orders:
         try:
             proposal = await engine.propose_order(
@@ -294,6 +300,16 @@ async def _run_batch_from_file(args, parser, context):
                     "action": order["action"],
                 },
             ) from gate_err
+        # Emitted through `cli_response_fn`, not a bare print: in text mode it
+        # goes to stdout, in JSON mode into the envelope's `messages` — a skip
+        # that only reached a tty would be invisible to a piped run.
+        for skip in extract_discovery_skips(proposal):
+            discovery_skipped.append(skip)
+            cli_response_fn(
+                f"[batch] [discovery] ⚠ {skip['broker']} skipped for "
+                f"{str(order['action']).upper()} {order['quantity']} "
+                f"{order['ticker']}: {skip['reason']}"
+            )
         proposals.append(proposal)
 
     rendered_results = []
@@ -386,6 +402,8 @@ async def _run_batch_from_file(args, parser, context):
     # Fold pre-flight skips into the aggregate skip count.
     if validation_skipped:
         results["skipped"] += len(validation_skipped)
+    if discovery_skipped:
+        results["skipped"] += len(discovery_skipped)
 
     if context.output_format != "json":
         print(f"\n{'=' * 60}")
@@ -405,5 +423,6 @@ async def _run_batch_from_file(args, parser, context):
         "validation_skipped": [
             {"broker": b, "reason": r} for b, r in validation_skipped
         ],
+        "discovery_skipped": discovery_skipped,
         "messages": cli_messages,
     }

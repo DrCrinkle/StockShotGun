@@ -203,6 +203,32 @@ def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def extract_discovery_skips(proposal: dict[str, Any]) -> list[dict[str, str]]:
+    """Pull the account-discovery skips out of a `propose_order` result.
+
+    The engine drops a broker whose `multi_account=True` session yields no
+    real account_ids (ADR 0007's guard — typically an expired token, since
+    several session initializers swallow an auth failure into
+    `sessions[key] = None`) and reports it in `skipped_brokers` rather than
+    aborting the whole order. That is only half a fix: a returned field is
+    silent unless the calling surface renders it, and a broker dropped from a
+    real-money fan-out with no trace is exactly the silent degradation the
+    raise used to prevent. Every propose call site must surface these.
+
+    `skipped_brokers` also carries the enforcement gate's own pre-existing
+    skips (insufficient settled cash, breaker open, ...), which surfaces
+    already handle; only `account_discovery_failed` entries come back here.
+    """
+    return [
+        {
+            "broker": s.get("broker", ""),
+            "reason": s.get("detail") or s.get("reason", ""),
+        }
+        for s in (proposal.get("skipped_brokers") or [])
+        if s.get("reason") == "account_discovery_failed"
+    ]
+
+
 def gate_error_to_exit_code(e: GateError) -> int:
     """Map a GateError reason to a stable exit code for main.py. Codes match
     the `cli_runtime.ExitCode` enum where possible.

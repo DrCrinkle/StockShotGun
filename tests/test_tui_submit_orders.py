@@ -48,9 +48,14 @@ class _FakeEngine:
         *,
         executions: dict[str, dict[str, Any]] | None = None,
         gate_error_on_ticker: str | None = None,
+        skipped_brokers: dict[str, list[dict[str, Any]]] | None = None,
     ) -> None:
         self.executions = executions or {}
         self.gate_error_on_ticker = gate_error_on_ticker
+        # Per-ticker `skipped_brokers` payloads. Omitted entirely by default:
+        # a real proposal always carries the key, but the TUI must tolerate a
+        # proposal without it rather than KeyError mid-submission.
+        self.skipped_brokers = skipped_brokers or {}
         self.calls: list[str] = []
         self._next_id = 0
 
@@ -60,7 +65,7 @@ class _FakeEngine:
             raise GateError(f"rejected {ticker}")
         self._next_id += 1
         proposal_id = f"prop-{ticker}-{self._next_id}"
-        return {
+        proposal = {
             "proposal_id": proposal_id,
             "leg_count": len(brokers),
             "ticker": ticker,
@@ -68,6 +73,9 @@ class _FakeEngine:
             "qty": qty,
             "dry_run": dry_run,
         }
+        if ticker in self.skipped_brokers:
+            proposal["skipped_brokers"] = self.skipped_brokers[ticker]
+        return proposal
 
     async def execute_order(self, *, proposal_id, dry_run):
         self.calls.append(f"execute:{proposal_id}")
@@ -453,3 +461,112 @@ def test_per_leg_failure_message_falls_back_to_failed_when_no_reason():
     for m in failure_msgs:
         assert "None" not in m
         assert not m.rstrip().endswith("-")
+
+
+# --------------------------------------------------------------------------
+# Account-discovery skips (final review R22). `propose_order` drops a broker
+# whose `multi_account=True` session yields no real account_ids and reports it
+# in `skipped_brokers` instead of aborting. The TUI discarded that field, so
+# a broker sat out a real-money fan-out with nothing on screen to say so.
+# --------------------------------------------------------------------------
+def _discovery_skip(broker: str = "Fennel") -> list[dict[str, Any]]:
+    return [
+        {
+            "broker": broker,
+            "account_id": "",
+            "reason": "account_discovery_failed",
+            "detail": f"{broker}: spec sets multi_account=True but session "
+            "yielded no real account_ids",
+        }
+    ]
+
+
+def test_discovery_skip_reaches_the_response_panel():
+    orders = [_order("KAPA", ["Public"], action="sell")]
+    engine = _FakeEngine(
+        executions={"KAPA": _ok_execution("KAPA", "sell", ["Public"])},
+        skipped_brokers={"KAPA": _discovery_skip()},
+    )
+    messages: list[str] = []
+
+    results = _run(
+        submit_orders_via_engine(orders, engine=engine, progress_fn=messages.append)
+    )
+
+    # The surviving leg went through untouched...
+    assert results["successful"] == 1
+    assert results["failed"] == 0
+    # ...and the dropped broker is named in the panel, with its reason.
+    skip_lines = [m for m in messages if "skipped for" in m]
+    assert len(skip_lines) == 1
+    assert "Fennel" in skip_lines[0]
+    assert "SELL" in skip_lines[0]
+    assert "KAPA" in skip_lines[0]
+    assert "multi_account=True" in skip_lines[0]
+    # The caller's "⚠️ N skipped" summary reads this count and nothing else.
+    assert results["skipped"] == 1
+
+
+def test_discovery_skip_is_counted_but_not_faked_into_statuses():
+    """The count feeds the caller's summary line; `statuses` feeds per-broker
+    widget state off real execution legs. A discovery skip has no leg, so it
+    must not be invented into a status list."""
+    orders = [_order("TSLA", ["Public"])]
+    engine = _FakeEngine(
+        executions={"TSLA": _ok_execution("TSLA", "buy", ["Public"])},
+        skipped_brokers={"TSLA": _discovery_skip()},
+    )
+
+    results = _run(
+        submit_orders_via_engine(orders, engine=engine, progress_fn=lambda *a, **k: None)
+    )
+
+    assert results["skipped"] == 1
+    for status in results["statuses"]:
+        assert status["skipped"] == []
+        assert "Fennel" not in status["successful"]
+        assert "Fennel" not in status["failed"]
+
+
+def test_gate_skips_are_not_reported_as_discovery_skips():
+    """`skipped_brokers` also carries the enforcement gate's own pre-existing
+    skips. Only `account_discovery_failed` entries belong on this line."""
+    orders = [_order("TSLA", ["Public"])]
+    engine = _FakeEngine(
+        executions={"TSLA": _ok_execution("TSLA", "buy", ["Public"])},
+        skipped_brokers={
+            "TSLA": [
+                {
+                    "broker": "Robinhood",
+                    "account_id": "acct",
+                    "reason": "insufficient_settled_cash",
+                }
+            ]
+        },
+    )
+    messages: list[str] = []
+
+    results = _run(
+        submit_orders_via_engine(orders, engine=engine, progress_fn=messages.append)
+    )
+
+    assert [m for m in messages if "skipped for" in m] == []
+    assert results["skipped"] == 0
+
+
+def test_progress_callback_that_throws_never_aborts_a_discovery_skip():
+    """`_progress` is best-effort by contract — the panel write must never
+    take down an in-flight order."""
+    orders = [_order("TSLA", ["Public"])]
+    engine = _FakeEngine(
+        executions={"TSLA": _ok_execution("TSLA", "buy", ["Public"])},
+        skipped_brokers={"TSLA": _discovery_skip()},
+    )
+
+    def boom(*a, **k):
+        raise RuntimeError("panel is gone")
+
+    results = _run(submit_orders_via_engine(orders, engine=engine, progress_fn=boom))
+
+    assert results["successful"] == 1
+    assert results["skipped"] == 1

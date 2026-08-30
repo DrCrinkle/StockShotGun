@@ -24,6 +24,7 @@ from brokers import session_manager
 from cli.common import (
     _leg_label,
     aggregate_execution_results,
+    extract_discovery_skips,
     get_engine,
     render_execution_result,
 )
@@ -79,6 +80,13 @@ async def submit_orders_via_engine(
             pass
 
     proposals: list[dict[str, Any]] = []
+    # Brokers the engine excluded at account discovery. Written to the
+    # response panel via `_progress` (the panel is where this file reports
+    # every other per-broker problem; the TUI owns the terminal, so printing
+    # to stdout would corrupt the urwid screen) and counted into the
+    # aggregate's `skipped`, which is what the caller's "⚠️ N skipped"
+    # summary line reads.
+    discovery_skipped: list[dict[str, str]] = []
     for order in orders:
         proposal = await engine.propose_order(
             ticker=str(order["ticker"]),
@@ -88,6 +96,13 @@ async def submit_orders_via_engine(
             price=order.get("price"),
             dry_run=False,
         )
+        for skip in extract_discovery_skips(proposal):
+            discovery_skipped.append(skip)
+            _progress(
+                f"⚠ {skip['broker']} skipped for "
+                f"{str(order['action']).upper()} {order['quantity']} "
+                f"{order['ticker']}: {skip['reason']}"
+            )
         proposals.append(proposal)
 
     rendered_results: list[dict[str, Any]] = []
@@ -154,7 +169,13 @@ async def submit_orders_via_engine(
 
         rendered_results.append(rendered)
 
-    return aggregate_execution_results(rendered_results)
+    aggregate = aggregate_execution_results(rendered_results)
+    # Count only — no synthetic `statuses` entry. The TUI's caller reads the
+    # counts for its summary line and reads `statuses` for per-broker widget
+    # state; a discovery skip has no execution leg to describe, so inventing
+    # one would put a broker into a status list nothing populated it from.
+    aggregate["skipped"] += len(discovery_skipped)
+    return aggregate
 
 
 def run_tui():

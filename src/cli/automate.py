@@ -23,6 +23,7 @@ from cli.common import (
     _mock_batch_results,
     _raise_parser_error,
     aggregate_execution_results,
+    extract_discovery_skips,
     gate_error_to_exit_code,
     get_engine,
     render_execution_result,
@@ -284,6 +285,11 @@ async def _run_automate_from_recap(args, parser, context):
         #   full-pipeline rehearsal — propose and execute both run with
         #   dry_run=True end to end.
         automation_proposals: list[dict[str, Any]] = []
+        # Brokers the engine excluded at account discovery. This path is
+        # UNATTENDED: nobody is watching a tty, so a dropped leg that is not
+        # written into the run's output is a leg nobody ever learns about —
+        # and a dropped SELL leg is an unsold post-split position.
+        discovery_skipped: list[dict[str, str]] = []
         for order in orders:
             try:
                 proposal = await engine.propose_order(
@@ -308,6 +314,16 @@ async def _run_automate_from_recap(args, parser, context):
                         "action": order["action"],
                     },
                 ) from gate_err
+            # Through `automation_response_fn`, never a bare print: it reaches
+            # stdout in text mode AND the envelope's `messages` in JSON mode,
+            # which is what an unattended run's output actually captures.
+            for skip in extract_discovery_skips(proposal):
+                discovery_skipped.append(skip)
+                automation_response_fn(
+                    f"[automate] [discovery] ⚠ {skip['broker']} skipped for "
+                    f"{str(order['action']).upper()} {order['quantity']} "
+                    f"{order['ticker']}: {skip['reason']}"
+                )
             automation_proposals.append(proposal)
 
         # A sell trigger may be split across multiple orders (one per
@@ -430,6 +446,8 @@ async def _run_automate_from_recap(args, parser, context):
         # Fold pre-flight skips into the aggregate skip count.
         if validation_skipped:
             results["skipped"] += len(validation_skipped)
+        if discovery_skipped:
+            results["skipped"] += len(discovery_skipped)
 
         return compute_trade_exit_code(results), {
             "automation": True,
@@ -443,6 +461,7 @@ async def _run_automate_from_recap(args, parser, context):
             "validation_skipped": [
                 {"broker": b, "reason": r} for b, r in validation_skipped
             ],
+            "discovery_skipped": discovery_skipped,
             "messages": automation_messages,
         }
     finally:

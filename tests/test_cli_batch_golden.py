@@ -482,3 +482,107 @@ def test_batch_execute_rejection_carries_completed_results_in_details(
     # Existing fields must still be present.
     assert details["reason"] == "proposal_not_found"
     assert details["proposal_id"] == "p2"
+
+
+# --------------------------------------------------------------------------
+# Account-discovery skips (final review R22). `propose_order` drops a broker
+# whose `multi_account=True` session yields no real account_ids and reports it
+# in `skipped_brokers` instead of aborting. Converting the raise into a
+# returned field only helps callers that READ the field — before this, batch
+# discarded it and a broker sat out a real-money fan-out with no trace.
+# --------------------------------------------------------------------------
+def test_batch_surfaces_account_discovery_skips(
+    tmp_path, two_brokers, stub_session_init, monkeypatch
+):
+    skipped = _proposal("p1")
+    skipped["skipped_brokers"] = [
+        {
+            "broker": "Fennel",
+            "account_id": "",
+            "reason": "account_discovery_failed",
+            "detail": "Fennel: spec sets multi_account=True but session "
+            "yielded no real account_ids",
+        }
+    ]
+    engine = _StubEngine(
+        proposals=[skipped, _proposal("p2")],
+        executions=[
+            _execution("p1", "TSLA", "buy"),
+            _execution("p2", "AAPL", "sell"),
+        ],
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(batch_mod, "get_engine", fake_get_engine)
+
+    from_file = _write_batch_file(
+        tmp_path,
+        [
+            {"action": "buy", "quantity": 1, "ticker": "TSLA", "brokers": ["Public"]},
+            {"action": "sell", "quantity": 1, "ticker": "AAPL", "brokers": ["Public"]},
+        ],
+    )
+    args = SimpleNamespace(action="buy", from_file=from_file, broker=None)
+
+    exit_code, data = _run(_run_batch_from_file(args, parser=None, context=_ctx()))
+
+    # The surviving orders executed untouched...
+    assert exit_code == ExitCode.SUCCESS
+    assert data["results"]["successful"] == 2
+    # ...and the dropped broker is named in the envelope, counted as a skip,
+    # and reported in `messages` (where a piped/JSON run actually reads it).
+    assert data["discovery_skipped"] == [
+        {
+            "broker": "Fennel",
+            "reason": "Fennel: spec sets multi_account=True but session "
+            "yielded no real account_ids",
+        }
+    ]
+    assert data["results"]["skipped"] == 1
+    discovery_lines = [m for m in data["messages"] if "[discovery]" in m]
+    assert len(discovery_lines) == 1
+    assert "Fennel" in discovery_lines[0]
+    assert "TSLA" in discovery_lines[0]
+    assert "multi_account=True" in discovery_lines[0]
+
+
+def test_batch_discovery_skip_reaches_stdout_in_text_mode(
+    tmp_path, two_brokers, stub_session_init, monkeypatch, capsys
+):
+    """Text mode has no JSON envelope to read, so the line has to print."""
+    skipped = _proposal("p1")
+    skipped["skipped_brokers"] = [
+        {
+            "broker": "Fennel",
+            "account_id": "",
+            "reason": "account_discovery_failed",
+            "detail": "Fennel: no real account_ids",
+        }
+    ]
+    engine = _StubEngine(
+        proposals=[skipped],
+        executions=[_execution("p1", "TSLA", "buy")],
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(batch_mod, "get_engine", fake_get_engine)
+
+    from_file = _write_batch_file(
+        tmp_path,
+        [{"action": "buy", "quantity": 1, "ticker": "TSLA", "brokers": ["Public"]}],
+    )
+    args = SimpleNamespace(action="buy", from_file=from_file, broker=None)
+
+    _run(
+        _run_batch_from_file(
+            args, parser=None, context=_ctx(output_format="text")
+        )
+    )
+
+    out = capsys.readouterr().out
+    assert "[discovery] ⚠ Fennel skipped" in out
+    assert "no real account_ids" in out
