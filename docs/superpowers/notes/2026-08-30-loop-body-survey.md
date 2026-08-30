@@ -266,10 +266,11 @@ and one 401-refresh-and-retry — so step 1 is a near-mechanical hoist into a
 `_public_submit_order(...)` that mirrors `_fennel_submit_order`: the body moves
 intact, and what changes is its bookkeeping, since the two `continue`s become
 `return False` and the success and failure counters become return values. Step 2
-is already done, leaving only the registry flip to prove. It is also the cheapest
-live proof: 27 position rows make Public one of the most-traded brokers in the
-ledger, so the next real RSA buy will exercise it without waiting for a
-broker-specific play.
+is already done, leaving only the registry flip to prove. Criterion (d), cheap
+live proof, does not separate the top two: `rsa_positions` holds 27 rows for
+Public and 27 for Robinhood, so either would be exercised by the next real RSA
+buy without waiting for a broker-specific play. The choice rests on (c) plus
+identifier-namespace consistency.
 
 **Rejected alternatives:**
 

@@ -431,3 +431,186 @@ def test_account_target_error_is_invalid_args_not_internal_error(
     assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
     assert excinfo.value.exit_code != ExitCode.INTERNAL_ERROR
     assert "Public" in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------
+# `--account` implies `--broker` (final review R23). Without this,
+# `./stockshotgun buy 1 KAPA --account Fennel:acct0001` narrowed Fennel to one
+# account and left the other thirteen brokers at FULL fan-out — minting a
+# confirmation token for the whole estate off a flag that reads as "one
+# account". The implication lives here, at the CLI, because the engine helper
+# `filter_accounts_by_selection` is handed an already-resolved broker set (see
+# its test in tests/test_account_scoped_guards.py for the boundary).
+# --------------------------------------------------------------------------
+def test_account_without_broker_targets_only_the_named_broker(
+    stub_session_init, monkeypatch
+):
+    engine = _StubEngine(
+        proposal={
+            "proposal_id": "prop-scoped",
+            "estimated_usd": 1.0,
+            "leg_count": 1,
+            "accounts_by_broker": {"Fennel": ["acct0001"]},
+            "skipped_brokers": [],
+        }
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(trade_mod, "get_engine", fake_get_engine)
+    monkeypatch.setattr(
+        trade_mod, "BROKER_FUNCTIONS",
+        {
+            "Fennel": {"trade": _some_trade},
+            "Public": {"trade": _some_trade},
+            "Robinhood": {"trade": _some_trade},
+        },
+    )
+    # `BrokerConfig.get_all_brokers()` is the "no --broker" fallback this must
+    # NOT take. Make it loud: if the implication is missing, all three brokers
+    # land in the proposal.
+    monkeypatch.setattr(
+        trade_mod, "BrokerConfig",
+        SimpleNamespace(get_all_brokers=lambda: ["Fennel", "Public", "Robinhood"]),
+    )
+
+    args = SimpleNamespace(
+        action="buy", quantity=1, ticker="KAPA", price=None,
+        broker=None, account=["Fennel:acct0001"],
+    )
+    _run(run_trade(args, parser=None, context=_ctx(dry_run=True)))
+
+    assert len(engine.propose_calls) == 1
+    assert engine.propose_calls[0]["brokers"] == ["Fennel"]
+    assert engine.propose_calls[0]["accounts"] == {"Fennel": ["acct0001"]}
+
+
+def test_account_naming_a_broker_outside_broker_flag_is_rejected(
+    stub_session_init, monkeypatch
+):
+    """Both flags given and disagreeing is an ERROR, not a silent union (which
+    would widen the order past what the operator named) and not a silent drop
+    (which would narrow it). Neither is the CLI's call to make."""
+    engine = _StubEngine()
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(trade_mod, "get_engine", fake_get_engine)
+    monkeypatch.setattr(
+        trade_mod, "BROKER_FUNCTIONS",
+        {"Fennel": {"trade": _some_trade}, "Public": {"trade": _some_trade}},
+    )
+
+    args = SimpleNamespace(
+        action="buy", quantity=1, ticker="KAPA", price=None,
+        broker=["Public"], account=["Fennel:acct0001"],
+    )
+    with pytest.raises(trade_mod.CliRuntimeError) as excinfo:
+        _run(run_trade(args, parser=None, context=_ctx(dry_run=True)))
+
+    assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
+    assert "Fennel" in str(excinfo.value)
+    # Rejected before anything was proposed — no token exists for this order.
+    assert engine.propose_calls == []
+
+
+# --------------------------------------------------------------------------
+# Account-discovery skips (final review R22). The engine drops a broker whose
+# `multi_account=True` session yields no real account_ids and reports it in
+# `propose_order`'s `skipped_brokers`. The operator has to SEE that, or a buy
+# reads as complete while a broker silently sat it out.
+# --------------------------------------------------------------------------
+def test_discovery_skip_is_surfaced_in_the_envelope(
+    two_brokers, stub_session_init, monkeypatch
+):
+    engine = _StubEngine(
+        proposal={
+            "proposal_id": "prop-skip",
+            "estimated_usd": 1.0,
+            "leg_count": 1,
+            "accounts_by_broker": {"Public": ["primary"]},
+            "skipped_brokers": [
+                {
+                    "broker": "Robinhood",
+                    "account_id": "",
+                    "reason": "account_discovery_failed",
+                    "detail": "Robinhood: spec sets multi_account=True but ...",
+                }
+            ],
+        },
+        execution={
+            "ticker": "KAPA", "side": "buy", "qty": 1, "dry_run": False,
+            "results": [
+                {"broker": "Public", "account_id": "primary", "ok": True,
+                 "dry_run": False, "idempotency_key": "k1", "reason": None,
+                 "detail": "placed"},
+            ],
+            "success_count": 1,
+            "failure_count": 0,
+        },
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(trade_mod, "get_engine", fake_get_engine)
+
+    args = SimpleNamespace(
+        action="buy", quantity=1, ticker="KAPA", price=None,
+        broker=["Public", "Robinhood"],
+    )
+    exit_code, data = _run(run_trade(args, parser=None, context=_ctx(dry_run=False)))
+
+    # The surviving broker's leg went through untouched.
+    assert data["results"]["successful"] == 1
+    # ...and the skipped one is named, with its reason, in the envelope and in
+    # the per-order skipped list.
+    assert data["discovery_skipped"] == [
+        {
+            "broker": "Robinhood",
+            "reason": "Robinhood: spec sets multi_account=True but ...",
+        }
+    ]
+    assert data["results"]["skipped"] == 1
+    assert "Robinhood" in data["results"]["statuses"][0]["skipped"]
+
+
+def test_every_broker_skipped_at_discovery_is_not_success(
+    two_brokers, stub_session_init, monkeypatch
+):
+    """A zero-leg proposal renders 0/0/0, which `compute_trade_exit_code` reads
+    as SUCCESS (cli.common note 4). An order that placed nothing anywhere must
+    never exit 0."""
+    engine = _StubEngine(
+        proposal={
+            "proposal_id": "prop-empty",
+            "estimated_usd": 0.0,
+            "leg_count": 0,
+            "accounts_by_broker": {},
+            "skipped_brokers": [
+                {"broker": b, "account_id": "", "reason": "account_discovery_failed",
+                 "detail": f"{b}: no real account_ids"}
+                for b in ("Public", "Robinhood")
+            ],
+        }
+    )
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(trade_mod, "get_engine", fake_get_engine)
+
+    args = SimpleNamespace(
+        action="buy", quantity=1, ticker="KAPA", price=None,
+        broker=["Public", "Robinhood"],
+    )
+    with pytest.raises(trade_mod.CliRuntimeError) as excinfo:
+        _run(run_trade(args, parser=None, context=_ctx(dry_run=False)))
+
+    assert excinfo.value.exit_code != ExitCode.SUCCESS
+    assert excinfo.value.exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert "Public" in str(excinfo.value)
+    # Nothing was executed off the empty proposal.
+    assert engine.execute_calls == []

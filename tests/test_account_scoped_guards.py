@@ -142,13 +142,18 @@ class _FakeBrokerServer:
 
 
 class DiscoverAccountsPropagationTest(unittest.TestCase):
-    """`ExecutionEngine._discover_accounts` (engine.py:1191) is `propose_order`'s
-    only caller of `list_accounts_at_broker` — the one path the
-    AccountDiscoveryError guard exists to protect. It gathers with
-    `return_exceptions=True` and used to swallow every exception, including
-    AccountDiscoveryError, dropping the misconfigured broker from the
-    proposal with no trace. It must re-raise AccountDiscoveryError
-    specifically while still tolerating ordinary per-broker failures."""
+    """`ExecutionEngine._discover_accounts` is `propose_order`'s only caller of
+    `list_accounts_at_broker` — the one path the AccountDiscoveryError guard
+    exists to protect. It gathers with `return_exceptions=True` and originally
+    swallowed every exception, including AccountDiscoveryError, dropping the
+    misconfigured broker from the proposal with no trace.
+
+    It must now SKIP that broker and SURFACE the skip (final review R22),
+    rather than either swallowing it or re-raising. Re-raising aborted the
+    whole fan-out: Fennel ships `multi_account=True` and `get_fennel_session`
+    swallows any auth failure into `sessions["fennel"] = None`, so one expired
+    token would have taken a 14-broker order down mid-buy-window. Ordinary
+    per-broker failures keep their pre-existing silent tolerance."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -167,7 +172,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
             provider=NullAccountStatusProvider(),
         )
 
-    def test_propagates_account_discovery_error(self):
+    def test_skips_the_failing_broker_and_reports_it(self):
         error = AccountDiscoveryError(
             "Test: spec sets multi_account=True but account discovery "
             "returned ['primary']."
@@ -177,19 +182,54 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
             "Test": _FakeBrokerServer("Test", raises=error),
         }
         engine = self._engine(servers)
-        with self.assertRaises(AccountDiscoveryError) as ctx:
-            run(engine._discover_accounts(["Good", "Test"]))
-        self.assertIn("Test", str(ctx.exception))
+        accounts, skips = run(engine._discover_accounts(["Good", "Test"]))
+        # The sibling is untouched — one broker's misconfiguration is not an
+        # estate-wide outage.
+        self.assertEqual(accounts, {"Good": ["A1", "A2"]})
+        self.assertNotIn("Test", accounts)
+        # ...and the skip is named, with the guard's own explanation.
+        self.assertEqual([b for b, _ in skips], ["Test"])
+        self.assertIn("multi_account=True", skips[0][1])
+
+    def test_skip_reaches_the_operator_in_propose_order(self):
+        """The skip is worthless if it stops at `_discover_accounts`. It has to
+        land in the dict `propose_order` returns, which is what the CLI renders
+        and what the MCP router hands the agent."""
+        servers = {
+            "Good": _FakeBrokerServer("Good", accounts=["A1"]),
+            "Test": _FakeBrokerServer(
+                "Test", raises=AccountDiscoveryError("Test: no real account_ids")
+            ),
+        }
+        engine = self._engine(servers)
+        proposal = run(
+            engine.propose_order(
+                ticker="TSLA", qty=1, side="buy", brokers=["Good", "Test"]
+            )
+        )
+        discovery = [
+            s
+            for s in proposal["skipped_brokers"]
+            if s["reason"] == "account_discovery_failed"
+        ]
+        self.assertEqual([s["broker"] for s in discovery], ["Test"])
+        self.assertIn("no real account_ids", discovery[0]["detail"])
+        # The survivor still fans out normally.
+        self.assertEqual(proposal["accounts_by_broker"], {"Good": ["A1"]})
 
     def test_tolerates_ordinary_exception_from_one_broker(self):
+        """Unchanged: an ordinary failure is still dropped silently. Widening
+        the surfaced set to every exception is a separate, larger change and is
+        deliberately NOT part of R22."""
         servers = {
             "Flaky": _FakeBrokerServer("Flaky", raises=RuntimeError("network blip")),
             "Good": _FakeBrokerServer("Good", accounts=["A1", "A2"]),
         }
         engine = self._engine(servers)
-        result = run(engine._discover_accounts(["Flaky", "Good"]))
+        result, skips = run(engine._discover_accounts(["Flaky", "Good"]))
         self.assertNotIn("Flaky", result)
         self.assertEqual(result["Good"], ["A1", "A2"])
+        self.assertEqual(skips, [])
 
 
 from execution.engine import (  # noqa: E402
@@ -250,6 +290,73 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
         self.assertIn("NotARealBroker", str(ctx.exception))
 
 
+class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
+    """Final review I3 — each rejected `--account` must name its ACTUAL cause.
+
+    `reject_untargetable_brokers` runs before `filter_accounts_by_selection`
+    and built its blind-broker set from the order's broker names, so ANY name
+    it did not recognise came back as "not supported yet ... migration
+    pending" — which asserts the broker exists and is merely unmigrated. For a
+    typo, or for a broker `--broker` excluded, that is a false explanation of
+    a real rejection. Both cases are safe (they raise before a token is
+    minted); only the reason was wrong.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp_path = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.core = EnforcementCore(
+            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
+            audit=AuditLog(tmp_path / "audit.jsonl"),
+            breaker=CircuitBreaker(),
+        )
+
+    def _engine(self, servers):
+        return ExecutionEngine(
+            broker_servers=servers,  # type: ignore[arg-type]
+            core=self.core,
+            provider=NullAccountStatusProvider(),
+        )
+
+    def test_broker_outside_the_order_reports_unknown_not_migration_pending(self):
+        engine = self._engine(
+            {"Public": _FakeBrokerServer("Public", accounts=["primary"])}
+        )
+        with self.assertRaises(AccountTargetError) as ctx:
+            run(
+                engine.propose_order(
+                    ticker="KAPA",
+                    qty=1,
+                    side="buy",
+                    brokers=["Public"],
+                    accounts={"Typo": ["X"]},
+                )
+            )
+        message = str(ctx.exception)
+        self.assertIn("Typo", message)
+        self.assertIn("not in this order's broker set", message)
+        self.assertNotIn("migration", message)
+
+    def test_blind_broker_in_the_order_still_reports_migration_pending(self):
+        engine = self._engine(
+            {"Public": _FakeBrokerServer("Public", accounts=["primary"])}
+        )
+        with self.assertRaises(AccountTargetError) as ctx:
+            run(
+                engine.propose_order(
+                    ticker="KAPA",
+                    qty=1,
+                    side="buy",
+                    brokers=["Public"],
+                    accounts={"Public": ["X"]},
+                )
+            )
+        message = str(ctx.exception)
+        self.assertIn("Public", message)
+        self.assertIn("migration", message)
+
+
 class FilterAccountsBySelectionTest(unittest.TestCase):
     DISCOVERED = {"SoFi": ["A1", "A2", "A3"], "Fennel": ["F1", "F2"]}
 
@@ -262,6 +369,17 @@ class FilterAccountsBySelectionTest(unittest.TestCase):
         )
 
     def test_selection_narrows_one_broker_and_leaves_others_whole(self):
+        """The ENGINE helper's contract: a broker the selection does not
+        mention keeps ALL of its accounts.
+
+        This is not the CLI's rule. `--account SoFi:A2` with no `--broker`
+        must NOT leave Fennel at full fan-out — it must narrow the order to
+        SoFi (`cli.trade.run_trade`, final review R23). The two live at
+        different layers on purpose: by the time this helper runs, the caller
+        has already decided the broker set, so "unmentioned" here means "the
+        caller wants this broker whole", not "the operator forgot to name it".
+        The implication belongs where `--broker` is resolved.
+        """
         self.assertEqual(
             filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["A2"]}),
             {"SoFi": ["A2"], "Fennel": ["F1", "F2"]},
@@ -320,6 +438,24 @@ class RejectUntargetableBrokersTest(unittest.TestCase):
                 {"SoFi": ["A1"], "Chase": ["C1"], "Fennel": ["F1"]}, self.SCOPED
             )
         self.assertIn("Chase, SoFi", str(ctx.exception))
+
+    def test_broker_outside_the_order_is_left_for_the_unknown_check(self):
+        """Final review I3. A name absent from the order's broker set is not a
+        blind broker — it is a typo, or a broker `--broker` excluded. Calling
+        that "migration pending" is a false explanation, so this guard passes
+        it through and `filter_accounts_by_selection` reports it as unknown."""
+        self.assertIsNone(
+            reject_untargetable_brokers(
+                {"Typo": ["X"]}, self.SCOPED, known_brokers={"Fennel", "SoFi"}
+            )
+        )
+
+    def test_blind_broker_inside_the_order_is_still_refused(self):
+        with self.assertRaises(AccountTargetError) as ctx:
+            reject_untargetable_brokers(
+                {"SoFi": ["A1"]}, self.SCOPED, known_brokers={"Fennel", "SoFi"}
+            )
+        self.assertIn("SoFi", str(ctx.exception))
 
 
 if __name__ == "__main__":

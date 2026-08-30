@@ -121,6 +121,21 @@ Qualifying by broker avoids inventing a resolution rule, and `--account` implyin
 **Omitted means every account at every selected broker** — the required default,
 and identical to today's behavior, so the default path never changes mid-migration.
 
+**`--account` implies `--broker`, and that implication lives at the CLI.** With
+`--broker` absent, the order's broker set is exactly the brokers named in
+`--account`; naming one account must not leave the other thirteen brokers at
+full fan-out. With both flags given, an `--account` naming a broker outside
+`--broker` is an error, not a silent union or a silent drop — widening or
+narrowing an operator's stated target set is not the CLI's call.
+
+The engine's `filter_accounts_by_selection` keeps the complementary contract:
+a broker the selection does not mention keeps ALL of its accounts. That is
+deliberate, and the two rules only look contradictory out of context — the
+engine helper is handed a broker set that the caller has already resolved, so
+"unmentioned" there means "the caller wants this broker whole", not "the
+operator forgot to name it". The implication belongs where `--broker` is
+resolved, which is the CLI; the MCP router exposes no account selector at all.
+
 Naming an account on a broker that is still blind must fail at **pre-flight**,
 naming which brokers cannot target accounts yet. Today it fails per-leg with
 `account_scoped_dispatch_unsupported`, after a proposal has already been minted.
@@ -129,9 +144,16 @@ naming which brokers cannot target accounts yet. Today it fails per-leg with
 
 1. **Static, in the suite**: no `BrokerSpec` may set `multi_account=True` while
    `account_scoped_trade` is `False`.
-2. **At session init**: a spec with `multi_account=True` whose session yields no
-   real `account_ids` fails loudly, instead of `session_manager_accounts` quietly
-   returning `["primary"]` at order time.
+2. **At account discovery**: a spec with `multi_account=True` whose session
+   yields no real `account_ids` raises, instead of `session_manager_accounts`
+   quietly returning `["primary"]` at order time. The engine turns that raise
+   into a **per-broker skip**, reported in `propose_order`'s `skipped_brokers`
+   with reason `account_discovery_failed`, and the other brokers' legs proceed
+   untouched. It is not a whole-order abort: several session initializers
+   swallow an auth failure into `sessions[key] = None`, so one broker's expired
+   token would otherwise take the whole fan-out down mid-buy-window. If NO
+   broker survives discovery, the order fails with a non-zero exit rather than
+   rendering an empty fan-out as success.
 3. **In the ledger**: a migrated broker may never write a `"primary"` position row.
 
 ## Rollout

@@ -267,16 +267,29 @@ def filter_accounts_by_selection(
 def reject_untargetable_brokers(
     selection: dict[str, list[str]] | None,
     account_scoped_brokers: set[str],
+    known_brokers: set[str] | None = None,
 ) -> None:
     """Refuse `--account` for brokers whose trade fn cannot target one account.
 
     A blind broker places across every account at once, so there is no honest
     way to honor a per-account selection for it. Saying so by name is more use
     than letting the selector fail later against the "primary" placeholder.
+
+    `known_brokers` is this order's broker set. A name outside it is not a
+    blind broker — it is a broker that does not exist here (a typo, or one
+    excluded from `--broker`), and calling it "migration pending" would be a
+    false explanation. Those pass through to `filter_accounts_by_selection`,
+    which reports them as unknown (final review I3). `None` means "treat every
+    named broker as known", the caller-less default the unit tests use.
     """
     if not selection:
         return
-    blind = sorted(b for b in selection if b not in account_scoped_brokers)
+    blind = sorted(
+        b
+        for b in selection
+        if (known_brokers is None or b in known_brokers)
+        and b not in account_scoped_brokers
+    )
     if blind:
         raise AccountTargetError(
             f"--account is not supported for {', '.join(blind)} yet: their trade "
@@ -1257,8 +1270,27 @@ class ExecutionEngine:
 
     async def _discover_accounts(
         self, brokers: list[str]
-    ) -> dict[str, list[str]]:
-        """Per-broker account_ids — one MCP call per broker, parallel."""
+    ) -> tuple[dict[str, list[str]], list[tuple[str, str]]]:
+        """Per-broker account_ids — one MCP call per broker, parallel.
+
+        Returns `(accounts_by_broker, discovery_skips)`. A broker that raises
+        `AccountDiscoveryError` is EXCLUDED from the fan-out and reported in
+        `discovery_skips` as `(broker, detail)`; its siblings are unaffected.
+
+        That guard fires whenever a `multi_account=True` spec's session yields
+        no real ids — which a merely expired token is enough to cause, because
+        several session initializers swallow an auth failure into
+        `sessions[key] = None` (e.g. `get_fennel_session`). Raising here would
+        turn one broker's dead token into an estate-wide abort mid-buy-window,
+        so the skip is per broker. It is surfaced rather than swallowed:
+        `propose_order` merges `discovery_skips` into its `skipped_brokers`,
+        which is what stops this being the silent degradation the guard exists
+        to prevent (ADR 0007; final review R22).
+
+        Ordinary exceptions keep their pre-existing tolerance: the broker is
+        dropped and NOT reported. That silent drop is a known defect, tracked
+        separately — it is deliberately not widened here.
+        """
         async def _one(name: str) -> tuple[str, list[str]]:
             return name, await self.broker_servers[name].list_accounts_at_broker()
 
@@ -1266,13 +1298,14 @@ class ExecutionEngine:
             *(_one(n) for n in brokers), return_exceptions=True
         )
         out: dict[str, list[str]] = {}
-        for r in results:
+        skips: list[tuple[str, str]] = []
+        # `gather` preserves argument order, so the i-th result is `brokers[i]`
+        # — the only way to name the broker behind a raised exception, which
+        # carries no attribute for it.
+        for broker_name, r in zip(brokers, results):
             if isinstance(r, AccountDiscoveryError):
-                # A spec that claims multi_account whose session yields no real
-                # ids is a misconfiguration, not a broker being unavailable.
-                # Swallowing it here would drop the broker from the proposal
-                # with no trace and defeat the guard entirely.
-                raise r
+                skips.append((broker_name, str(r)))
+                continue
             if isinstance(r, Exception):
                 continue
             name, accounts = r
@@ -1281,7 +1314,7 @@ class ExecutionEngine:
             # two legs = two orders on the same account.
             deduped = list(dict.fromkeys(str(a) for a in accounts or []))
             out[name] = deduped if deduped else [DEFAULT_PLACEHOLDER_ACCOUNT_ID]
-        return out
+        return out, skips
 
     def _build_intent(
         self,
@@ -1330,10 +1363,11 @@ class ExecutionEngine:
         broker list or the intent_hash diverges.
         """
         names = self._resolve_brokers(brokers)
-        accounts_by_broker = await self._discover_accounts(names)
+        accounts_by_broker, discovery_skips = await self._discover_accounts(names)
         reject_untargetable_brokers(
             accounts,
             {n for n in names if (s := registry.get(n)) and s.account_scoped_trade},
+            known_brokers=set(names),
         )
         accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
         if isinstance(self.provider, BrokerServerAccountStatusProvider):
@@ -1366,9 +1400,23 @@ class ExecutionEngine:
             "qty": intent.qty,
             "price": intent.price,
             "dry_run": intent.dry_run,
+            # Two sources, one list the operator reads: the gate's own skips
+            # (insufficient settled cash, breaker open, ...) and the brokers
+            # account discovery excluded (final review R22). Merged here rather
+            # than pushed into `decision.skipped_brokers` — that dataclass
+            # belongs to `enforcement`, and discovery is an engine concern.
             "skipped_brokers": [
                 {"broker": b, "account_id": a, "reason": r}
                 for (b, a, r) in decision.skipped_brokers
+            ]
+            + [
+                {
+                    "broker": b,
+                    "account_id": "",
+                    "reason": "account_discovery_failed",
+                    "detail": d,
+                }
+                for (b, d) in discovery_skips
             ],
         }
 

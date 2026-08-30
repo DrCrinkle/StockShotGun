@@ -36,11 +36,43 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             parser, "Quantity and ticker are required for buy/sell actions", context
         )
 
+    # Parse the account selection FIRST: it decides the broker set when
+    # `--broker` is absent, and a malformed selector must not survive as far
+    # as a minted token.
+    try:
+        account_selection = parse_account_selectors(getattr(args, "account", None))
+    except AccountSelectorError as exc:
+        raise CliRuntimeError(str(exc), ExitCode.INVALID_ARGS) from exc
+
     # Determine which brokers to use
     if args.broker:
         # Use only the specified broker(s)
         brokers_to_use = args.broker
         # Validate that all specified brokers are available
+        for broker_name in brokers_to_use:
+            if broker_name not in BROKER_FUNCTIONS:
+                _raise_parser_error(
+                    parser, f"Invalid broker specified: {broker_name}", context
+                )
+        # Both flags given: the two must agree. Silently taking the union
+        # would widen the order past what the operator asked for (a token
+        # minted for brokers they did not name); silently dropping the
+        # selector would narrow it. Neither is ours to decide — say so
+        # (final review R23).
+        outside = sorted(b for b in account_selection if b not in brokers_to_use)
+        if outside:
+            raise CliRuntimeError(
+                f"--account names {', '.join(outside)}, which --broker does not "
+                f"select ({', '.join(brokers_to_use)}). Add them to --broker, or "
+                "drop --broker and let --account choose the brokers.",
+                ExitCode.INVALID_ARGS,
+            )
+    elif account_selection:
+        # `--account` implies `--broker` (spec: specs/account-scoped-brokers.md,
+        # "one account, broker implied"). Without this the selector narrowed one
+        # broker to one account and left every OTHER broker at full fan-out —
+        # so `--account Fennel:X` minted a token for the whole estate.
+        brokers_to_use = list(account_selection)
         for broker_name in brokers_to_use:
             if broker_name not in BROKER_FUNCTIONS:
                 _raise_parser_error(
@@ -150,12 +182,8 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     # execute_order both run with dry_run=True end to end (limits, freeze
     # list, reconciliation, token minting all run; no orders are placed).
     # This replaces the old credentials-only readiness short-circuit.
-    # Parse before proposing: a malformed selector must not mint a token.
-    try:
-        account_selection = parse_account_selectors(getattr(args, "account", None))
-    except AccountSelectorError as exc:
-        raise CliRuntimeError(str(exc), ExitCode.INVALID_ARGS) from exc
-
+    # `account_selection` was parsed at the top of this function, before the
+    # broker set was resolved from it.
     try:
         proposal = await engine.propose_order(
             ticker=args.ticker,
@@ -185,7 +213,50 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         # or token is minted on this path.
         raise CliRuntimeError(str(exc), ExitCode.INVALID_ARGS) from exc
 
+    # Brokers account discovery excluded (ADR 0007's multi_account guard —
+    # typically an expired token, since several session initializers swallow an
+    # auth failure into `sessions[key] = None`). The engine reports them rather
+    # than aborting the whole order; the operator has to SEE them, or the buy
+    # looks complete while a broker silently sat it out.
+    discovery_skipped = [
+        {
+            "broker": s.get("broker", ""),
+            "reason": s.get("detail") or s.get("reason", ""),
+        }
+        for s in (proposal.get("skipped_brokers") or [])
+        if s.get("reason") == "account_discovery_failed"
+    ]
+
+    # Every broker excluded => a zero-leg proposal. `render_execution_result`
+    # renders no legs as 0/0/0, which `compute_trade_exit_code` reads as
+    # SUCCESS (see cli.common note 4) — so without this an order that placed
+    # nothing anywhere would exit 0. Mirrors the all-brokers-failed-pre-flight
+    # return above.
+    proposed_accounts = proposal.get("accounts_by_broker")
+    if proposed_accounts is not None and not proposed_accounts:
+        raise CliRuntimeError(
+            "No broker survived account discovery; nothing was proposed or "
+            "placed"
+            + (
+                ": "
+                + "; ".join(
+                    f"{s['broker']}: {s['reason']}" for s in discovery_skipped
+                )
+                if discovery_skipped
+                else ""
+            ),
+            ExitCode.CONFIG_CREDENTIAL_MISSING,
+            details={
+                "brokers": brokers_to_use,
+                "discovery_skipped": discovery_skipped,
+                "ticker": args.ticker,
+                "action": args.action,
+            },
+        )
+
     if context.output_format != "json":
+        for skip in discovery_skipped:
+            print(f"[discovery] ⚠ {skip['broker']} skipped: {skip['reason']}")
         header = (
             f"\nDRY RUN {args.action.upper()} {args.quantity} {args.ticker} @ "
             f"${args.price if args.price else 'market'}"
@@ -263,11 +334,16 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     )
 
     # Fold pre-flight skips into the reported results so the envelope reflects
-    # every broker the user selected (executed + validation-skipped).
+    # every broker the user selected (executed + validation-skipped +
+    # discovery-skipped).
     for broker, _reason in validation_skipped:
         results["skipped"] += 1
         if results["statuses"]:
             results["statuses"][0]["skipped"].append(broker)
+    for skip in discovery_skipped:
+        results["skipped"] += 1
+        if results["statuses"]:
+            results["statuses"][0]["skipped"].append(skip["broker"])
 
     # Print summary
     if context.output_format != "json":
@@ -293,5 +369,6 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         "validation_skipped": [
             {"broker": b, "reason": r} for b, r in validation_skipped
         ],
+        "discovery_skipped": discovery_skipped,
         "messages": cli_messages,
     }

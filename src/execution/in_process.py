@@ -70,10 +70,18 @@ async def _default_single_account() -> list[str]:
 async def session_manager_accounts(broker_name: str) -> list[str]:
     """Read `account_ids` from the broker's cached session dict.
 
-    Many broker session initializers (Fennel, Robinhood, Schwab, Webull, etc.)
-    populate a `session["account_ids"]` field during `initialize_selected_sessions`.
-    This helper surfaces that list so multi-account fan-out works without each
-    broker needing its own discovery code.
+    Four broker session initializers populate a `session["account_ids"]` field
+    during `initialize_selected_sessions`: **Fennel, Tradier, Public, Webull**
+    (verified against each initializer, 2026-08-30). This helper surfaces that
+    list so multi-account fan-out works without each broker needing its own
+    discovery code.
+
+    Robinhood and Schwab do NOT, contrary to what this docstring claimed until
+    the ADR 0007 survey checked it: `sessions["robinhood"]` is the bool `True`
+    and `sessions["schwab"]` is the schwab-py client object, so both fail the
+    `isinstance(session, dict)` guard below and fall through to `["primary"]`
+    silently. Populating the session is migration step 2 for them
+    (`specs/account-scoped-brokers.md`); do not re-trust the old list.
 
     Returns `["primary"]` (default placeholder) when:
       - The broker isn't in `BrokerConfig` or has no session_key

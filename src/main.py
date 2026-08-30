@@ -264,7 +264,50 @@ async def _collect_webull_health_details(context: ExecutionContext) -> dict[str,
     return details
 
 
+#: Commands whose handler actually reads `args.account`. Everything else must
+#: refuse it rather than accept and drop it (final review I4).
+_ACCOUNT_AWARE_ACTIONS = frozenset({"buy", "sell"})
+
+
+def _reject_unhonored_account(args) -> None:
+    """Refuse `--account` on any path that does not honor it.
+
+    The buy/sell subparsers declare `--account` themselves; every other
+    subparser does not, so argparse rejects it outright. This catches what
+    argparse cannot see: `--from-file` batch (which outranks even a `buy`
+    action in `run_cli`'s dispatch, so `buy --from-file` is batch, not a
+    trade), the interactive TUI, and an `--account` typed BEFORE the
+    subcommand. Batch is a real-money path that would otherwise take an
+    account scope and place estate-wide anyway. Called from
+    both `main` (which reaches the TUI without going through `run_cli`) and
+    `run_cli` itself, so no entry point misses it. Wiring `--account` into
+    batch/automate is a feature, not this guard.
+    """
+    if not getattr(args, "account", None):
+        return
+    # `--from-file` outranks the action in `run_cli`'s dispatch, so
+    # `buy 1 KAPA --from-file orders.json` routes to `_run_batch_from_file`
+    # and never reaches `run_trade` — buy/sell are only account-aware when
+    # they actually execute as a trade.
+    if args.action in _ACCOUNT_AWARE_ACTIONS and not args.from_file:
+        return
+    where = (
+        "batch (--from-file)"
+        if args.from_file
+        else (args.action or "the interactive TUI")
+    )
+    raise CliRuntimeError(
+        f"--account is not supported by {where}; it is honored only by buy and "
+        "sell. Re-run without it, or place the scoped order with "
+        "`./stockshotgun buy|sell ... --account Broker:account_id`.",
+        ExitCode.INVALID_ARGS,
+        details={"action": args.action, "account": args.account},
+    )
+
+
 async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
+    _reject_unhonored_account(args)
+
     if args.action == "automate":
         return await _run_automate_from_recap(args, parser, context)
 
@@ -523,15 +566,6 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
         help="Broker(s) to use. Can be specified multiple times (e.g., --broker Public --broker Robinhood)",
     )
     parser.add_argument(
-        "--account",
-        action="append",
-        default=default,
-        help=(
-            "Account(s) to target, qualified by broker (e.g. --account SoFi:ACCT1001). "
-            "Repeatable. Omit to use every account at every selected broker."
-        ),
-    )
-    parser.add_argument(
         "--output",
         choices=["text", "json"],
         default=text_default,
@@ -612,6 +646,17 @@ def _build_parser():
         description="A one click solution to submitting an order across multiple brokers"
     )
     _add_shared_cli_args(parser)
+    # Declared at the ROOT only so the batch path (`--from-file`, which takes
+    # no subcommand) and a pre-subcommand `--account` parse cleanly enough to
+    # be REFUSED BY NAME at dispatch — see `_reject_unhonored_account`.
+    # Without it argparse swallows the value as the `action` positional and
+    # reports an invalid-choice error that never mentions --account.
+    parser.add_argument(
+        "--account",
+        action="append",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
     parser.set_defaults(quantity=None, ticker=None, price=None, force=False)
 
     shared_parent = argparse.ArgumentParser(add_help=False)
@@ -624,6 +669,27 @@ def _build_parser():
             action,
             parents=[shared_parent],
             help=f"{action.capitalize()} across selected brokers",
+        )
+        # `--account` lives HERE, not on the shared parent, because buy and
+        # sell are the only commands that honor it. On the shared parent every
+        # subparser inherited it and silently dropped it — `batch` and
+        # `automate` would accept an account scope on a real-money path and
+        # place the order estate-wide anyway. Declared only where it is read,
+        # so anywhere else argparse rejects it as an unrecognized argument
+        # (final review I4). Wiring it into batch/automate is a feature, not
+        # this fix.
+        trade_parser.add_argument(
+            "--account",
+            action="append",
+            # SUPPRESS, not None: a subparser default OVERWRITES the value the
+            # root parser already parsed, so a plain default would silently
+            # discard `./stockshotgun --account F:X buy 1 KAPA`.
+            default=argparse.SUPPRESS,
+            help=(
+                "Account(s) to target, qualified by broker (e.g. --account "
+                "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
+                "named. Omit to use every account at every selected broker."
+            ),
         )
         trade_parser.add_argument("quantity", type=int, help="Quantity to trade")
         trade_parser.add_argument("ticker", help="Ticker symbol")
@@ -792,6 +858,11 @@ def main():
         if context.non_interactive:
             setup_tui_input_interception()
             set_non_interactive_mode(True)
+
+        # Before the TUI branch: the TUI has no account selector either, and
+        # `run_cli` (which carries the same guard) is never reached on that
+        # path. Accepted-and-dropped is the failure I4 removes.
+        _reject_unhonored_account(args)
 
         if not any([args.action, args.quantity, args.ticker, args.from_file]):
             if context.non_interactive:
