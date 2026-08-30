@@ -30,6 +30,7 @@ import pytest
 import cli.trade as trade_mod
 from cli.trade import run_trade
 from cli_runtime import ExitCode
+from execution.engine import AccountTargetError
 
 
 def _run(coro):
@@ -376,3 +377,57 @@ def test_dry_run_no_ready_brokers_matches_live_exit_code(stub_session_init, monk
     # unified; assert the SAME constant, not just "both non-success".
     assert exit_code_dry == exit_code_live
     assert exit_code_live == ExitCode.CONFIG_CREDENTIAL_MISSING
+
+
+# --------------------------------------------------------------------------
+# --account naming an untargetable broker (account-scoped-brokers plan,
+# ruling R11) — engine.propose_order raises AccountTargetError when the
+# operator names an account on a broker whose trade fn cannot target one yet
+# (every broker except Fennel, today). This must surface as a clean
+# operator-facing rejection (ExitCode.INVALID_ARGS), not as
+# ExitCode.INTERNAL_ERROR — an internal-error exit tells the operator the
+# tool is broken when in fact their input was rejected at pre-flight, before
+# any proposal or token was minted.
+# --------------------------------------------------------------------------
+def test_account_target_error_is_invalid_args_not_internal_error(
+    two_brokers, stub_session_init, monkeypatch
+):
+    class _RejectingEngine:
+        def __init__(self):
+            self.propose_calls: list[dict] = []
+
+        async def validate_targets(self, **kwargs):
+            return list(kwargs["selected_brokers"]), []
+
+        async def propose_order(self, **kwargs):
+            self.propose_calls.append(kwargs)
+            raise AccountTargetError(
+                "--account is not supported for Public yet: their trade "
+                "functions place across every account at once. Omit "
+                "--account for these brokers to use all of their accounts "
+                "(ADR 0007, migration pending)."
+            )
+
+    engine = _RejectingEngine()
+
+    async def fake_get_engine():
+        return engine
+
+    monkeypatch.setattr(trade_mod, "get_engine", fake_get_engine)
+
+    args = SimpleNamespace(
+        action="buy", quantity=1, ticker="XYZ", price=None,
+        broker=["Public"], account=["Public:nope"],
+    )
+
+    with pytest.raises(trade_mod.CliRuntimeError) as excinfo:
+        _run(run_trade(args, parser=None, context=_ctx(dry_run=True)))
+
+    # A proposal was attempted (so the accounts kwarg did reach the engine)
+    # but never minted — the rejection happened before any token existed.
+    assert len(engine.propose_calls) == 1
+    assert engine.propose_calls[0]["accounts"] == {"Public": ["nope"]}
+
+    assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
+    assert excinfo.value.exit_code != ExitCode.INTERNAL_ERROR
+    assert "Public" in str(excinfo.value)

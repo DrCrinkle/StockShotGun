@@ -13,6 +13,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
 from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 from cli.account_selector import AccountSelectorError, parse_account_selectors
+from execution.engine import AccountTargetError
 
 # Per-broker trade/holdings/validate functions, derived from the broker
 # registry (single source of truth; ADR 0004). Kept as a module-level name so
@@ -178,6 +179,11 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 "action": args.action,
             },
         ) from gate_err
+    except AccountTargetError as exc:
+        # Pre-flight rejection, not an internal fault: the operator named an
+        # account on a broker whose trade fn cannot target one yet. No proposal
+        # or token is minted on this path.
+        raise CliRuntimeError(str(exc), ExitCode.INVALID_ARGS) from exc
 
     if context.output_format != "json":
         header = (
