@@ -1333,7 +1333,7 @@ class ExecutionEngine:
         accounts_by_broker = await self._discover_accounts(names)
         reject_untargetable_brokers(
             accounts,
-            {n for n in names if self.broker_servers[n].spec.account_scoped_trade},
+            {n for n in names if (s := registry.get(n)) and s.account_scoped_trade},
         )
         accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
         if isinstance(self.provider, BrokerServerAccountStatusProvider):

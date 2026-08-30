@@ -198,6 +198,58 @@ from execution.engine import (  # noqa: E402
 )
 
 
+class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
+    """`reject_untargetable_brokers`'s set of account-scoped broker names must
+    come from `brokers.registry.get(name)`, a typed `Optional[BrokerSpec]`
+    lookup — not `self.broker_servers[n].spec`. `broker_servers` is typed
+    `dict[str, BrokerPort]` (execution/ports.py), and `BrokerPort` declares
+    only the four async dispatch methods, no `.spec`. `SubprocessBrokerProxy`
+    (agentic/_subprocess.py) genuinely has no `.spec` attribute, so a
+    `.spec` reach-through would raise `AttributeError` under subprocess
+    wiring instead of the intended `AccountTargetError` — silently breaking
+    the BrokerPort in-process/subprocess interchangeability ADR 0003
+    promises. `_FakeBrokerServer` below is deliberately `.spec`-less, the
+    same shape a `SubprocessBrokerProxy` would present to this code path."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp_path = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.core = EnforcementCore(
+            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
+            audit=AuditLog(tmp_path / "audit.jsonl"),
+            breaker=CircuitBreaker(),
+        )
+
+    def test_account_selection_on_a_spec_less_broker_raises_account_target_error(self):
+        # "NotARealBroker" is absent from brokers.registry entirely, so
+        # registry.get() returns None and the broker is correctly treated as
+        # not account-scoped (blind) — exercising exactly the branch that
+        # would have called `.spec` on the fake server had the old code
+        # still been in place.
+        servers = {
+            "NotARealBroker": _FakeBrokerServer(
+                "NotARealBroker", accounts=["A1", "A2"]
+            ),
+        }
+        engine = ExecutionEngine(
+            broker_servers=servers,  # type: ignore[arg-type]
+            core=self.core,
+            provider=NullAccountStatusProvider(),
+        )
+        with self.assertRaises(AccountTargetError) as ctx:
+            run(
+                engine.propose_order(
+                    ticker="TSLA",
+                    qty=1,
+                    side="buy",
+                    brokers=["NotARealBroker"],
+                    accounts={"NotARealBroker": ["A1"]},
+                )
+            )
+        self.assertIn("NotARealBroker", str(ctx.exception))
+
+
 class FilterAccountsBySelectionTest(unittest.TestCase):
     DISCOVERED = {"SoFi": ["A1", "A2", "A3"], "Fennel": ["F1", "F2"]}
 
