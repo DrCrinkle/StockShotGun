@@ -7,7 +7,10 @@ import pyotp
 import traceback
 from .browser_utils import (
     create_browser,
+    describe_click_blocker,
+    dismiss_consent_banner,
     fill_field,
+    format_click_blocker,
     trusted_click,
     stop_browser,
     get_page_url,
@@ -171,6 +174,74 @@ async def _describe_login_failure(page):
     return f"unexpected page: {url}"
 
 
+_CODE_FIELD_JS = """(() => {
+  const el = document.querySelector('input[id=code]');
+  return JSON.stringify({
+    present: !!(el && el.offsetParent !== null),
+    url: location.href,
+  });
+})()"""
+
+
+async def _await_twofa_input(page, timeout=20):
+    """Wait for Auth0's OTP field and return its handle, or None.
+
+    Auth0 routes the OTP step to ``/u/mfa-otp-challenge``, a fresh document.
+    ``page.select`` can query a stale node tree for a beat after that
+    navigation, and the old 3s/2s budget expired before the field resolved, so
+    an ordinary OTP prompt fell through to the manual "second challenge" branch
+    and blocked an unattended login (observed 2026-08-30). Poll with
+    ``evaluate``, which reads the live document, and only resolve a handle once
+    the field is actually there.
+
+    Returns None both when the login needed no OTP at all and when the page is
+    some other challenge the operator has to finish by hand; the caller
+    distinguishes those by URL.
+    """
+    last_url = ""
+    probe_error = None
+    for _ in range(max(1, int(timeout * 2))):
+        try:
+            raw = await page.evaluate(_CODE_FIELD_JS)
+            data = json.loads(raw) if raw else {}
+        except Exception as exc:
+            probe_error = f"{type(exc).__name__}: {exc}"
+            data = {}
+
+        url = data.get("url") or ""
+        if url:
+            last_url = url
+        # Same signal _await_authenticated uses, and for the same reason: the
+        # login itself is served from a /wealth/app URL and Auth0 carries the
+        # redirect target inside the `state` blob, so a bare "/wealth/app" or
+        # "overview" substring test reads the login page as a finished login.
+        if url and "login.sofi.com" not in url and "/wealth/app" in url:
+            return None  # remembered device: straight through, no OTP step
+
+        if data.get("present"):
+            try:
+                element = await page.select("input[id=code]", timeout=5)
+                if element is not None:
+                    return element
+                print("SoFi OTP field present in the DOM but select returned None")
+                return None
+            except (asyncio.TimeoutError, AttributeError, TimeoutError) as exc:
+                print(f"SoFi OTP field seen but not resolvable: {exc}")
+                return None
+
+        await asyncio.sleep(0.5)
+
+    # Say what the wait actually saw. A silent None here is what turned an
+    # ordinary OTP page into an unexplained "complete it manually" prompt.
+    print(
+        f"SoFi: no OTP field after {timeout}s "
+        f"(last url: {last_url or 'unknown'}"
+        + (f", probe error: {probe_error}" if probe_error else "")
+        + ")"
+    )
+    return None
+
+
 async def _sofi_authenticate(session_info):
     """Authenticate with SoFi using browser automation and return cookies.
 
@@ -233,6 +304,15 @@ async def _sofi_authenticate(session_info):
         # avoid). Give the page time to settle before touching any field.
         await asyncio.sleep(4)
 
+        # OneTrust's consent banner renders whenever the jar is cold, which is
+        # exactly the state the cookies.clear() above creates. It is painted over
+        # the Auth0 "Log in" button, so a click lands on the banner and the login
+        # silently never starts (observed 2026-08-30). Dismiss it before the form
+        # is touched at all.
+        dismissed = await dismiss_consent_banner(page)
+        if dismissed:
+            print(f"Dismissed SoFi consent banner via {dismissed}")
+
         # Enter credentials via fill_field: a bare send_keys leaves Auth0's
         # validator seeing an empty password, which silently blocks submit.
         try:
@@ -275,34 +355,36 @@ async def _sofi_authenticate(session_info):
             print("SoFi login submit button not found")
             return None
 
+        # A covered button swallows the click and leaves no error on the page, so
+        # the failure is otherwise indistinguishable from rejected credentials.
+        blocker = await describe_click_blocker(page, "form button[type=submit]")
+        if blocker:
+            await dismiss_consent_banner(page)
+            blocker = await describe_click_blocker(page, "form button[type=submit]")
+        if blocker:
+            print(
+                "SoFi login button is covered by "
+                f"{format_click_blocker(blocker)}; the click cannot reach the form"
+            )
+            return None
+
         await trusted_click(login_button)
 
         await wait_for_ready_state(page)
 
-        # Handle 2FA if needed
-        twofa_input = None
-        current_url = await get_page_url(page)
+        # Handle 2FA if needed. See _await_twofa_input for why this polls the
+        # live document instead of budgeting a couple of page.select calls.
+        twofa_input = await _await_twofa_input(page)
 
-        if not (current_url and "overview" in current_url):
-            try:
-                twofa_input = await page.select("input[id=code]", timeout=3)
-            except (asyncio.TimeoutError, AttributeError):
-                twofa_input = None
-
-            if not twofa_input:
-                await asyncio.sleep(2)
-                current_url = await get_page_url(page)
-
-                if not (current_url and "overview" in current_url):
-                    try:
-                        twofa_input = await page.select("input[id=code]", timeout=2)
-                    except (asyncio.TimeoutError, AttributeError):
-                        twofa_input = None
-
-        if twofa_input:
+        # `is not None`, never truthiness: a zendriver Element wraps a DOM node
+        # and an empty <input> is falsy, so `if twofa_input:` silently discards
+        # a field that is genuinely on the page and drops the login into the
+        # manual-challenge branch below (2026-08-30).
+        if twofa_input is not None:
+            print("SoFi OTP step detected; submitting verification code")
             try:
                 remember = await page.select("input[id=rememberBrowser]", timeout=5)
-                if remember:
+                if remember is not None:
                     await remember.click()
             except asyncio.TimeoutError:
                 pass
@@ -328,30 +410,54 @@ async def _sofi_authenticate(session_info):
                     verify_button = None
                 if verify_button is None:
                     verify_button = await page.find("Verify Code", timeout=5)
-                if verify_button:
+                if verify_button is not None:
+                    blocked = await describe_click_blocker(
+                        page, "form button[type=submit]"
+                    )
+                    if blocked:
+                        await dismiss_consent_banner(page)
                     await trusted_click(verify_button)
             except asyncio.TimeoutError:
                 pass
 
             await wait_for_ready_state(page)
 
-        # Handle second challenge page
-        current_url = await get_page_url(page)
-        if current_url and "overview" not in current_url:
+        # Let the submitted code land before judging anything. The OTP POST
+        # redirects through Auth0 and the URL still reads /u/mfa-otp-challenge
+        # for a beat afterwards, so an immediate check mistakes a successful
+        # verification for an unsolved challenge and prompts a human who has
+        # nothing left to do (2026-08-30).
+        authenticated = await _await_authenticated(page)
+
+        if not authenticated:
+            current_url = await get_page_url(page)
             if isinstance(current_url, str) and "challenge" in current_url.lower():
-                print("SoFi second challenge detected. Please complete it manually.")
+                print(
+                    "SoFi challenge still unsolved at "
+                    f"{current_url.split('?')[0]}. Please complete it manually."
+                )
                 from tui.input_handler import tui_async_input  # type: ignore[import-untyped]
 
-                await tui_async_input(
-                    "Press Enter after completing the SoFi challenge..."
-                )
+                try:
+                    await tui_async_input(
+                        "Press Enter after completing the SoFi challenge..."
+                    )
+                except (EOFError, RuntimeError):
+                    # No operator attached (cron, --non-interactive, a pipe).
+                    # Say what is needed instead of dying on a stdin traceback.
+                    print(
+                        "SoFi needs a challenge solved by hand and this run has "
+                        "no interactive input. Re-run it from a terminal."
+                    )
+                    return None
                 await asyncio.sleep(2)
+                authenticated = await _await_authenticated(page)
 
         # Assert login actually succeeded before handing cookies back. Without this
         # the anonymous pre-login cookie jar is indistinguishable from an
         # authenticated one, so every caller treats a failed login as a success and
         # only discovers it as a downstream 401.
-        if not await _await_authenticated(page):
+        if not authenticated:
             reason = await _describe_login_failure(page)
             print(f"SoFi login did not complete: {reason}")
             return None

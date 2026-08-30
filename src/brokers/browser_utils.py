@@ -1,5 +1,6 @@
 """Shared browser automation utilities for zendriver-based brokers."""
 
+import json
 import os
 import asyncio
 import logging
@@ -211,3 +212,100 @@ async def fill_field(element, value):
         "  el.dispatchEvent(new FocusEvent('blur', {bubbles: false}));"
         "}"
     )
+
+
+# Consent banners are the one overlay that reliably sits on top of a login
+# form: they render on a cold cookie jar, which is exactly the state a fresh
+# automated login creates. Declining is listed first — it dismisses the banner
+# just as well as accepting and sets the same consent cookie, so the banner
+# stays gone on later runs.
+CONSENT_DISMISS_SELECTORS = (
+    "#onetrust-reject-all-handler",  # "Decline all optional"
+    "#onetrust-accept-btn-handler",  # "Accept all"
+)
+
+
+def _click_blocker_js(selector: str) -> str:
+    """JS that reports whether `selector` actually receives clicks at its centre.
+
+    A descendant hit (a <span> inside the button) is the element the click would
+    land on anyway, so it is not interception. An ancestor hit is left alone too:
+    it shows up for legitimately styled wrappers and treating it as a block would
+    refuse working logins.
+    """
+    return """(() => {
+  const el = document.querySelector(%s);
+  if (!el) return JSON.stringify({missing: true});
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return JSON.stringify({missing: true});
+  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  if (!hit || hit === el || el.contains(hit) || hit.contains(el)) {
+    return JSON.stringify({intercepted: false});
+  }
+  return JSON.stringify({intercepted: true, blocker: {
+    tag: hit.tagName,
+    id: hit.id || null,
+    cls: (hit.className || '').toString().slice(0, 80),
+    text: (hit.innerText || '').trim().slice(0, 80),
+  }});
+})()""" % json.dumps(selector)
+
+
+async def describe_click_blocker(page, selector):
+    """Describe whatever is covering `selector`, or None if the click would land.
+
+    Fails open on every error path: a probe that cannot run must never be the
+    reason a working login is refused.
+    """
+    try:
+        raw = await page.evaluate(_click_blocker_js(selector))
+    except Exception as exc:
+        logger.debug("click-blocker probe failed for %s: %s", selector, exc)
+        return None
+
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        logger.debug("click-blocker probe returned non-JSON for %s", selector)
+        return None
+
+    if not isinstance(data, dict) or not data.get("intercepted"):
+        return None
+    blocker = data.get("blocker")
+    return blocker if isinstance(blocker, dict) else {}
+
+
+def format_click_blocker(blocker) -> str:
+    """One-line description of a blocker for operator-facing error text."""
+    if not blocker:
+        return "an unidentified element"
+    tag = str(blocker.get("tag") or "element").lower()
+    ident = blocker.get("id") or blocker.get("cls") or ""
+    text = (blocker.get("text") or "").strip()
+    label = f"<{tag}{'#' + ident if ident else ''}>"
+    return f"{label} {text!r}" if text else label
+
+
+async def dismiss_consent_banner(page, selectors=CONSENT_DISMISS_SELECTORS, timeout=3):
+    """Best-effort dismissal of a consent banner. Returns the selector clicked.
+
+    Every failure mode is a fall-through rather than a raise: no banner is the
+    normal case on a warm jar, and a banner we cannot dismiss is reported later
+    by `describe_click_blocker` with the detail an operator needs.
+    """
+    for selector in selectors:
+        try:
+            element = await page.select(selector, timeout=timeout)
+        except Exception:
+            continue
+        if element is None:
+            continue
+        try:
+            await element.click()
+        except Exception as exc:
+            logger.debug("consent dismiss click failed for %s: %s", selector, exc)
+            continue
+        await asyncio.sleep(0.5)
+        logger.debug("dismissed consent banner via %s", selector)
+        return selector
+    return None
