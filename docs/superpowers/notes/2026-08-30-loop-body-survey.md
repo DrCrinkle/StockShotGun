@@ -201,9 +201,20 @@ per-key-pair model means the count depends on how many profiles are configured.
 
 ## Ranking
 
+This ordering is **not** a strict lexicographic sort of the brief's (a)→(b)→(c)→(d),
+and it departs in two places. At the top it applies the fifth criterion argued in
+the Pilot section below, which swaps ranks 1 and 2. In the tail it treats an
+**undetermined** (a) as a deferral rather than a failure — Tradier and Webull
+outrank TastyTrade and Firstrade here on migration cost, where strict (a)-first
+would sink all three undetermined brokers below both confirmed ones. One holdings
+read could move any of them, which is why they are ranked on what is knowable
+now.
+
 1. **Public** — pilot. (a) confirmed, (c) done, one namespace, trivial step 1.
-2. **Robinhood** — (a) confirmed, helper exists, one namespace; costs a session
-   shape change.
+   Fails (b) as stated: no helper, though the loop body is a verbatim hoist.
+2. **Robinhood** — (a) confirmed, (b) satisfied but degraded, one namespace;
+   costs a session shape change. **Ranks first under the brief's literal
+   criteria** — see Pilot.
 3. **SoFi** — best helper, real planned play, but (c) missing, auth is lazy by
    design, and the apexAccountId/accountId namespace question is open.
 4. **Tradier** — (c) done and step 1 is trivial, but (a) is undetermined.
@@ -220,8 +231,29 @@ per-key-pair model means the count depends on how many profiles are configured.
 
 **Chosen:** Public
 
-**Why:** Public is the only broker of the eight that satisfies all three hard
-constraints at once — three accounts confirmed in `rsa_positions`
+**This departs from the brief's stated ranking order, deliberately.** Read
+strictly, the brief's (a)→(b)→(c)→(d) lexicographic order names **Robinhood**,
+not Public: both have (a), Robinhood has (b) and Public does not, and (b)
+outranks (c). This survey adds a fifth criterion the brief did not list —
+**identifier-namespace consistency**, that the session, the trade path and the
+holdings key use one id — because the code makes it load-bearing in a way the
+brief could not have known before the loop bodies were read: the dispatch id, the
+`rsa_positions` row and the sweep's holdings lookup are the same string or the
+sweep reconciles against the wrong key, which is the failure this whole migration
+exists to fix. Public satisfies it and two of the eight demonstrably do not. The
+second reason is that Robinhood's (b) is degraded rather than clean:
+`_submit_order_for_account` takes the whole account dict, not an id, and the
+dicts come from a fresh API call rather than the session, so scoping it still
+means a lookup and a not-found branch — not the free win a satisfied (b) implies.
+
+**A reader who rejects the fifth criterion should pick Robinhood.** That is the
+honest fallback, and nothing else in this survey changes if it is taken:
+Robinhood's step 1 stays low, its step 2 stays a session shape change, and its
+namespace is clean anyway. The choice is a judgment about which constraint binds
+hardest, not a forced conclusion.
+
+**Why:** Public is the only broker of the eight that satisfies (a), (c) and the
+fifth criterion at once — three accounts confirmed in `rsa_positions`
 (`ACCT0001`, `ACCT0002`, `ACCT0003`), `get_public_session` already caches real
 `account_ids`, and a single identifier (`accountId`) is used by the session, by
 the trade URL `/trading/{account_id}/order`, and as the key of the holdings dict,
@@ -236,9 +268,10 @@ broker-specific play.
 
 **Rejected alternatives:**
 
-- **Robinhood** — clean namespace and a real helper, but the session is the bool
-  `True`, so step 2 is a shape change the pilot would be inventing rather than
-  demonstrating.
+- **Robinhood** — the brief's literal criteria rank it first; clean namespace and
+  a helper, though a degraded one that takes the account dict rather than an id.
+  Set behind Public because the session is the bool `True`, so step 2 is a shape
+  change the pilot would be inventing rather than demonstrating.
 - **SoFi** — the only true `account_id`-taking helper, but holdings key by
   `apexAccountId` while orders place against `accountId`, and that has to be
   settled by a live read before it can be trusted.
