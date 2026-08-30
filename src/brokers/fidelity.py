@@ -1762,7 +1762,15 @@ async def get_fidelity_session(session_manager: Any) -> Optional[dict[str, Any]]
         fidelity_user = os.getenv("FIDELITY_USER")
         fidelity_pass = os.getenv("FIDELITY_PASS")
 
-        if not (fidelity_user and fidelity_pass):
+        # The COOKIE JAR is the real credential here. `FIDELITY_USER`/`_PASS` are
+        # never used to log in -- login is interactive and human-driven -- so
+        # gating solely on them forced two meaningless placeholder secrets into
+        # `.env` just to flip a boolean, and any process without them (the MCP
+        # router, for one) silently reported Fidelity as unconfigured while a
+        # perfectly good session sat on disk. An existing jar is sufficient.
+        has_jar = COOKIES_PATH.exists()
+
+        if not has_jar and not (fidelity_user and fidelity_pass):
             session_manager.sessions["fidelity"] = None
             session_manager._initialized.add("fidelity")
             return None
@@ -1771,8 +1779,8 @@ async def get_fidelity_session(session_manager: Any) -> Optional[dict[str, Any]]
             os.makedirs("./tokens/", exist_ok=True)
             state = FidelitySession()
             session_manager.sessions["fidelity"] = {
-                "username": fidelity_user,
-                "password": fidelity_pass,
+                "username": fidelity_user or "",
+                "password": fidelity_pass or "",
                 "session": state,
                 "cookies_path": str(state.cookies_path),
                 "ctx_path": str(state.ctx_path),
