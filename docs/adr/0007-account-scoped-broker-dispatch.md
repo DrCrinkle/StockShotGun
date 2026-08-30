@@ -1,0 +1,139 @@
+# ADR 0007: Account-Scoped Broker Dispatch — The Engine Owns the Fan-Out
+
+- **Status**: Proposed (2026-08-30)
+- **Amends**: ADR 0004 (registry as single source — adds an invariant between two of its flags)
+- **Relates**: ADR 0001 (per-account positions), ADR 0006 (execution engine as core)
+
+## Context
+
+Thirteen of the fourteen registry specs describe an **account-blind** broker: the
+trade function takes no `account_id`.
+
+```python
+async def sofiTrade(side, qty, ticker, price)               # account-blind
+async def fennelTrade(side, qty, ticker, price, account_id) # account-scoped
+```
+
+An account-blind function cannot be aimed. Handed "buy 1 KAPA", it decides
+internally which accounts to hit — `sofiTrade` loops over every funded account and
+places one order in each. The engine dispatches a single leg and the broker fans
+out somewhere the engine cannot observe.
+
+That invisibility costs four things.
+
+**The ledger has to guess.** `record_rsa_trade` writes one `rsa_positions` row per
+executed leg, so a blind broker yields one row under the placeholder account id
+`"primary"` while three accounts actually hold shares. `run_sweep` iterates ledger
+positions, so the other two are never swept and their shares are never sold — and
+because `_coerce_qty` returns the first matching account's quantity, the sweep
+reports a healthy match rather than a discrepancy. `_expand_blind_account_legs`
+compensates by reading holdings back after the buy, but that inference has two
+documented holes: an account that already held the ticker is indistinguishable
+from one this order filled, and an order that has not filled yet reveals nothing
+at all.
+
+The second hole is not hypothetical. On 2026-08-30 a KAPA buy on SoFi (three
+accounts) had to be deferred to the next market session specifically because
+submitting it while the market was closed would have left the order queued, the
+read-back empty, and two of three shares unsweepable.
+
+**No per-account control.** There is no way to skip an account, or to retry the
+one account whose order failed.
+
+**No failure isolation.** Three real orders collapse into one leg result, so a
+partial failure inside a broker module is invisible to the engine.
+
+**Under-counted enforcement and audit.** Gates and the audit log see one leg where
+three orders were placed.
+
+### Why this is smaller than it looks
+
+Fennel already migrated, and its signature is backward compatible:
+
+```python
+async def fennelTrade(side, qty, ticker, price, account_id=None):
+    # given  -> place exactly ONE order for that account
+    # None   -> legacy blind fan-out over every cached account_id
+```
+
+An AST survey of every trade function (2026-08-30) found eight brokers that
+already loop over accounts internally, and therefore already resolve real account
+ids and already issue one order per account: Robinhood, Tradier, TastyTrade,
+Public, Firstrade, Schwab, SoFi, Webull. For those, the per-account call exists;
+it is merely wrapped in a loop the engine cannot see. Wells Fargo, Chase and
+Fidelity delegate to a client class, and BBAE/DSPAC share the Redbridge factory.
+
+## Decision
+
+**Every broker with more than one account behind a single login takes
+`account_id` and places exactly one order per call. The engine owns the fan-out.**
+
+1. Trade functions gain `account_id=None`. When given, place one order and return
+   that call's result. When `None`, keep the existing blind loop.
+2. Session initializers populate real `session["account_ids"]`.
+3. `multi_account` and `account_scoped_trade` flip together, per broker, in one
+   commit.
+
+**Omitting an account means every account at that broker.** This is both the
+required behavior and what already happens today, so the default path is
+unchanged at every point during the migration.
+
+### The invariant this adds to ADR 0004
+
+`multi_account=True` with `account_scoped_trade=False` multiplies orders: the
+engine sends N legs and each still fans out internally, so N accounts become N²
+live orders. ADR 0004 left this as a prose warning on `BrokerSpec`. It becomes a
+test.
+
+A second, subtler dependency is not expressible in either flag.
+`session_manager_accounts` reads `session["account_ids"]` and **silently falls
+back to `["primary"]`** when the field is missing or empty. A broker whose flags
+flip before its session populates real ids therefore produces one leg addressed to
+`"primary"`, which the dispatch guard rejects as
+`account_scoped_dispatch_unsupported` — a message that reads as a broker problem
+rather than a migration problem. That gets a session-init assertion.
+
+## Migration
+
+Incremental, per broker, each step shipping green. Only step 3 changes runtime
+behavior, and reverting it is a one-line edit to a registry spec rather than a
+code revert. Full sequencing, the `--account` selector, and the acceptance test
+live in `specs/account-scoped-brokers.md`.
+
+## Consequences
+
+- The RSA ledger records what actually happened rather than reconstructing it.
+- `_expand_blind_account_legs` already leaves legs carrying real account ids
+  untouched, so it narrows as brokers migrate and is deleted, with
+  `BLIND_ACCOUNT_IDS`, once the set is empty. It does not need a cleanup pass.
+- Per-leg tokens, `ok`/`reason`, and audit rows become one-per-account.
+- Order count at a migrated broker is unchanged: N accounts still receive N
+  orders. Only who iterates changes.
+
+## Reversibility
+
+Per broker, flip both flags back to `False`. The `account_id=None` branch is
+retained precisely so that revert needs no code change. The migration is
+abandonable at any broker boundary, leaving a mixed tree that is correct because
+each broker's dispatch is decided by its own spec.
+
+## Open questions
+
+- **Which broker pilots this.** It should be one of the eight loopers, chosen
+  after reading those loop bodies. Robinhood, Schwab and Webull already populate
+  `account_ids`, which removes step 2 for them; SoFi does not, but its loop
+  already threads a real `account_id` into `_place_order`.
+- **Single-account brokers.** Not every one of the thirteen has multiple accounts
+  behind a login. Those that do not may stay blind indefinitely; the decision is
+  per broker, made when it is read.
+- **Client-class brokers.** Wells Fargo, Chase and Fidelity place through a client
+  object rather than a loop, so their migration shape is unknown until read.
+  Fidelity's spec already states that `multi_account=True` is its correct end
+  state.
+- **Per-account quantity is out of scope.** `--account` selects accounts; it does
+  not size them differently. That is a separate change.
+
+## Note on a stale comment
+
+`execution/in_process.py` says "the other 12 registry specs remain account-blind."
+That was written before Fidelity landed as the fourteenth broker. It is 13.
