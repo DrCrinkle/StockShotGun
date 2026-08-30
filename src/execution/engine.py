@@ -219,6 +219,73 @@ def _coerce_qty(holdings: Any, ticker: str) -> float:
 BLIND_ACCOUNT_IDS = {"", "primary"}
 
 
+class AccountTargetError(ValueError):
+    """A `--account` selector named a broker or account that discovery did not.
+
+    Raised before the intent is built, so nothing is proposed and no token is
+    minted against a target that does not exist.
+    """
+
+
+def filter_accounts_by_selection(
+    accounts_by_broker: dict[str, list[str]],
+    selection: dict[str, list[str]] | None,
+) -> dict[str, list[str]]:
+    """Narrow discovered accounts to the operator's `--account` selection.
+
+    An empty or absent selection returns discovery untouched — every account at
+    every selected broker, which is the documented default (ADR 0007). Order
+    follows discovery, not the order the operator typed, so the intent hash does
+    not depend on argument order.
+    """
+    if not selection:
+        return accounts_by_broker
+
+    filtered: dict[str, list[str]] = {}
+    for broker, discovered in accounts_by_broker.items():
+        wanted = selection.get(broker)
+        if wanted is None:
+            filtered[broker] = discovered
+            continue
+        unknown = [a for a in wanted if a not in discovered]
+        if unknown:
+            raise AccountTargetError(
+                f"--account named {', '.join(unknown)} at {broker}, which has "
+                f"{', '.join(discovered) or 'no discovered accounts'}."
+            )
+        filtered[broker] = [a for a in discovered if a in wanted]
+
+    unknown_brokers = [b for b in selection if b not in accounts_by_broker]
+    if unknown_brokers:
+        raise AccountTargetError(
+            f"--account named broker(s) {', '.join(unknown_brokers)}, which are "
+            f"not in this order's broker set ({', '.join(accounts_by_broker) or 'none'})."
+        )
+    return filtered
+
+
+def reject_untargetable_brokers(
+    selection: dict[str, list[str]] | None,
+    account_scoped_brokers: set[str],
+) -> None:
+    """Refuse `--account` for brokers whose trade fn cannot target one account.
+
+    A blind broker places across every account at once, so there is no honest
+    way to honor a per-account selection for it. Saying so by name is more use
+    than letting the selector fail later against the "primary" placeholder.
+    """
+    if not selection:
+        return
+    blind = sorted(b for b in selection if b not in account_scoped_brokers)
+    if blind:
+        raise AccountTargetError(
+            f"--account is not supported for {', '.join(blind)} yet: their trade "
+            "functions place across every account at once. Omit --account for "
+            "these brokers to use all of their accounts (ADR 0007, migration "
+            "pending)."
+        )
+
+
 def _accounts_holding(holdings: Any, ticker: str) -> dict[str, float]:
     """Per-account quantities for `ticker`, keyed by account id.
 
@@ -1250,6 +1317,7 @@ class ExecutionEngine:
         brokers: list[str] | str | None = None,
         price: float | None = None,
         dry_run: bool = True,
+        accounts: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
         """Mint a confirmation token bound to this intent.
 
@@ -1263,6 +1331,11 @@ class ExecutionEngine:
         """
         names = self._resolve_brokers(brokers)
         accounts_by_broker = await self._discover_accounts(names)
+        reject_untargetable_brokers(
+            accounts,
+            {n for n in names if self.broker_servers[n].spec.account_scoped_trade},
+        )
+        accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
         if isinstance(self.provider, BrokerServerAccountStatusProvider):
             await self.provider.prefetch_for(ticker, list(accounts_by_broker.keys()))
         intent = self._build_intent(

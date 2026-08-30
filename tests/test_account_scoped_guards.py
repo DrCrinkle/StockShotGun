@@ -192,5 +192,83 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
         self.assertEqual(result["Good"], ["A1", "A2"])
 
 
+from execution.engine import (  # noqa: E402
+    AccountTargetError,
+    filter_accounts_by_selection,
+)
+
+
+class FilterAccountsBySelectionTest(unittest.TestCase):
+    DISCOVERED = {"SoFi": ["A1", "A2", "A3"], "Fennel": ["F1", "F2"]}
+
+    def test_empty_selection_means_every_account(self):
+        self.assertEqual(
+            filter_accounts_by_selection(self.DISCOVERED, {}), self.DISCOVERED
+        )
+        self.assertEqual(
+            filter_accounts_by_selection(self.DISCOVERED, None), self.DISCOVERED
+        )
+
+    def test_selection_narrows_one_broker_and_leaves_others_whole(self):
+        self.assertEqual(
+            filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["A2"]}),
+            {"SoFi": ["A2"], "Fennel": ["F1", "F2"]},
+        )
+
+    def test_selection_preserves_discovery_order_not_argument_order(self):
+        self.assertEqual(
+            filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["A3", "A1"]}),
+            {"SoFi": ["A1", "A3"], "Fennel": ["F1", "F2"]},
+        )
+
+    def test_unknown_account_is_rejected_with_the_valid_ids(self):
+        with self.assertRaises(AccountTargetError) as ctx:
+            filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["nope"]})
+        message = str(ctx.exception)
+        self.assertIn("nope", message)
+        self.assertIn("A1", message)
+
+    def test_unknown_broker_is_rejected(self):
+        with self.assertRaises(AccountTargetError) as ctx:
+            filter_accounts_by_selection(self.DISCOVERED, {"Schwab": ["S1"]})
+        self.assertIn("Schwab", str(ctx.exception))
+
+    def test_selecting_every_account_is_the_same_as_selecting_none(self):
+        self.assertEqual(
+            filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["A1", "A2", "A3"]}),
+            self.DISCOVERED,
+        )
+
+
+from execution.engine import reject_untargetable_brokers  # noqa: E402
+
+
+class RejectUntargetableBrokersTest(unittest.TestCase):
+    SCOPED = {"Fennel"}
+
+    def test_no_selection_is_allowed(self):
+        self.assertIsNone(reject_untargetable_brokers(None, self.SCOPED))
+        self.assertIsNone(reject_untargetable_brokers({}, self.SCOPED))
+
+    def test_scoped_broker_is_allowed(self):
+        self.assertIsNone(
+            reject_untargetable_brokers({"Fennel": ["F1"]}, self.SCOPED)
+        )
+
+    def test_blind_broker_is_refused_by_name(self):
+        with self.assertRaises(AccountTargetError) as ctx:
+            reject_untargetable_brokers({"SoFi": ["A1"]}, self.SCOPED)
+        message = str(ctx.exception)
+        self.assertIn("SoFi", message)
+        self.assertIn("--account", message)
+
+    def test_message_lists_every_blind_broker_sorted(self):
+        with self.assertRaises(AccountTargetError) as ctx:
+            reject_untargetable_brokers(
+                {"SoFi": ["A1"], "Chase": ["C1"], "Fennel": ["F1"]}, self.SCOPED
+            )
+        self.assertIn("Chase, SoFi", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
