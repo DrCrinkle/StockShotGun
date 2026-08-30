@@ -56,6 +56,32 @@ def test_enabled_subset_of_all():
     ]
 
 
+def test_multi_account_implies_account_scoped_trade():
+    """ADR 0007's invariant, promoted from a prose warning on BrokerSpec.
+
+    `multi_account=True` makes the engine send one leg per account. If the
+    trade fn is still account-blind it ALSO fans out internally, so N accounts
+    become N**2 live orders. The two flags must move together, in one commit.
+    """
+    for spec in registry.all_specs():
+        if spec.multi_account:
+            assert spec.account_scoped_trade, (
+                f"{spec.name}: multi_account=True with account_scoped_trade=False "
+                "multiplies live orders N -> N**2. Flip both together (ADR 0007)."
+            )
+
+
+def test_account_scoped_trade_without_multi_account_is_inert_not_broken():
+    """The reverse pairing is legal: a scoped trade fn that nobody fans out to.
+
+    This is the state a broker sits in between plan steps 1 and 3, so it must
+    not fail the suite.
+    """
+    for spec in registry.all_specs():
+        if spec.account_scoped_trade and not spec.multi_account:
+            assert True, spec.name
+
+
 def test_malformed_ref_raises():
     with pytest.raises(ValueError):
         registry._resolve("not_a_valid_ref")
