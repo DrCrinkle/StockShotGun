@@ -247,7 +247,23 @@ the module must not silently expand it into four live orders. Callers that want
 every account either re-run, or build per-account orders explicitly. Migrating
 both registry flags together removes the asymmetry, and is still the end state.
 
-### Still open: `fidelityGetOrders`
+### Order verification: `/orderStatus`
+
+`POST /ftgw/digital/trade-equity/orderStatus` with `{"accountNum", "orderId"}`
+returns one order by confirmation number: status (`Open`/`Executed`/`Cancelled`),
+quantities executed and remaining, cancelability, and a human description.
+Exposed as `fidelityGetOrderStatus(account_num, order_id)`.
+
+`_place_one` now calls it after a successful `placeOrder` and only stands behind
+the success if Fidelity can find the order. This exists because an HTTP 200 was
+twice mistaken for an outcome.
+
+Two limits worth stating. A confirmation number that does not exist returns
+**HTTP 500**, not `isNotFound`, so a failed lookup cannot prove absence and is
+treated as placed-but-unconfirmed rather than failed. And this endpoint takes one
+order id at a time, so it verifies known orders and does not enumerate open ones.
+
+### Still open: `fidelityGetOrders` (enumeration)
 
 `POST /ftgw/digital/activityapi/api/v1/transactions/pending` is the open-orders
 endpoint, and it authenticates with `appId`/`appName` headers rather than

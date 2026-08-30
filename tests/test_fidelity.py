@@ -1152,3 +1152,64 @@ class TestRealRejectionContract:
             200, {"place": {"orderConfirmDetail": {"respTypeCode": "S"}}}
         )
         assert ok is True
+
+
+class TestOrderStatusConfirmation:
+    """A success claim must survive asking Fidelity whether the order exists.
+
+    Nine sells were reported placed on the strength of an HTTP 200 and none of
+    them existed. `_place_one` now re-reads the order by confirmation number
+    before standing behind a success.
+    """
+
+    STATUS_OK = {"orderA": {"isNotFound": False, "details": {"order": {"orderDetails": {
+        "orderDetail": [{
+            "acctNum": "X1",
+            "statusDetail": {"statusDesc": "Open", "decodeStatus": "OPEN",
+                             "cancelableInd": True,
+                             "amountDetail": {"qty": 0, "qtyExec": 0, "qtyRemaining": 1}},
+            "idDetail": {"confNum": "2C10TEST", "systemOrderId": "SYS1"},
+            "baseOrderDetail": {"description": "Sell 1 Share of AAPL at Market (Day)",
+                                "orderActionCode": "S", "qty": 1},
+        }]}}}}}
+    STATUS_MISSING = {"orderA": {"isNotFound": True}}
+
+    def _handler(self, status_payload):
+        def handler(method, url, kwargs):
+            if "orderStatus" in url:
+                return FakeResponse(200, status_payload)
+            return _trade_handler()(method, url, kwargs)
+        return handler
+
+    def test_a_placed_order_is_confirmed_by_conf_num(self, fake_http, seeded_session):
+        http = fake_http(self._handler(self.STATUS_OK))
+        ok = _run(fidelity.fidelityTrade("sell", 1, "AAPL", None))
+        assert ok is True
+        assert http.posts_to("orderStatus"), (
+            "a success claim must be re-read against Fidelity, not inferred from HTTP 200"
+        )
+
+    def test_an_unfindable_order_is_ambiguous_not_success(self, fake_http, seeded_session):
+        fake_http(self._handler(self.STATUS_MISSING))
+        with pytest.raises(fidelity.FidelityOrderAmbiguous):
+            _run(fidelity.fidelityTrade("sell", 1, "AAPL", None))
+
+    def test_a_status_read_failure_does_not_invent_an_order_failure(
+        self, fake_http, seeded_session
+    ):
+        """A read error is not evidence the order failed; it stays placed."""
+        def handler(method, url, kwargs):
+            if "orderStatus" in url:
+                raise TimeoutError("status read died")
+            return _trade_handler()(method, url, kwargs)
+        fake_http(handler)
+        assert _run(fidelity.fidelityTrade("sell", 1, "AAPL", None)) is True
+
+    def test_status_parsing_normalises_the_nested_payload(self, fake_http, seeded_session):
+        fake_http(self._handler(self.STATUS_OK))
+        out = _run(fidelity.fidelityGetOrderStatus("X1", "2C10TEST"))
+        assert out["found"] is True
+        assert out["status"] == "Open"
+        assert out["decode_status"] == "OPEN"
+        assert out["qty_remaining"] == 1
+        assert out["side"] == "S"

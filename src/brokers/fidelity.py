@@ -77,6 +77,11 @@ PLACE_ORDER_URL = f"{ORIGIN}/ftgw/digital/trade-equity/placeOrder"
 # which does `baseOrderDetail.confNum = orderConfirmDetail.confNum` -- the client
 # copies the value out of a response and never generates it.
 PREVIEW_ORDER_URL = f"{ORIGIN}/ftgw/digital/trade-equity/previewSrvc"
+# Per-order status by confirmation number. This is the only reliable way to ask
+# Fidelity whether an order actually exists: the pending-transactions endpoint
+# 500s on replay, and scraping the activity page reads a lazy-loading DOM, which
+# undercounts and once made twelve real orders look like ten.
+ORDER_STATUS_URL = f"{ORIGIN}/ftgw/digital/trade-equity/orderStatus"
 GET_QUOTE_URL = f"{ORIGIN}/ftgw/digital/trade-equity/getquote"
 
 COOKIES_PATH = Path("./tokens/fidelity_cookies.pkl")
@@ -1187,6 +1192,74 @@ class FidelityClient:
             f"({_summarise_keys(payload)}); cannot confirm the order was accepted",
         )
 
+    async def get_order_status(
+        self, account_num: str, order_id: str
+    ) -> dict[str, Any]:
+        """Look one order up by its Fidelity confirmation number.
+
+        Returns a normalised dict. ``found`` is False when Fidelity reports
+        ``isNotFound``; ``status`` is its own wording (``Open``, ``Executed``,
+        ``Cancelled``) and ``decode_status`` the machine form.
+
+        **A confirmation number that does not exist returns HTTP 500, not
+        ``isNotFound``** (verified live 2026-08-29 with a junk id). So a raised
+        ``FidelityError`` here does NOT prove the order is absent -- it is
+        indistinguishable from a server hiccup. Callers must not read it as "the
+        order was never placed"; the post-place check in ``_place_one``
+        deliberately keeps a placed order marked placed-but-unconfirmed when this
+        raises, because claiming "not placed" is exactly the false certainty that
+        made nine phantom successes possible in the first place.
+        """
+        cookies = self.session.load_cookies()
+        if not cookies:
+            raise FidelityError("no Fidelity cookie jar")
+        trade_token = await self.session.trade_token()
+        cookies = self.session.load_cookies()
+
+        response = await asyncio.to_thread(
+            curl_requests.post,
+            ORDER_STATUS_URL,
+            impersonate="chrome",
+            cookies=cookies,
+            headers=self.session.headers(trade_token, TRADE_PAGE_URL),
+            json={"accountNum": account_num, "orderId": order_id},
+            timeout=_HTTP_TIMEOUT,
+        )
+        status_code = int(getattr(response, "status_code", 0))
+        if status_code != 200:
+            raise FidelityError(f"orderStatus HTTP {status_code}")
+        payload = response.json()
+
+        order_a = payload.get("orderA") or {}
+        if order_a.get("isNotFound"):
+            return {"found": False, "conf_num": order_id, "account": account_num}
+
+        details = (
+            ((order_a.get("details") or {}).get("order") or {})
+            .get("orderDetails", {})
+            .get("orderDetail")
+        )
+        first = details[0] if isinstance(details, list) and details else {}
+        status_detail = first.get("statusDetail") or {}
+        amount = status_detail.get("amountDetail") or {}
+        base = first.get("baseOrderDetail") or {}
+        ids = first.get("idDetail") or {}
+
+        return {
+            "found": True,
+            "account": first.get("acctNum") or account_num,
+            "conf_num": ids.get("confNum") or order_id,
+            "system_order_id": ids.get("systemOrderId"),
+            "status": status_detail.get("statusDesc"),
+            "decode_status": status_detail.get("decodeStatus"),
+            "cancelable": status_detail.get("cancelableInd"),
+            "side": base.get("orderActionCode"),
+            "qty": _num(base.get("qty")),
+            "qty_executed": _num(amount.get("qtyExec")),
+            "qty_remaining": _num(amount.get("qtyRemaining")),
+            "description": base.get("description"),
+        }
+
     async def _preview_one(
         self, order_details: dict[str, Any]
     ) -> tuple[Optional[str], str]:
@@ -1327,6 +1400,35 @@ class FidelityClient:
             logger=logger,
         )
         _ok, _reason = self._order_outcome(response.status_code, payload)
+        # CONFIRM AGAINST FIDELITY, not against our own parse of its reply.
+        # Today's lesson: nine sells were reported placed on the strength of an
+        # HTTP 200 and none existed. A success claim now has to survive asking
+        # Fidelity whether the order is really there.
+        if _ok is True and conf_num:
+            acct = str(order_details.get("acctNum") or "")
+            try:
+                status = await self.get_order_status(acct, conf_num)
+            except Exception as exc:  # a read failure is not an order failure
+                broker_event(
+                    f"Fidelity order {conf_num} placed but its status read failed "
+                    f"({type(exc).__name__}); treating as placed, unconfirmed",
+                    level="warning",
+                    logger=logger,
+                )
+                return (_ok, _reason, conf_num)
+            if not status.get("found"):
+                # Do NOT downgrade to False: the order may simply not have
+                # propagated yet, and "not placed" is a claim we cannot make.
+                return (
+                    None,
+                    f"placeOrder reported success but orderStatus cannot find "
+                    f"{conf_num} yet; verify before re-sending",
+                    conf_num,
+                )
+            broker_event(
+                f"Fidelity order {conf_num} confirmed: {status.get('status')}",
+                logger=logger,
+            )
         return (_ok, _reason, conf_num)
 
     async def _resolve_target_accounts(
@@ -1627,6 +1729,24 @@ async def fidelityValidate(
         return (False, str(exc).split("\n")[0][:100])
     except Exception as exc:
         return (False, f"{type(exc).__name__}: {exc}".split("\n")[0][:100])
+
+
+async def fidelityGetOrderStatus(account_num: str, order_id: str) -> Optional[dict[str, Any]]:
+    """Status of ONE Fidelity order by confirmation number.
+
+    ``None`` only when Fidelity is not configured. Use this to check whether a
+    sell is already working before placing another: the post-split sweep reads an
+    unsold position as work to redo, so an in-flight order it cannot see is how a
+    double-sell happens.
+    """
+    await rate_limiter.wait_if_needed(BROKER_NAME)
+    from .session_manager import session_manager
+
+    session = await session_manager.get_session(BROKER_NAME)
+    if not session:
+        broker_event("No Fidelity credentials supplied, skipping", level="warning", logger=logger)
+        return None
+    return await _client_from(session).get_order_status(account_num, order_id)
 
 
 async def get_fidelity_session(session_manager: Any) -> Optional[dict[str, Any]]:
