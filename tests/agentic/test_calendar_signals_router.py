@@ -189,3 +189,91 @@ def test_scan_signals_all_sources_down_is_structured_error(engine: Router):
     assert result["ok"] is False
     assert set(result["errors"]) == {"nasdaq_calendar", "finra_otc_daily_list"}
     assert "finra down" in result["error"]
+
+
+def _filing(accession="0001213900-26-105209", ticker="ITOC"):
+    from signals.edgar import SplitFiling
+
+    return SplitFiling(
+        accession=accession,
+        cik="0001970544",
+        company="iTonic Holdings Ltd",
+        tickers=(ticker,) if ticker else (),
+        form="6-K",
+        file_date="2026-09-30",
+        items=(),
+        url="https://www.sec.gov/Archives/edgar/data/1970544/000121390026105209/x.htm",
+        raw={"adsh": accession},
+    )
+
+
+def test_scan_split_filings_stores_and_returns_leads(engine: Router):
+    async def fetch(lookback_days):
+        assert lookback_days == 3
+        return [_filing(), _filing("0001213900-26-093732")]
+
+    engine.edgar_fetcher = fetch
+    result = asyncio.run(engine.scan_split_filings())
+    assert result["ok"] is True
+    assert result["counts"] == {"new": 2, "seen": 0}
+    assert {lead["ticker"] for lead in result["leads"]} == {"ITOC"}
+    assert all(lead["calendar_signal_count"] == 0 for lead in result["leads"])
+    assert "raw_json" not in result["leads"][0]
+
+    again = asyncio.run(engine.scan_split_filings())
+    assert again["counts"] == {"new": 0, "seen": 2}
+
+
+def test_scan_split_filings_failure_is_structured(engine: Router):
+    async def fetch(lookback_days):
+        raise RuntimeError("SEC_USER_AGENT is not set")
+
+    engine.edgar_fetcher = fetch
+    result = asyncio.run(engine.scan_split_filings())
+    assert result == {
+        "ok": False,
+        "error": "SEC_USER_AGENT is not set",
+        "source": "edgar_fts",
+    }
+
+
+def test_dismiss_edgar_lead(engine: Router):
+    async def fetch(lookback_days):
+        return [_filing()]
+
+    engine.edgar_fetcher = fetch
+    lead_id = asyncio.run(engine.scan_split_filings())["leads"][0]["id"]
+    result = asyncio.run(engine.dismiss_edgar_lead(lead_id=lead_id, reason="cash in lieu"))
+    assert result == {"ok": True, "lead_id": lead_id, "status": "dismissed"}
+    assert asyncio.run(engine.scan_split_filings())["leads"] == []
+    again = asyncio.run(engine.dismiss_edgar_lead(lead_id=lead_id, reason="x"))
+    assert again["ok"] is False
+
+
+def test_find_split_filings(engine: Router, monkeypatch: pytest.MonkeyPatch):
+    import signals.edgar
+
+    async def resolve(ticker):
+        return "0001970544" if ticker == "ITOC" else None
+
+    async def fetch(lookback_days=365, today=None, cik=None):
+        assert cik == "0001970544"
+        return [_filing()]
+
+    monkeypatch.setattr(signals.edgar, "resolve_cik", resolve)
+    monkeypatch.setattr(signals.edgar, "fetch_split_filings", fetch)
+    result = asyncio.run(engine.find_split_filings(ticker="ITOC"))
+    assert result["ok"] is True
+    assert result["cik"] == "0001970544"
+    assert result["filings"][0]["form"] == "6-K"
+    assert result["filings"][0]["url"].endswith("/x.htm")
+
+    unknown = asyncio.run(engine.find_split_filings(ticker="NOPE"))
+    assert unknown["ok"] is True and unknown["cik"] is None and unknown["filings"] == []
+
+
+def test_find_split_filings_failure_is_structured(engine: Router):
+    # the autouse conftest guard makes the real lookup raise
+    result = asyncio.run(engine.find_split_filings(ticker="ITOC"))
+    assert result["ok"] is False
+    assert "disabled in tests" in result["error"]

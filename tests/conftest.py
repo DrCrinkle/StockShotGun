@@ -25,3 +25,16 @@ def _no_live_finra(monkeypatch: pytest.MonkeyPatch) -> None:
         raise RuntimeError("live FINRA fetch disabled in tests")
 
     monkeypatch.setattr(signals.finra, "fetch_daily_list", _blocked)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_edgar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same guard for SEC EDGAR: no test may reach efts.sec.gov or sec.gov
+    unless it explicitly restores the real functions (test_signals_edgar)."""
+    import signals.edgar
+
+    async def _blocked(*args, **kwargs):
+        raise RuntimeError("live EDGAR fetch disabled in tests")
+
+    monkeypatch.setattr(signals.edgar, "fetch_split_filings", _blocked)
+    monkeypatch.setattr(signals.edgar, "resolve_cik", _blocked)

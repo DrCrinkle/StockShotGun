@@ -33,6 +33,8 @@ uv sync
 ```
 The set up will ask for your API keys or credentials and add them to a ```.env``` file
 
+The SEC EDGAR split scan (`scan_split_filings`, `find_split_filings`) also needs `SEC_USER_AGENT` in `.env`: the SEC refuses generic User-Agents, so give a name and a contact address, e.g. `SEC_USER_AGENT="StockShotGun you@example.com"`.
+
 ## Usage
 To buy a ticker at market
 ```

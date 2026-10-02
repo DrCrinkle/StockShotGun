@@ -103,6 +103,34 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         return await router.scan_signals(refresh=refresh)
 
     @app.tool()
+    async def scan_split_filings(lookback_days: int = 3) -> dict[str, Any]:
+        """Scan SEC EDGAR for filings that mention a reverse split (8-K, 6-K,
+        PRE/DEF 14A/14C) into the lead store, and return every 'new' lead.
+        This is the early warning: filings usually land days or weeks before
+        any calendar. A lead is NOT a signal and carries no ratio or date.
+        Leads with calendar_signal_count 0 are splits no calendar has yet.
+        Read each lead's filing (url) per the fractional-treatment reference,
+        then either track it or dismiss_edgar_lead with a reason. Never trades.
+        If the fetch fails, returns ok=false with the error."""
+        return await router.scan_split_filings(lookback_days=lookback_days)
+
+    @app.tool()
+    async def find_split_filings(ticker: str, lookback_days: int = 365) -> dict[str, Any]:
+        """Find one ticker's reverse-split filings on SEC EDGAR, newest first,
+        with document URLs: the filings to read before judging fractional
+        treatment. Resolves ticker to CIK via SEC's ticker map; returns
+        cik=None with a note when the ticker isn't listed there. Read-only."""
+        return await router.find_split_filings(ticker=ticker, lookback_days=lookback_days)
+
+    @app.tool()
+    async def dismiss_edgar_lead(lead_id: int, reason: str) -> dict[str, Any]:
+        """Dismiss a 'new' EDGAR lead that isn't a play. Always give a
+        concrete reason (e.g. 'cash in lieu', 'record holders only',
+        'already in calendar as signal 42'). Returns ok=false if the lead
+        doesn't exist or isn't 'new'."""
+        return await router.dismiss_edgar_lead(lead_id=lead_id, reason=reason)
+
+    @app.tool()
     async def dismiss_signal(signal_id: int, reason: str) -> dict[str, Any]:
         """Dismiss a staged calendar signal that isn't worth playing. Always
         give a concrete reason (e.g. 'ratio below 1:5', 'price exceeds

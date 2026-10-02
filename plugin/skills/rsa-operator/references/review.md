@@ -20,10 +20,27 @@ relative path means the working directory decides which live database gets writt
 scan_signals(refresh=true)
 ```
 
-This polls the Nasdaq calendar and stages fresh signals into the store. It never trades.
-If the tool returns `{"ok": false, ...}` (calendar fetch or parse failure), report the
-error plainly and stop. Do not fall back to `refresh=false` and present stale data as
-fresh.
+This polls the Nasdaq calendar and FINRA's OTC Daily List and stages fresh signals into
+the store. It never trades. Each signal's `source` says which one found it. If the tool
+returns `{"ok": false, ...}`, every source failed: report the error plainly and stop. Do
+not fall back to `refresh=false` and present stale data as fresh. If it returns
+`ok: true` with an `errors` map, one source failed: name it in the review so the operator
+knows the queue is partial, and carry on with what loaded.
+
+Then scan SEC filings for splits no calendar has yet:
+
+```
+scan_split_filings()
+```
+
+This stages EDGAR filings that mention a reverse split as **leads**. A lead is not a
+signal: it has no ratio or date until you read the filing. Leads with
+`calendar_signal_count` above 0 are already covered by a signal; dismiss them with
+`dismiss_edgar_lead` and reason `already in calendar`. The rest are the early warning.
+Put them through Step 3 like signals, and list them in their own section of the review
+table. A lead is never the recommended pick: it becomes playable when it shows up as a
+calendar signal with a firm date. If the tool returns `{"ok": false, ...}`, report it and
+continue with the calendar signals.
 
 ## Step 3 — Assign a fractional-treatment verdict
 

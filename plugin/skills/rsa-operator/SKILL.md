@@ -126,8 +126,8 @@ state-changing call, not after.
 
 ```
 User: "rsa review"
-→ scan_signals(refresh=true)
-→ assign a fractional-treatment verdict to each new signal (references/fractional-treatment.md)
+→ scan_signals(refresh=true), then scan_split_filings() for early EDGAR leads
+→ assign a fractional-treatment verdict to each new signal and uncovered lead (references/fractional-treatment.md)
 → evaluate survivors against RSA_PREFERENCES thresholds
 → present ONE table: every signal, its verdict, the filing language behind it, and one recommended pick
 → operator approves one candidate → propose_order → estimate shown → second "yes" → execute_order

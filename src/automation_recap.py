@@ -289,6 +289,23 @@ def _extract_brokers(detail: str) -> list[str]:
     return found
 
 
+class EdgarFilingLike(Protocol):
+    """Structural type for `signals.edgar.SplitFiling` (kept as a Protocol so
+    this module doesn't import the network-facing adapter)."""
+
+    accession: str
+    cik: str
+    company: str
+    form: str
+    file_date: str
+    items: tuple[str, ...]
+    url: str
+    raw: dict[str, Any]
+
+    @property
+    def ticker(self) -> str | None: ...
+
+
 class CalendarSignalLike(Protocol):
     """Structural contract for calendar-signal ingestion. Deliberately a
     local Protocol rather than an import from `signals` — the store must
@@ -386,6 +403,27 @@ class AutomationRecapStore:
                 first_seen TEXT NOT NULL,
                 last_seen TEXT NOT NULL
             );
+
+            -- SEC filings that mention a reverse split (ADR 0008). Kept out
+            -- of calendar_signals: a fresh filing often has no ratio yet,
+            -- and calendar_signals.ratio is NOT NULL and part of its key.
+            CREATE TABLE IF NOT EXISTS edgar_leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                accession TEXT NOT NULL UNIQUE,
+                ticker TEXT,
+                cik TEXT NOT NULL,
+                company TEXT NOT NULL,
+                form TEXT NOT NULL,
+                file_date TEXT NOT NULL,
+                items TEXT NOT NULL,
+                url TEXT NOT NULL,
+                raw_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                dismissed_reason TEXT,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_edgar_leads_ticker ON edgar_leads(ticker);
             """
         )
         self.conn.commit()
@@ -767,6 +805,81 @@ class AutomationRecapStore:
                 (buy_id, now.isoformat(), signal_id),
             )
         return buy_id
+
+    def upsert_edgar_leads(
+        self, filings: list[EdgarFilingLike], now: datetime
+    ) -> dict[str, int]:
+        """Idempotent ingest of SEC split filings, keyed on accession. New
+        rows get status 'new'; existing rows (any status) only bump last_seen,
+        so a dismissed lead is never resurrected by a re-scan."""
+        now_iso = now.isoformat()
+        new = 0
+        seen = 0
+        with self.conn:
+            for filing in filings:
+                cursor = self.conn.execute(
+                    "UPDATE edgar_leads SET last_seen = ? WHERE accession = ?",
+                    (now_iso, filing.accession),
+                )
+                if cursor.rowcount:
+                    seen += 1
+                    continue
+                self.conn.execute(
+                    """
+                    INSERT INTO edgar_leads(
+                        accession, ticker, cik, company, form, file_date, items,
+                        url, raw_json, status, first_seen, last_seen
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)
+                    """,
+                    (
+                        filing.accession,
+                        filing.ticker,
+                        filing.cik,
+                        filing.company,
+                        filing.form,
+                        filing.file_date,
+                        ",".join(filing.items),
+                        filing.url,
+                        json.dumps(filing.raw),
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+                new += 1
+        return {"new": new, "seen": seen}
+
+    def list_edgar_leads(self, status: str | None = "new") -> list[sqlite3.Row]:
+        """Leads newest-filed first, each with `calendar_signal_count`: how
+        many calendar_signals rows share its ticker. A lead with a count of 0
+        is a split no calendar has picked up yet: the early warning."""
+        query = (
+            "SELECT l.*, (SELECT COUNT(*) FROM calendar_signals c "
+            "WHERE l.ticker IS NOT NULL AND c.ticker = l.ticker) "
+            "AS calendar_signal_count FROM edgar_leads l"
+        )
+        params: tuple[str, ...] = ()
+        if status is not None:
+            query += " WHERE l.status = ?"
+            params = (status,)
+        query += " ORDER BY l.file_date DESC, l.id DESC"
+        return self.conn.execute(query, params).fetchall()
+
+    def dismiss_edgar_lead(self, lead_id: int, reason: str, now: datetime) -> None:
+        """Dismiss a 'new' lead with a reason (the audit trail). Raises
+        `ValueError` if it doesn't exist or isn't 'new'."""
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT status FROM edgar_leads WHERE id = ?", (lead_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"edgar lead {lead_id} not found")
+            if row["status"] != "new":
+                raise ValueError(f"edgar lead {lead_id} is '{row['status']}', not 'new'")
+            self.conn.execute(
+                "UPDATE edgar_leads SET status = 'dismissed', "
+                "dismissed_reason = ?, last_seen = ? WHERE id = ?",
+                (reason, now.isoformat(), lead_id),
+            )
 
     def expire_stale_calendar_signals(self, today: date, now: datetime) -> int:
         """Mark 'new' signals whose effective date has passed as expired.

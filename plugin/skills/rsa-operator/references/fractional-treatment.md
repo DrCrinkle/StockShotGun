@@ -36,13 +36,17 @@ passed and dies here. One signal, KAPA (Kairos Pharma, Ltd.), survives to stage 
 
 ## Stage 2 — Read the filing
 
-1. **Resolve the ticker to a CIK.** Either `https://www.sec.gov/files/company_tickers.json`
-   (a full ticker→CIK map) or a company search:
+1. **Find the filings.** Call `find_split_filings(ticker)`. It resolves the CIK and
+   returns the issuer's reverse-split filings, newest first, with document URLs. For an
+   EDGAR lead from `scan_split_filings` you already have the filing's `url`. If it
+   returns `cik: null`, the ticker isn't in SEC's ticker map (common for OTC shells and
+   ADRs); fall back to a company search:
    `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&company=<name>&type=8-K&output=atom`.
    The SEC requires a descriptive `User-Agent` header identifying the requester on every
    request; requests without one are throttled or refused.
 2. **Fetch the filings that carry the terms**, in order of usefulness:
-   - the **8-K** announcing or effecting the split,
+   - the **8-K** announcing or effecting the split (a **6-K** for foreign private
+     issuers, which do not file 8-Ks),
    - its **EX-99.1** press release exhibit, which usually states the fractional treatment
      in plainer language than the 8-K body,
    - the **DEF 14A / PRE 14A** proxy when shareholder approval was required, which

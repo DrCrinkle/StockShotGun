@@ -37,6 +37,9 @@ EXPECTED_ROUTER_TOOLS = {
     "scan_signals",
     "dismiss_signal",
     "promote_signal",
+    "scan_split_filings",
+    "find_split_filings",
+    "dismiss_edgar_lead",
 }
 
 

@@ -381,6 +381,8 @@ class ExecutionEngine:
     calendar_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
     # Injectable for tests; None = fetch from the real FINRA OTC Daily List.
     finra_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
+    # Injectable for tests; None = search SEC EDGAR full-text search.
+    edgar_fetcher: Callable[[int], Awaitable[list[Any]]] | None = None
 
     @classmethod
     def from_all_brokers(
@@ -760,6 +762,97 @@ class ExecutionEngine:
             if errors:
                 result["errors"] = errors
             return result
+        finally:
+            store.close()
+
+    @logged_tool(tool="router.scan_split_filings")
+    async def scan_split_filings(self, lookback_days: int = 3) -> dict[str, Any]:
+        """Ingest SEC filings that mention a reverse split into edgar_leads,
+        then return every 'new' lead. Discovery only (ADR 0008): nothing here
+        reads a filing or judges round-up. Never trades.
+
+        Each lead carries `calendar_signal_count`; 0 means no calendar has
+        picked the split up yet. A fetch failure returns
+        `{"ok": False, "error": ..., "source": ...}` instead of raising.
+        """
+        from datetime import datetime as _dt
+
+        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from signals import edgar  # type: ignore[import-untyped]
+
+        store = AutomationRecapStore(self.automation_store_path)
+        try:
+            try:
+                if self.edgar_fetcher is not None:
+                    filings = await self.edgar_fetcher(lookback_days)
+                else:
+                    filings = await edgar.fetch_split_filings(lookback_days=lookback_days)
+            except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
+                return {"ok": False, "error": str(exc), "source": edgar.SOURCE_NAME}
+            counts = store.upsert_edgar_leads(filings, now=_dt.now())
+            leads = [
+                {key: row[key] for key in row.keys() if key != "raw_json"}
+                for row in store.list_edgar_leads(status="new")
+            ]
+            return {"ok": True, "counts": counts, "leads": leads}
+        finally:
+            store.close()
+
+    @logged_tool(tool="router.find_split_filings")
+    async def find_split_filings(
+        self, ticker: str, lookback_days: int = 365
+    ) -> dict[str, Any]:
+        """Live lookup of one issuer's reverse-split filings, newest first,
+        each with its document URL. Read-only and unstored: it finds the
+        filings the agent must read, it does not read them."""
+        from signals import edgar  # type: ignore[import-untyped]
+
+        try:
+            cik = await edgar.resolve_cik(ticker)
+            if cik is None:
+                return {
+                    "ok": True,
+                    "ticker": ticker.upper(),
+                    "cik": None,
+                    "filings": [],
+                    "note": "ticker not in SEC company_tickers.json "
+                    "(common for OTC shells and ADRs); search EDGAR by company name",
+                }
+            filings = await edgar.fetch_split_filings(
+                lookback_days=lookback_days, cik=cik
+            )
+        except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
+            return {"ok": False, "error": str(exc), "source": edgar.SOURCE_NAME}
+        return {
+            "ok": True,
+            "ticker": ticker.upper(),
+            "cik": cik,
+            "filings": [
+                {
+                    "accession": f.accession,
+                    "form": f.form,
+                    "file_date": f.file_date,
+                    "items": list(f.items),
+                    "url": f.url,
+                }
+                for f in filings
+            ],
+        }
+
+    @logged_tool(tool="router.dismiss_edgar_lead")
+    async def dismiss_edgar_lead(self, lead_id: int, reason: str) -> dict[str, Any]:
+        """Mark a 'new' EDGAR lead dismissed with a reason (audit trail)."""
+        from datetime import datetime as _dt
+
+        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+
+        store = AutomationRecapStore(self.automation_store_path)
+        try:
+            try:
+                store.dismiss_edgar_lead(lead_id, reason=reason, now=_dt.now())
+            except ValueError as exc:
+                return {"ok": False, "lead_id": lead_id, "error": str(exc)}
+            return {"ok": True, "lead_id": lead_id, "status": "dismissed"}
         finally:
             store.close()
 
