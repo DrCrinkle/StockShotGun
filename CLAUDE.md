@@ -17,10 +17,10 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 - All broker modules follow a consistent pattern with two main functions:
   - `{broker}Trade(side, qty, ticker, price)` - Execute trades
   - `{broker}GetHoldings(ticker=None)` - Retrieve holdings
-- Most brokers use API-based authentication; Wells Fargo and Chase use browser automation (see Browser Automation Pattern section). Fidelity is HTTP-first — the browser is used only for a one-time interactive login and an occasional headless token re-harvest, never per order
+- Most brokers use API-based authentication; Wells Fargo and Chase use browser automation on every call (see Browser Automation Pattern section). SoFi and Fidelity are HTTP-first, using a browser only to mint a session and never per order: SoFi launches a headless browser once per process to log in and harvest cookies, Fidelity uses a one-time interactive login plus an occasional headless token re-harvest
 - `registry.py` - Single source of truth for broker identity and lazy function bindings (ADR 0004)
 - `_redbridge_broker.py` - Shared factory behind BBAE and DSPAC (both Redbridge Securities); each broker module is a ~13-line shim over `make_redbridge_broker`
-- `browser_utils.py` - Shared zendriver plumbing (`create_browser`, `stop_browser`, page-readiness polling) used by Wells Fargo and Chase, and by Fidelity for login and token re-harvest only
+- `browser_utils.py` - Shared zendriver plumbing (`create_browser`, `stop_browser`, page-readiness polling) used by Wells Fargo and Chase on every call, by SoFi for its once-per-process login and cookie harvest, and by Fidelity for login and token re-harvest only
 - `base.py` - Shared infrastructure including:
   - `BrokerConfig` - Centralized broker configuration (credentials, session keys, enabled status)
   - `http_client` - Shared async HTTP client with connection pooling and HTTP/2 support
@@ -308,16 +308,16 @@ The following 14 brokers are currently integrated and enabled (canonical order =
 
 | Broker | Auth Method | Required Env Vars | MFA/Special Notes |
 |--------|-------------|-------------------|-------------------|
-| **Robinhood** | Username/Password | `ROBINHOOD_USER`, `ROBINHOOD_PASS`, `ROBINHOOD_MFA` | Requires MFA code |
+| **Robinhood** | Username/Password | `ROBINHOOD_USER`, `ROBINHOOD_PASS`, `ROBINHOOD_MFA` | Device-approval push, not a TOTP prompt; approve promptly, the window can be under a minute. `multi_account` + `account_scoped_trade` since 2026-09-03 (ADR 0007), so `--account Robinhood:<id>` targets one account |
 | **Tradier** | API Token | `TRADIER_ACCESS_TOKEN` | Simple token auth |
 | **TastyTrade** | OAuth 2.0 | `TASTY_CLIENT_ID`, `TASTY_CLIENT_SECRET`, `TASTY_REFRESH_TOKEN` | SDK-based (`tastytrade`) |
 | **Public** | API Token | `PUBLIC_API_SECRET` | Simple token auth |
 | **Firstrade** | Username/Password | `FIRSTRADE_USER`, `FIRSTRADE_PASS`, `FIRSTRADE_MFA` | Requires MFA code |
-| **Fennel** | Personal Access Token | `FENNEL_ACCESS_TOKEN` | Get from Fennel dashboard; only broker with `multi_account` + `account_scoped_trade` (one gated leg per live order) |
+| **Fennel** | Personal Access Token | `FENNEL_ACCESS_TOKEN` | Get from Fennel dashboard; `multi_account` + `account_scoped_trade` (one gated leg per live order) |
 | **Schwab** | OAuth 2.0 | `SCHWAB_API_KEY`, `SCHWAB_API_SECRET`, `SCHWAB_CALLBACK_URL`, `SCHWAB_TOKEN_PATH` | Token cached in `tokens/` |
 | **BBAE** | Username/Password | `BBAE_USER`, `BBAE_PASS` | May require CAPTCHA/OTP |
 | **DSPAC** | Username/Password | `DSPAC_USER`, `DSPAC_PASS` | May require CAPTCHA/OTP |
-| **SoFi** | Username/Password | `SOFI_USER`, `SOFI_PASS`, optional: `SOFI_TOTP` | `curl_cffi` with `impersonate="chrome"` (TLS fingerprint), no SDK |
+| **SoFi** | Username/Password | `SOFI_USER`, `SOFI_PASS`, optional: `SOFI_TOTP` | No SDK. Holdings and orders go over `curl_cffi` with `impersonate="chrome"` (TLS fingerprint); zendriver runs once per process to log in and harvest cookies to `tokens/sofi_cookies.pkl` |
 | **Webull** | Official OpenAPI (signed key) | `WEBULL_APP_KEY`, `WEBULL_APP_SECRET` (or `WEBULL_PROFILES` JSON for multiple logins), optional: `WEBULL_API_REGION`, `WEBULL_API_ACCOUNT_IDS`, `WEBULL_TRADING_SESSION`, `WEBULL_TOKEN_REFRESH_DAYS` | Needs a verified trade token per login: `./stockshotgun webull-token` |
 | **Wells Fargo** | Browser automation | `WELLSFARGO_USER`, `WELLSFARGO_PASS`, optional: `WELLSFARGO_PHONE_SUFFIX` | Zendriver; may need manual CAPTCHA |
 | **Chase** | Browser automation | `CHASE_USER`, `CHASE_PASS` | Zendriver via `browser_utils`; `ChaseClient` class pattern |
@@ -444,9 +444,9 @@ Pinned in `pyproject.toml` (source of truth — update there, not here):
 - **python-dotenv** (1.2.1) - Environment variable management from `.env` file
 - **pyotp** (2.9.0) - One-time password (MFA/2FA) support
 - **httpx[http2]** (0.28.1) - Modern async HTTP client with HTTP/2 support
-- **zendriver** (0.15.2) - Browser automation for Wells Fargo and Chase (Chrome DevTools Protocol)
+- **zendriver** (0.15.2) - Browser automation (Chrome DevTools Protocol): Wells Fargo and Chase per call, SoFi and Fidelity for session minting only
 - **selectolax** (>=0.4.7) - HTML parsing (replaced beautifulsoup4)
-- **curl-cffi** (0.14.0) - HTTP client with TLS fingerprint spoofing (SoFi)
+- **curl-cffi** (0.14.0) - HTTP client with TLS fingerprint spoofing (SoFi, Fidelity)
 - **mcp** (>=1.27.1) - MCP server/client for the agentic router and per-broker servers
 
 Broker-specific SDKs:
