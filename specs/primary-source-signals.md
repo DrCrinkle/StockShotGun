@@ -1,6 +1,6 @@
 # Primary-source signals: FINRA OTC Daily List + SEC EDGAR
 
-Status: 2026-10-02. Defaults accepted. FINRA adapter implemented (`src/signals/finra.py`, wired into `signals scan` and router `scan_signals`); EDGAR adapter, `edgar_leads` and ADR 0008 not yet built.
+Status: 2026-10-02. Defaults accepted and implemented: FINRA adapter (`src/signals/finra.py`, in `signals scan` and router `scan_signals`), EDGAR discovery adapter (`src/signals/edgar.py`, `edgar_leads`, router `scan_split_filings` / `find_split_filings` / `dismiss_edgar_lead`), ADR 0008.
 
 ## Why
 
