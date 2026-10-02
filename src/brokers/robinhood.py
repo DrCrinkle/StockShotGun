@@ -183,12 +183,24 @@ async def robinValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def robinTrade(side, qty, ticker, price):
+async def robinTrade(side, qty, ticker, price, account_id=None):
     """Execute a trade on Robinhood.
 
+    Args:
+        account_id: when given (the engine's account-scoped dispatch path),
+            place exactly ONE order for that account and return that single
+            call's result. When None, fall back to the historical blind
+            behaviour of fanning out over every account on the login.
+
+            The `None` default is load-bearing: adding this parameter changes
+            nothing until the spec's `multi_account` + `account_scoped_trade`
+            flags flip, because `place_at_broker` only passes `account_id`
+            for a spec that declares `account_scoped_trade=True`
+            (`specs/account-scoped-brokers.md`, step 1 of 3).
+
     Returns:
-        True: Trade executed successfully on at least one account
-        False: Trade failed on all accounts
+        True: Trade executed successfully on at least one targeted account
+        False: Trade failed on all targeted accounts
         None: No credentials (broker skipped)
     """
     await rate_limiter.wait_if_needed("Robinhood")
@@ -201,6 +213,20 @@ async def robinTrade(side, qty, ticker, price):
         return None
 
     all_accounts = await _get_robinhood_accounts()
+
+    if account_id is not None:
+        # Account-scoped dispatch: exactly one order, no internal fan-out.
+        # Without this narrowing, one leg per account against a blind fn
+        # would place N accounts x N legs = N**2 live orders.
+        all_accounts = [
+            a for a in all_accounts if str(a.get("account_number")) == str(account_id)
+        ]
+        if not all_accounts:
+            print(
+                f"Robinhood account {account_id} not found on this login; "
+                "refusing to place the order blind"
+            )
+            return False
 
     if side not in ["buy", "sell"]:
         print(f"Invalid side: {side}")

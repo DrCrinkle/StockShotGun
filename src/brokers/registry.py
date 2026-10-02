@@ -93,7 +93,21 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.robinhood:robinValidate",
         session_getter="brokers.robinhood:get_robinhood_session",
         requires_mfa=True,
-        notes="Username/password + MFA",
+        # Step 3 of specs/account-scoped-brokers.md -- THE SWITCH. Both flags
+        # flip together, never singly: `multi_account=True` alone against an
+        # account-blind trade fn would place N accounts x N legs = N**2 live
+        # orders (final-review C1). Preconditions met 2026-09-03:
+        #   step 1 -- `robinTrade` takes `account_id` and places exactly one
+        #             order for it, refusing an id absent from the login
+        #             rather than falling back to a blind fan-out;
+        #   step 2 -- `get_robinhood_session` publishes real `account_ids`
+        #             (was the bare bool `True`, which failed
+        #             `session_manager_accounts`' isinstance(dict) guard and
+        #             silently degraded to the "primary" placeholder).
+        # Revert by deleting these two lines.
+        multi_account=True,
+        account_scoped_trade=True,
+        notes="Username/password + MFA; account-scoped dispatch (ADR 0007)",
     ),
     BrokerSpec(
         name="Tradier",
