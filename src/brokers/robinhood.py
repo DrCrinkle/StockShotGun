@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import os
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,6 +25,23 @@ _LOGIN_POLL_MAX_DELAY = 20.0
 # Approval states that can never become "validated". robin_stocks' poll loop
 # breaks only on "validated", so without this it spins on a dead challenge.
 _TERMINAL_CHALLENGE_STATUSES = frozenset({"expired", "failed", "canceled", "cancelled"})
+
+# Order-post rate limiting. robin_stocks' request_post catches its own
+# "Received 429" exception, prints it, and returns None (orders.py:776), so a
+# rate-limited order looks exactly like an accepted one to a caller that only
+# checks for exceptions. Observed live 2026-10-02: a 47-order leftover sell
+# printed "Sold" for orders Robinhood had refused with 429. A 429 means the
+# order was never placed, so it is safe to retry; a timeout or 5xx is not
+# (the order may exist), so only 429 is retried.
+#
+# Robinhood publishes no rate limit. The spacing below is a conservative
+# guess; every 429 logs whatever rate-limit headers came back so the real
+# limit can be set from evidence instead of guessed again.
+_ORDER_POST_MIN_INTERVAL = 1.0
+_ORDER_RETRY_ATTEMPTS = 4
+_ORDER_RETRY_BASE_DELAY = 5.0
+_ORDER_RETRY_MAX_DELAY = 60.0
+_ORDER_REJECTED_STATES = frozenset({"rejected", "failed", "cancelled", "canceled"})
 
 # Absolute, so the token cache does not follow the process working directory.
 _TOKEN_DIR = os.path.join(
@@ -97,7 +115,14 @@ async def _submit_order_for_account(
     order_args["account_number"] = account_number
 
     try:
-        await asyncio.to_thread(order_function, **order_args)
+        result = await asyncio.to_thread(order_function, **order_args)
+        accepted, why = _order_accepted(result)
+        if not accepted:
+            print(
+                f"Failed to {side} {ticker} on Robinhood account "
+                f"{account_number}: {why}"
+            )
+            return False
         action_str = "Bought" if side == "buy" else "Sold"
         print(
             f"{action_str} {ticker} on Robinhood "
@@ -304,6 +329,110 @@ async def robinGetHoldings(ticker=None):
     return holdings_data
 
 
+def _order_accepted(result: Any) -> Tuple[bool, str]:
+    """Did Robinhood accept the order? Only a reply carrying an order id in a
+    non-rejected state counts. None (rate limited or a request error, which
+    robin_stocks prints and swallows) and 4xx bodies (e.g. a 400 below the
+    minimum order size) are failures, not "Sold"."""
+    if result is None:
+        return False, "no order response (rate limited or request error; see log above)"
+    if not isinstance(result, dict):
+        return False, f"unexpected order response: {str(result)[:200]}"
+    if not result.get("id"):
+        reason = result.get("detail") or result.get("non_field_errors") or result
+        return False, f"order not accepted: {str(reason)[:200]}"
+    state = str(result.get("state") or "").lower()
+    if state in _ORDER_REJECTED_STATES:
+        return False, f"order {state}: {result.get('reject_reason') or 'no reason given'}"
+    return True, ""
+
+
+def _retry_after_seconds(response: Any) -> Optional[float]:
+    """Seconds from a Retry-After header, if it is a plain number."""
+    raw = getattr(response, "headers", {}).get("Retry-After")
+    try:
+        return min(float(raw), _ORDER_RETRY_MAX_DELAY) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _rate_limit_headers(response: Any) -> Dict[str, str]:
+    headers = getattr(response, "headers", {}) or {}
+    return {
+        k: v
+        for k, v in headers.items()
+        if k.lower() == "retry-after" or "ratelimit" in k.lower()
+    }
+
+
+def _install_order_post_guard() -> None:
+    """Space order POSTs and retry the ones Robinhood rate-limits.
+
+    Wraps the `request_post` name bound inside robin_stocks' orders module, so
+    only order placement changes. Posts are serialized at least
+    `_ORDER_POST_MIN_INTERVAL` apart (account legs run on parallel threads).
+    A 429 is retried with backoff, honoring a numeric Retry-After; anything
+    else is returned as-is. Idempotent.
+    """
+    orders = importlib.import_module("robin_stocks.robinhood.orders")
+    if getattr(orders, "_ssg_order_guard", False):
+        return
+
+    original_request_post = orders.request_post
+    lock = threading.Lock()
+    last_post = [0.0]
+
+    def guarded_request_post(
+        url: str,
+        payload: Any = None,
+        timeout: int = 16,
+        json: bool = False,
+        jsonify_data: bool = True,
+    ) -> Any:
+        delay = _ORDER_RETRY_BASE_DELAY
+        response = None
+        for attempt in range(_ORDER_RETRY_ATTEMPTS):
+            with lock:
+                wait = last_post[0] + _ORDER_POST_MIN_INTERVAL - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                last_post[0] = time.monotonic()
+            # jsonify_data=False hands back the response even when robin_stocks
+            # swallowed the 429, which is the only way to see the status.
+            response = original_request_post(
+                url, payload, timeout=timeout, json=json, jsonify_data=False
+            )
+            if response is None or response.status_code != 429:
+                break
+            if attempt == _ORDER_RETRY_ATTEMPTS - 1:
+                print(
+                    f"Robinhood order still rate-limited after "
+                    f"{_ORDER_RETRY_ATTEMPTS} attempts; giving up "
+                    f"(headers: {_rate_limit_headers(response)})"
+                )
+                break
+            wait_for = _retry_after_seconds(response) or delay
+            print(
+                f"Robinhood order rate-limited (429, attempt {attempt + 1}/"
+                f"{_ORDER_RETRY_ATTEMPTS}, headers: {_rate_limit_headers(response)}); "
+                f"retrying in {wait_for:.0f}s"
+            )
+            time.sleep(wait_for)
+            delay = min(delay * 2, _ORDER_RETRY_MAX_DELAY)
+
+        if not jsonify_data:
+            return response
+        if response is None or response.status_code == 429:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return None
+
+    orders.request_post = guarded_request_post  # type: ignore[attr-defined]
+    orders._ssg_order_guard = True  # type: ignore[attr-defined]
+
+
 def _install_login_poll_resilience() -> None:
     """Make the device-approval poll survive a rate-limited reply.
 
@@ -392,6 +521,7 @@ async def get_robinhood_session(session_manager):
                 return None
 
             _install_login_poll_resilience()
+            _install_order_post_guard()
 
             async def _robinhood_login():
                 mfa = pyotp.TOTP(ROBINHOOD_MFA).now()
