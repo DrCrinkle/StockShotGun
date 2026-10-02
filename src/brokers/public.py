@@ -135,6 +135,19 @@ async def _get_accounts(access_token):
         return []
 
 
+def _error_reason(response) -> str:
+    """Public's own explanation for a rejected request, from the body."""
+    try:
+        body = response.json()
+    except ValueError:
+        return (response.text or "").strip()[:300] or "no response body"
+    if isinstance(body, dict):
+        for key in ("message", "error", "detail", "errorMessage", "reason"):
+            if body.get(key):
+                return str(body[key])[:300]
+    return str(body)[:300]
+
+
 async def publicTrade(side, qty, ticker, price):
     """Execute a trade on Public across all accounts.
 
@@ -222,7 +235,17 @@ async def publicTrade(side, qty, ticker, price):
                     failure_count += 1
                     continue
 
-            response.raise_for_status()
+            if response.status_code >= 400:
+                # raise_for_status() alone reports only "400 Bad Request";
+                # Public's reason (OTC restriction, below minimum, ...) is in
+                # the body, and it is the only actionable part.
+                print(
+                    f"Failed to place order for {ticker} on Public account "
+                    f"{account_id}: HTTP {response.status_code}: "
+                    f"{_error_reason(response)}"
+                )
+                failure_count += 1
+                continue
 
             action_str = "Bought" if side.lower() == "buy" else "Sold"
             print(f"{action_str} {ticker} on Public account {account_id}")
