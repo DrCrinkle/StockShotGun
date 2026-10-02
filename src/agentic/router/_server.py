@@ -87,7 +87,8 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
 
     @app.tool()
     async def scan_signals(refresh: bool = True) -> dict[str, Any]:
-        """Scan the Nasdaq reverse-split calendar into the signal store
+        """Scan the reverse-split sources (Nasdaq calendar + FINRA OTC Daily
+        List) into the signal store
         (refresh=True) or read staged 'new' signals (refresh=False).
         Read/ingest only — never trades. Evaluate each returned signal and
         either promote_signal (worth playing) or dismiss_signal (with reason).
@@ -95,7 +96,8 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         Signals with a null effective_date become immediately due if
         promoted — verify the real split date before promoting one.
 
-        If the calendar fetch/parse step fails, returns
+        Sources fail independently: a partial failure still returns ok=True
+        with `errors: {source: message}`. If every source fails, returns
         `{"ok": False, "error": ..., "source": ...}` instead of raising.
         """
         return await router.scan_signals(refresh=refresh)

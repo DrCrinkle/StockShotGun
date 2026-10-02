@@ -379,6 +379,8 @@ class ExecutionEngine:
     automation_store_path: str = field(default_factory=resolve_store_path)
     # Injectable for tests; None = fetch from the real Nasdaq calendar.
     calendar_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
+    # Injectable for tests; None = fetch from the real FINRA OTC Daily List.
+    finra_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
 
     @classmethod
     def from_all_brokers(
@@ -691,13 +693,15 @@ class ExecutionEngine:
 
     @logged_tool(tool="router.scan_signals")
     async def scan_signals(self, refresh: bool = True) -> dict[str, Any]:
-        """Scan the reverse-split calendar into calendar_signals (refresh=True)
-        or just read staged 'new' signals (refresh=False). Read/ingest only —
-        never proposes or executes orders.
+        """Scan the reverse-split sources (Nasdaq calendar + FINRA OTC Daily
+        List) into calendar_signals (refresh=True) or just read staged 'new'
+        signals (refresh=False). Read/ingest only — never proposes or
+        executes orders.
 
-        If the calendar fetch/parse step fails (network error, malformed
-        payload, etc.), returns `{"ok": False, "error": ..., "source": ...}`
-        instead of raising — a fetch failure is expected/routine, not fatal.
+        Sources fail independently: if one fails, the others still ingest and
+        the result carries `errors: {source: message}`. Only when every source
+        fails does it return `{"ok": False, "error": ..., "source": ...}`
+        instead of raising — a fetch failure is routine, not fatal.
         """
         from datetime import datetime as _dt
 
@@ -707,23 +711,44 @@ class ExecutionEngine:
         store = AutomationRecapStore(self.automation_store_path)
         try:
             counts = {"new": 0, "seen": 0, "expired": 0}
+            errors: dict[str, str] = {}
             if refresh:
-                from signals.nasdaq import (  # type: ignore[import-untyped]
-                    SOURCE_NAME,
-                    fetch_splits_calendar,
-                    parse_splits_payload,
-                )
+                from signals import finra, nasdaq  # type: ignore[import-untyped]
 
-                try:
-                    if self.calendar_fetcher is not None:
-                        signals = await self.calendar_fetcher()
-                    else:
-                        signals = parse_splits_payload(await fetch_splits_calendar())
-                except Exception as exc:  # noqa: BLE001 — fetch/parse failure is routine, not fatal
-                    return {"ok": False, "error": str(exc), "source": SOURCE_NAME}
-                counts.update(
-                    store.upsert_calendar_signals(signals, source=SOURCE_NAME, now=now)
-                )
+                async def _nasdaq() -> list["CalendarSignal"]:
+                    return nasdaq.parse_splits_payload(
+                        await nasdaq.fetch_splits_calendar()
+                    )
+
+                async def _finra() -> list["CalendarSignal"]:
+                    return finra.parse_daily_list_payload(
+                        await finra.fetch_daily_list()
+                    )
+
+                sources = [
+                    (nasdaq.SOURCE_NAME, self.calendar_fetcher or _nasdaq),
+                    (finra.SOURCE_NAME, self.finra_fetcher or _finra),
+                ]
+                # Each source fails independently: one upstream being down
+                # must not hide the other's signals.
+                for source_name, fetch in sources:
+                    try:
+                        signals = await fetch()
+                    except Exception as exc:  # noqa: BLE001 — fetch/parse failure is routine, not fatal
+                        errors[source_name] = str(exc)
+                        continue
+                    source_counts = store.upsert_calendar_signals(
+                        signals, source=source_name, now=now
+                    )
+                    counts["new"] += source_counts["new"]
+                    counts["seen"] += source_counts["seen"]
+                if len(errors) == len(sources):
+                    return {
+                        "ok": False,
+                        "error": "; ".join(f"{k}: {v}" for k, v in errors.items()),
+                        "source": ",".join(errors),
+                        "errors": errors,
+                    }
                 counts["expired"] = store.expire_stale_calendar_signals(
                     today=now.date(), now=now
                 )
@@ -731,7 +756,10 @@ class ExecutionEngine:
                 {key: row[key] for key in row.keys()}
                 for row in store.list_calendar_signals(status="new")
             ]
-            return {"ok": True, "counts": counts, "signals": rows}
+            result: dict[str, Any] = {"ok": True, "counts": counts, "signals": rows}
+            if errors:
+                result["errors"] = errors
+            return result
         finally:
             store.close()
 

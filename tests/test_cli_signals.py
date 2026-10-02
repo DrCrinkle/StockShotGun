@@ -146,3 +146,62 @@ def test_list_status_filter(tmp_path):
         )
     )
     assert len(data_all["signals"]) == 2
+
+
+def _failing_fetcher(message):
+    async def fetch():
+        raise RuntimeError(message)
+
+    return fetch
+
+
+def test_scan_merges_finra_source(tmp_path):
+    exit_code, data = asyncio.run(
+        _run_signals(
+            _args(tmp_path),
+            None,
+            _context(),
+            fetcher=_fake_fetcher([_signal("NASQ")]),
+            finra_fetcher=_fake_fetcher([_signal("OTCX", ratio="2:5")]),
+            now=NOW,
+        )
+    )
+    assert exit_code == ExitCode.SUCCESS
+    assert data["counts"] == {"new": 2, "seen": 0, "expired": 0}
+    assert "errors" not in data
+    sources = {row["ticker"]: row["source"] for row in data["signals"]}
+    assert sources == {"NASQ": "nasdaq_calendar", "OTCX": "finra_otc_daily_list"}
+
+
+def test_scan_reports_partial_failure_without_failing(tmp_path):
+    exit_code, data = asyncio.run(
+        _run_signals(
+            _args(tmp_path),
+            None,
+            _context(),
+            fetcher=_failing_fetcher("nasdaq down"),
+            finra_fetcher=_fake_fetcher([_signal("OTCX")]),
+            now=NOW,
+        )
+    )
+    assert exit_code == ExitCode.SUCCESS
+    assert data["errors"] == {"nasdaq_calendar": "nasdaq down"}
+    assert [row["ticker"] for row in data["signals"]] == ["OTCX"]
+
+
+def test_scan_all_sources_failing_raises(tmp_path):
+    import pytest
+
+    from cli_runtime import CliRuntimeError
+
+    with pytest.raises(CliRuntimeError, match="every split source"):
+        asyncio.run(
+            _run_signals(
+                _args(tmp_path),
+                None,
+                _context(),
+                fetcher=_failing_fetcher("nasdaq down"),
+                finra_fetcher=_failing_fetcher("finra down"),
+                now=NOW,
+            )
+        )

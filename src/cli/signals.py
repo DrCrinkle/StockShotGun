@@ -1,5 +1,6 @@
-"""`signals` command handler — scan the Nasdaq splits calendar into the
-calendar_signals table, or list what's staged.
+"""`signals` command handler — scan the reverse-split sources (Nasdaq splits
+calendar + FINRA OTC Daily List) into the calendar_signals table, or list
+what's staged.
 
 Follows the shared handler contract: (args, parser, context) in,
 (ExitCode, data-dict) out. JSON envelope emission happens in main().
@@ -15,6 +16,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
 )
+from signals import finra  # type: ignore[import-untyped]
 from signals.nasdaq import (  # type: ignore[import-untyped]
     SOURCE_NAME,
     CalendarSignal,
@@ -22,10 +24,16 @@ from signals.nasdaq import (  # type: ignore[import-untyped]
     parse_splits_payload,
 )
 
+Fetcher = Callable[[], Awaitable[list[CalendarSignal]]]
+
 
 async def _default_fetcher() -> list[CalendarSignal]:
     payload = await fetch_splits_calendar()
     return parse_splits_payload(payload)
+
+
+async def _default_finra_fetcher() -> list[CalendarSignal]:
+    return finra.parse_daily_list_payload(await finra.fetch_daily_list())
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -33,13 +41,18 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _print_signals(
-    signals_action: str, counts: dict[str, int] | None, rows: list[dict[str, Any]]
+    signals_action: str,
+    counts: dict[str, int] | None,
+    rows: list[dict[str, Any]],
+    errors: dict[str, str] | None = None,
 ) -> None:
     if signals_action == "scan":
         print(
             f"Scan complete: {counts['new']} new, {counts['seen']} seen, "
             f"{counts['expired']} expired"
         )
+        for source, message in (errors or {}).items():
+            print(f"  warning: {source} failed: {message}")
     if not rows:
         print("No calendar signals.")
         return
@@ -54,27 +67,40 @@ async def _run_signals(
     args,
     parser,
     context,
-    fetcher: Callable[[], Awaitable[list[CalendarSignal]]] | None = None,
+    fetcher: Fetcher | None = None,
     now: datetime | None = None,
+    finra_fetcher: Fetcher | None = None,
 ) -> tuple[ExitCode, dict[str, Any]]:
     now = now or datetime.now()
     store = AutomationRecapStore(args.db_path)
     try:
         counts: dict[str, int] | None = None
+        errors: dict[str, str] = {}
         if args.signals_action == "scan":
             counts = {"new": 0, "seen": 0, "expired": 0}
-            fetch = fetcher or _default_fetcher
-            try:
-                signals = await fetch()
-            except Exception as exc:
+            sources: list[tuple[str, Fetcher]] = [
+                (SOURCE_NAME, fetcher or _default_fetcher),
+                (finra.SOURCE_NAME, finra_fetcher or _default_finra_fetcher),
+            ]
+            # Sources fail independently; only all-failed is an error exit.
+            for source_name, fetch in sources:
+                try:
+                    signals = await fetch()
+                except Exception as exc:  # noqa: BLE001 — routine upstream failure
+                    errors[source_name] = str(exc)
+                    continue
+                source_counts = store.upsert_calendar_signals(
+                    signals, source=source_name, now=now
+                )
+                counts["new"] += source_counts["new"]
+                counts["seen"] += source_counts["seen"]
+            if len(errors) == len(sources):
                 raise CliRuntimeError(
-                    f"Failed to fetch splits calendar: {exc}",
+                    "Failed to fetch every split source: "
+                    + "; ".join(f"{k}: {v}" for k, v in errors.items()),
                     ExitCode.INTERNAL_ERROR,
-                    details={"source": SOURCE_NAME},
-                ) from exc
-            counts.update(
-                store.upsert_calendar_signals(signals, source=SOURCE_NAME, now=now)
-            )
+                    details={"source": ",".join(errors), "errors": errors},
+                )
             counts["expired"] = store.expire_stale_calendar_signals(
                 today=now.date(), now=now
             )
@@ -88,7 +114,7 @@ async def _run_signals(
         ]
 
         if context.output_format != "json":
-            _print_signals(args.signals_action, counts, rows)
+            _print_signals(args.signals_action, counts, rows, errors)
 
         result: dict[str, Any] = {
             "action": args.signals_action,
@@ -97,6 +123,8 @@ async def _run_signals(
         }
         if counts is not None:
             result["counts"] = counts
+        if errors:
+            result["errors"] = errors
         return ExitCode.SUCCESS, result
     finally:
         store.close()

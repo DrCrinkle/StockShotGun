@@ -144,3 +144,48 @@ def test_calendar_signal_tools_registered_as_fastmcp_tools(engine: Router):
     tools = asyncio.run(app.list_tools())
     names = {t.name for t in tools}
     assert {"scan_signals", "dismiss_signal", "promote_signal"} <= names
+
+
+def _fake(signals=None, error=None):
+    async def fetch():
+        if error:
+            raise RuntimeError(error)
+        return signals or []
+
+    return fetch
+
+
+def _cs(ticker, ratio="1:10", effective_date="2099-02-01"):
+    return CalendarSignal(
+        ticker=ticker, ratio=ratio, effective_date=effective_date, company="", raw={}
+    )
+
+
+def test_scan_signals_ingests_both_sources(engine: Router):
+    engine.calendar_fetcher = _fake([_cs("NASQ")])
+    engine.finra_fetcher = _fake([_cs("OTCX", ratio="2:5")])
+    result = asyncio.run(engine.scan_signals(refresh=True))
+    assert result["ok"] is True
+    assert result["counts"]["new"] == 2
+    assert "errors" not in result
+    by_ticker = {row["ticker"]: row for row in result["signals"]}
+    assert by_ticker["NASQ"]["source"] == "nasdaq_calendar"
+    assert by_ticker["OTCX"]["source"] == "finra_otc_daily_list"
+
+
+def test_scan_signals_one_source_down_still_ingests_the_other(engine: Router):
+    engine.calendar_fetcher = _fake(error="nasdaq down")
+    engine.finra_fetcher = _fake([_cs("OTCX")])
+    result = asyncio.run(engine.scan_signals(refresh=True))
+    assert result["ok"] is True
+    assert result["errors"] == {"nasdaq_calendar": "nasdaq down"}
+    assert [row["ticker"] for row in result["signals"]] == ["OTCX"]
+
+
+def test_scan_signals_all_sources_down_is_structured_error(engine: Router):
+    engine.calendar_fetcher = _fake(error="nasdaq down")
+    engine.finra_fetcher = _fake(error="finra down")
+    result = asyncio.run(engine.scan_signals(refresh=True))
+    assert result["ok"] is False
+    assert set(result["errors"]) == {"nasdaq_calendar", "finra_otc_daily_list"}
+    assert "finra down" in result["error"]
