@@ -1,11 +1,35 @@
 """Robinhood broker integration."""
 
 import asyncio
+import importlib
+import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
 import robin_stocks.robinhood as rh
 from brokers.base import retry_operation, rate_limiter, api_cache, normalize_qty
+
+# Device-approval poll resilience. robin_stocks polls the push-approval
+# endpoint in a bare `while True` and indexes the reply with no None check
+# (robin_stocks/robinhood/authentication.py:56-59). A single HTTP 429 makes
+# `request_get` return None, so `None["challenge_status"]` kills the whole
+# login with "'NoneType' object is not subscriptable" -- even though the push
+# was delivered and the operator approved it on their phone. Observed live
+# 2026-09-03 after repeated logins tripped Robinhood's rate limiter.
+_LOGIN_POLL_MAX_ATTEMPTS = 6
+_LOGIN_POLL_BASE_DELAY = 2.0
+_LOGIN_POLL_MAX_DELAY = 20.0
+
+# Approval states that can never become "validated". robin_stocks' poll loop
+# breaks only on "validated", so without this it spins on a dead challenge.
+_TERMINAL_CHALLENGE_STATUSES = frozenset({"expired", "failed", "canceled", "cancelled"})
+
+# Absolute, so the token cache does not follow the process working directory.
+_TOKEN_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "tokens",
+)
 
 
 async def _get_robinhood_accounts() -> List[dict]:
@@ -254,6 +278,80 @@ async def robinGetHoldings(ticker=None):
     return holdings_data
 
 
+def _install_login_poll_resilience() -> None:
+    """Make the device-approval poll survive a rate-limited reply.
+
+    Wraps the `request_get` name bound inside robin_stocks' authentication
+    module so a None reply (429, or any non-JSON error) backs off and retries
+    instead of propagating into a subscript. Scoped to that one module, so
+    ordinary API calls keep their original behaviour. Idempotent.
+    """
+    auth = importlib.import_module("robin_stocks.robinhood.authentication")
+    if getattr(auth, "_ssg_poll_resilience", False):
+        return
+
+    original_request_get = auth.request_get
+
+    def resilient_request_get(*args: Any, **kwargs: Any) -> Any:
+        delay = _LOGIN_POLL_BASE_DELAY
+        for attempt in range(_LOGIN_POLL_MAX_ATTEMPTS):
+            result = original_request_get(*args, **kwargs)
+            if result is not None:
+                # robin_stocks' approval loop (authentication.py:56-59) breaks
+                # ONLY on "validated", so a terminal non-validated status makes
+                # it poll a dead challenge forever. Observed live 2026-09-03:
+                # Robinhood issued a challenge whose `expires_at` was already
+                # ~90s in the past, so the first poll read "expired" and the
+                # login hung until the caller's timeout killed it. Raise here
+                # so the operator gets a reason instead of a silent stall.
+                if isinstance(result, dict):
+                    status = result.get("challenge_status")
+                    if status in _TERMINAL_CHALLENGE_STATUSES:
+                        raise RuntimeError(
+                            f"Robinhood device-approval challenge is "
+                            f"'{status}' -- it cannot be approved. Re-run to "
+                            "issue a fresh challenge and approve it promptly; "
+                            "the approval window can be under a minute."
+                        )
+                return result
+            if attempt == _LOGIN_POLL_MAX_ATTEMPTS - 1:
+                break
+            print(
+                f"Robinhood approval poll returned no body "
+                f"(attempt {attempt + 1}/{_LOGIN_POLL_MAX_ATTEMPTS}); "
+                f"retrying in {delay:.0f}s"
+            )
+            time.sleep(delay)
+            delay = min(delay * 2, _LOGIN_POLL_MAX_DELAY)
+        raise RuntimeError(
+            "Robinhood device-approval poll never returned a body "
+            f"after {_LOGIN_POLL_MAX_ATTEMPTS} attempts (rate limited). "
+            "Wait for the limit to clear, then retry."
+        )
+
+    auth.request_get = resilient_request_get  # type: ignore[attr-defined]
+    auth._ssg_poll_resilience = True  # type: ignore[attr-defined]
+
+
+async def _assert_robinhood_logged_in() -> None:
+    """Prove the session is authenticated, rather than trusting `rh.login`.
+
+    `rh.login` reports a failed device-approval challenge by PRINTING
+    "Login failed. Check credentials and try again." and returning normally.
+    Without this check the session is cached as live and every later call
+    fails with "load_account_profile can only be called when logged in",
+    which reads as a broker outage instead of an auth failure. For the RSA
+    sweep a silently-unauthenticated broker is worse: an empty holdings list
+    is a state the sweep would act on.
+    """
+    profile = await asyncio.to_thread(rh.load_account_profile)
+    if not profile:
+        raise RuntimeError(
+            "Robinhood login did not establish a session "
+            "(device approval not completed)"
+        )
+
+
 async def get_robinhood_session(session_manager):
     """Get or create Robinhood session."""
     async with session_manager._get_session_lock("robinhood"):
@@ -267,6 +365,8 @@ async def get_robinhood_session(session_manager):
                 session_manager._initialized.add("robinhood")
                 return None
 
+            _install_login_poll_resilience()
+
             async def _robinhood_login():
                 mfa = pyotp.TOTP(ROBINHOOD_MFA).now()
                 await asyncio.to_thread(
@@ -274,14 +374,38 @@ async def get_robinhood_session(session_manager):
                     ROBINHOOD_USER,
                     ROBINHOOD_PASS,
                     mfa_code=mfa,
-                    pickle_path="./tokens/",
+                    pickle_path=_TOKEN_DIR,
                 )
+                # `rh.login` swallows a failed challenge -- verify, don't trust.
+                await _assert_robinhood_logged_in()
                 return True
 
             try:
-                await retry_operation(_robinhood_login)
-                session_manager.sessions["robinhood"] = True  # RH uses global state
-                print("✓ Robinhood session initialized")
+                # max_attempts=1: each retry sends a NEW device push and a new
+                # poll, which is exactly what tripped Robinhood's rate limiter
+                # (RETRY_ATTEMPTS=3 meant 3 pushes per session init).
+                await retry_operation(_robinhood_login, max_attempts=1)
+                # Step 2 of specs/account-scoped-brokers.md: publish the real
+                # per-account ids so `session_manager_accounts` can discover one
+                # leg per account instead of silently falling back to the
+                # "primary" placeholder. This was the bare bool `True`, which
+                # failed that helper's `isinstance(session, dict)` guard.
+                # robin_stocks still holds the auth in module globals; this dict
+                # is the account inventory, not the credential.
+                _accounts = await _get_robinhood_accounts()
+                _account_ids = [
+                    str(a["account_number"])
+                    for a in _accounts
+                    if a.get("account_number")
+                ]
+                session_manager.sessions["robinhood"] = {
+                    "authenticated": True,
+                    "account_ids": _account_ids,
+                }
+                print(
+                    f"\u2713 Robinhood session initialized "
+                    f"({len(_account_ids)} account(s))"
+                )
             except Exception as e:
                 print(f"✗ Failed to initialize Robinhood session: {e}")
                 session_manager.sessions["robinhood"] = None
