@@ -200,16 +200,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
         notes="May require CAPTCHA/OTP",
     ),
     BrokerSpec(
-        name="DSPAC",
-        session_key="dspac",
-        env_vars=("DSPAC_USER", "DSPAC_PASS"),
-        trade="brokers.dspac:dspacTrade",
-        holdings="brokers.dspac:dspacGetHoldings",
-        validate="brokers.dspac:dspacValidate",
-        session_getter="brokers.dspac:get_dspac_session",
-        notes="May require CAPTCHA/OTP",
-    ),
-    BrokerSpec(
         name="SoFi",
         session_key="sofi",
         env_vars=("SOFI_USER", "SOFI_PASS"),

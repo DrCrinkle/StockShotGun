@@ -10,7 +10,7 @@ fastest one produces false alarms and pointless intervention.
 
 ## Tiers
 
-**Apex-cleared** — BBAE, DSPAC, Firstrade, Public, SoFi, Webull.
+**Apex-cleared** — BBAE, Firstrade, Public, SoFi, Webull.
 
 Since the November 2024 Apex policy change, reorganisation processing runs 3+ weeks.
 Holdings legitimately read 0 shares for that entire period. This is the single most

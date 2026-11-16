@@ -13,13 +13,12 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 ### Core Components
 
 **src/brokers/** - Modular broker integrations
-- Each broker has its own module (14 brokers supported: Robinhood, Tradier, TastyTrade, Public, Firstrade, Fennel, Schwab, BBAE, DSPAC, SoFi, Webull, Wells Fargo, Chase, Fidelity)
+- Each broker has its own module (13 brokers supported: Robinhood, Tradier, TastyTrade, Public, Firstrade, Fennel, Schwab, BBAE, SoFi, Webull, Wells Fargo, Chase, Fidelity)
 - All broker modules follow a consistent pattern with two main functions:
   - `{broker}Trade(side, qty, ticker, price)` - Execute trades
   - `{broker}GetHoldings(ticker=None)` - Retrieve holdings
 - Most brokers use API-based authentication; Wells Fargo and Chase use browser automation on every call (see Browser Automation Pattern section). SoFi and Fidelity are HTTP-first, using a browser only to mint a session and never per order: SoFi launches a headless browser once per process to log in and harvest cookies, Fidelity uses a one-time interactive login plus an occasional headless token re-harvest
 - `registry.py` - Single source of truth for broker identity and lazy function bindings (ADR 0004)
-- `_redbridge_broker.py` - Shared factory behind BBAE and DSPAC (both Redbridge Securities); each broker module is a ~13-line shim over `make_redbridge_broker`
 - `browser_utils.py` - Shared zendriver plumbing (`create_browser`, `stop_browser`, page-readiness polling) used by Wells Fargo and Chase on every call, by SoFi for its once-per-process login and cookie harvest, and by Fidelity for login and token re-harvest only
 - `base.py` - Shared infrastructure including:
   - `BrokerConfig` - Centralized broker configuration (credentials, session keys, enabled status)
@@ -304,7 +303,7 @@ The agentic MCP server for the new broker needs no new files — the generic
 
 ## Supported Brokers
 
-The following 14 brokers are currently integrated and enabled (canonical order = `_SPECS` order in `src/brokers/registry.py`, which is also the fan-out order):
+The following 13 brokers are currently integrated and enabled (canonical order = `_SPECS` order in `src/brokers/registry.py`, which is also the fan-out order):
 
 | Broker | Auth Method | Required Env Vars | MFA/Special Notes |
 |--------|-------------|-------------------|-------------------|
@@ -316,14 +315,13 @@ The following 14 brokers are currently integrated and enabled (canonical order =
 | **Fennel** | Personal Access Token | `FENNEL_ACCESS_TOKEN` | Get from Fennel dashboard; `multi_account` + `account_scoped_trade` (one gated leg per live order) |
 | **Schwab** | OAuth 2.0 | `SCHWAB_API_KEY`, `SCHWAB_API_SECRET`, `SCHWAB_CALLBACK_URL`, `SCHWAB_TOKEN_PATH` | Token cached in `tokens/` |
 | **BBAE** | Username/Password | `BBAE_USER`, `BBAE_PASS` | May require CAPTCHA/OTP |
-| **DSPAC** | Username/Password | `DSPAC_USER`, `DSPAC_PASS` | May require CAPTCHA/OTP |
 | **SoFi** | Username/Password | `SOFI_USER`, `SOFI_PASS`, optional: `SOFI_TOTP` | No SDK. Holdings and orders go over `curl_cffi` with `impersonate="chrome"` (TLS fingerprint); zendriver runs once per process to log in and harvest cookies to `tokens/sofi_cookies.pkl` |
 | **Webull** | Official OpenAPI (signed key) | `WEBULL_APP_KEY`, `WEBULL_APP_SECRET` (or `WEBULL_PROFILES` JSON for multiple logins), optional: `WEBULL_API_REGION`, `WEBULL_API_ACCOUNT_IDS`, `WEBULL_TRADING_SESSION`, `WEBULL_TOKEN_REFRESH_DAYS` | Needs a verified trade token per login: `./stockshotgun webull-token` |
 | **Wells Fargo** | Browser automation | `WELLSFARGO_USER`, `WELLSFARGO_PASS`, optional: `WELLSFARGO_PHONE_SUFFIX` | Zendriver; may need manual CAPTCHA |
 | **Chase** | Browser automation | `CHASE_USER`, `CHASE_PASS` | Zendriver via `browser_utils`; `ChaseClient` class pattern |
 | **Fidelity** | Browser login once, then HTTP | `FIDELITY_USER`, `FIDELITY_PASS` | One-time interactive login via `./stockshotgun fidelity-login`; session reused headlessly from a cookie jar |
 
-All 14 brokers support both `Trade` and `GetHoldings`. Ten also expose a `Validate`
+All 13 brokers support both `Trade` and `GetHoldings`. Nine also expose a `Validate`
 function (all but Public, Fennel, Wells Fargo, and Chase) — `resolve_validate()`
 returns `None` for those, and `validate_targets(...)` skips them.
 
@@ -455,7 +453,6 @@ Broker-specific SDKs:
 - **schwab-py** (1.5.1) - Schwab OAuth and trading API
 - **robin-stocks** (3.4.0) - Robinhood API wrapper
 - **bbae-invest-api** (0.1.5) - BBAE broker API
-- **dspac-invest-api** (0.1.4) - DSPAC broker API
 
 ## Notes
 
@@ -466,7 +463,7 @@ Broker-specific SDKs:
 ### Broker-Specific Notes
 
 - **Fennel**: Uses personal access tokens from their dashboard, not email/password authentication
-- **BBAE/DSPAC**: Both are Redbridge Securities brokers sharing one implementation via `src/brokers/_redbridge_broker.py`'s `make_redbridge_broker` factory — fix one and both get it. May require CAPTCHA or OTP codes during initial login
+- **BBAE**: Redbridge Securities broker (`bbae_invest_api`); DSPAC, the other Redbridge broker, was removed 2026-11-15. May require CAPTCHA or OTP codes during initial login
 - **Schwab**: Uses OAuth with token persistence in `tokens/` directory
 - **Webull**: Uses the official Webull OpenAPI, not the retired tedchou12 fork:
   1. Apply in the Webull site's *OpenAPI Management* section (individual applications

@@ -61,9 +61,6 @@ BROKER_PROFILES: dict[str, BrokerSplitProfile] = {
     "BBAE": BrokerSplitProfile(
         "apex", 25, False, True, False, False, "$0.25 round-up fee"
     ),
-    "DSPAC": BrokerSplitProfile(
-        "apex", 25, False, True, False, False, "Top RSA broker"
-    ),
     "Firstrade": BrokerSplitProfile(
         "apex", 25, False, True, False, False, "Follows issuer instructions"
     ),

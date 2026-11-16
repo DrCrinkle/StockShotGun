@@ -56,7 +56,6 @@ class SweepLogicTests(unittest.TestCase):
             "Fennel",
             "Schwab",
             "BBAE",
-            "DSPAC",
             "SoFi",
             "Webull",
             "WellsFargo",

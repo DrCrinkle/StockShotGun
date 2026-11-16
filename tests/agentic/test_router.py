@@ -299,7 +299,7 @@ def test_router_loads_all_real_brokers(core: EnforcementCore):
     assert names == set(enabled_names())
     assert names == {
         "Robinhood", "Tradier", "TastyTrade", "Public", "Firstrade",
-        "Fennel", "Schwab", "BBAE", "DSPAC", "SoFi", "Webull",
+        "Fennel", "Schwab", "BBAE", "SoFi", "Webull",
         "WellsFargo", "Chase", "Fidelity",
     }
 

@@ -295,10 +295,6 @@ def setup(non_interactive=False, broker_filter=None):
             ("BBAE_USER", "Username"),
             ("BBAE_PASS", "Password"),
         ],
-        "DSPAC": [
-            ("DSPAC_USER", "Username"),
-            ("DSPAC_PASS", "Password"),
-        ],
         "Chase": [
             ("CHASE_USER", "Username"),
             ("CHASE_PASS", "Password"),

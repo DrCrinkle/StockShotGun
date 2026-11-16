@@ -77,7 +77,6 @@ def _mock_sweep_holdings_fn(broker_name: str, ticker: str):
             "Robinhood": {"MOCK-RH": [{"symbol": symbol, "quantity": 0.04}]},
             "TastyTrade": {"MOCK-TT": [{"symbol": symbol, "quantity": 0.04}]},
             "BBAE": {"MOCK-BBAE": []},
-            "DSPAC": {"MOCK-DSPAC": []},
             "Firstrade": {"MOCK-FT": []},
             "Public": {"MOCK-PUBLIC": [{"symbol": symbol, "quantity": 1}]},
             "SoFi": {"MOCK-SOFI": []},

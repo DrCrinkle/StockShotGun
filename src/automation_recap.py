@@ -22,7 +22,6 @@ BROKER_ALIAS_MAP = {
     "firstrade": "Firstrade",
     "fennel": "Fennel",
     "bbae": "BBAE",
-    "dspac": "DSPAC",
     "sofi": "SoFi",
     "webull": "Webull",
     "wellsfargo": "WellsFargo",

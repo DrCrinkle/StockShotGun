@@ -14,7 +14,6 @@ dependencies = [
     "schwab-py==1.5.1",
     "robin-stocks==3.4.0",
     "bbae-invest-api==0.1.5",
-    "dspac-invest-api==0.1.4",
     "zendriver==0.16.0",
     "selectolax>=0.4.7",
     "chardet<6",

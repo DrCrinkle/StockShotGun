@@ -18,7 +18,6 @@ Thirteen brokers, all enabled. `src/brokers/registry.py` is the source of truth.
 * **Fennel**: personal access token
 * **Schwab**: API key and secret (OAuth; token cached in `tokens/`)
 * **BBAE Pro**: email and password
-* **dSPAC**: email and password
 * **SoFi**: username, password, optional TOTP secret
 * **Webull**: official OpenAPI signed key (`WEBULL_APP_KEY` / `WEBULL_APP_SECRET`) plus a verified trade token (`./stockshotgun webull-token`)
 * **Wells Fargo**: username and password (browser automation)

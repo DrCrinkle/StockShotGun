@@ -22,8 +22,7 @@ src/brokers/
 ├── tradier.py           # REST: direct httpx via shared http_client
 ├── fennel.py            # REST: personal access token auth
 ├── public.py            # REST: API secret auth
-├── bbae.py              # REST: shares _login_broker helper with DSPAC
-├── dspac.py             # REST: shares _login_broker helper with BBAE
+├── bbae.py              # REST: uses _login_broker helper in base.py
 ├── sofi.py              # Browser: re-authenticates every operation
 ├── webull.py            # Official OpenAPI: HMAC-SHA256 signed key + trade token
 ├── wellsfargo.py        # Browser: WellsFargoClient class, zendriver, CAPTCHA handling (1093 lines, largest)
@@ -66,7 +65,7 @@ broker in the registry.
 - Wrap all blocking calls: `await asyncio.to_thread(sdk.method, args)`
 - Cache session data (account IDs, profiles) in `session_manager.sessions`
 
-**REST API** (Tradier, Fennel, Public, BBAE, DSPAC):
+**REST API** (Tradier, Fennel, Public, BBAE):
 - Use shared `http_client` from `base.py` — never create new clients
 - Use `api_cache.get/set` for static data (instruments, profiles)
 
@@ -82,7 +81,7 @@ broker in the registry.
 
 **Webull**: Official OpenAPI over the shared `http_client` (no SDK -- Webull's own SDK collides with the retired fork on the top-level `webull` package). Requests are HMAC-SHA256 signed and additionally need an `x-access-token` trade token, minted by `./stockshotgun webull-token` and cached in `tokens/webull_openapi.json`. Accounts come from `/openapi/account/list`; narrow them with comma-separated `WEBULL_API_ACCOUNT_IDS`.
 
-**BBAE & DSPAC**: Share `_login_broker` and `_get_broker_holdings` helpers in `base.py`. Same API backend, different credentials.
+**BBAE**: Uses the `_login_broker` and `_get_broker_holdings` helpers in `base.py` (DSPAC removed 2026-11-15).
 
 **Robinhood**: Session is global state (`robin_stocks` library). Session object is boolean `True`. Uses `asyncio.to_thread` for all SDK calls.
 

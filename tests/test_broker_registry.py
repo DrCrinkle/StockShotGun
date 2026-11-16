@@ -179,7 +179,6 @@ def test_importing_registry_imports_no_broker_sdk():
         "firstrade",
         "schwab",
         "bbae_invest_api",
-        "dspac_invest_api",
         "webull",
         "zendriver",
     ]

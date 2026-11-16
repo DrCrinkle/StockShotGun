@@ -57,7 +57,6 @@ class RateLimiter:
         "Fennel": 10,  # Reasonable default
         "Schwab": 5,  # Conservative
         "BBAE": 5,  # Conservative
-        "DSPAC": 5,  # Conservative
         "SoFi": 5,  # Conservative
         "Webull": 1,  # Official OpenAPI order limit is 1/s
         "WellsFargo": 5,  # Conservative
@@ -232,7 +231,7 @@ async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DE
 
 
 async def _login_broker(broker_api, broker_name):
-    """Helper function to handle login flow for BBAE and DSPAC brokers"""
+    """Helper function to handle login flow for BBAE"""
     try:
         await asyncio.to_thread(broker_api.make_initial_request)
         login_ticket = await asyncio.to_thread(broker_api.generate_login_ticket_email)
@@ -279,7 +278,7 @@ async def _login_broker(broker_api, broker_name):
 
 
 async def _get_broker_holdings(broker_api, broker_name, ticker=None):
-    """Helper function to get holdings for BBAE and DSPAC brokers"""
+    """Helper function to get holdings for BBAE"""
     try:
         holdings_data = {}
         holdings_response = await asyncio.to_thread(broker_api.get_account_holdings)

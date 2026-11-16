@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -292,20 +292,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/12/80/630b4b88364e9a8c8c5797f4602d0f76ef820909ee32f0bacb9f90654042/dill-0.4.0.tar.gz", hash = "sha256:0633f1d2df477324f53a895b02c901fb961bdbf65a17122586ea7019292cbcf0", size = 186976, upload-time = "2025-04-16T00:41:48.867Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/50/3d/9373ad9c56321fdab5b41197068e1d8c25883b3fea29dd361f9b55116869/dill-0.4.0-py3-none-any.whl", hash = "sha256:44f54bf6412c2c8464c14e8243eb163690a9800dbe2c367330883b19c7561049", size = 119668, upload-time = "2025-04-16T00:41:47.671Z" },
-]
-
-[[package]]
-name = "dspac-invest-api"
-version = "0.1.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pillow" },
-    { name = "python-dotenv" },
-    { name = "requests" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/13/31/c4108f95dbf76f740f4d89bcf7a28894d3aace8ce605952e55082856b659/dspac_invest_api-0.1.4.tar.gz", hash = "sha256:035285e7a10a4b4bf9089dcb231d15467d652a2fdbec6938a377d1e15dbc3c31", size = 4896, upload-time = "2025-11-19T15:12:58.569Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/35/40/6e7d3f2d2f0c8bad2f3998714a28c2d347542497c27c0e0e70d4b3fb7970/dspac_invest_api-0.1.4-py3-none-any.whl", hash = "sha256:49302803927d3575a81b72a60311c67cd3ab691905e5d74c91488fd11ce83a30", size = 5581, upload-time = "2025-11-19T15:12:57.874Z" },
 ]
 
 [[package]]
@@ -1137,7 +1123,6 @@ dependencies = [
     { name = "bbae-invest-api" },
     { name = "chardet" },
     { name = "curl-cffi" },
-    { name = "dspac-invest-api" },
     { name = "firstrade" },
     { name = "httpx", extra = ["http2"] },
     { name = "mcp" },
@@ -1162,7 +1147,6 @@ requires-dist = [
     { name = "bbae-invest-api", specifier = "==0.1.5" },
     { name = "chardet", specifier = "<6" },
     { name = "curl-cffi", specifier = "==0.16.2" },
-    { name = "dspac-invest-api", specifier = "==0.1.4" },
     { name = "firstrade", specifier = "==0.0.38" },
     { name = "httpx", extras = ["http2"], specifier = "==0.28.1" },
     { name = "mcp", specifier = ">=1.27.1" },
