@@ -557,7 +557,7 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
     false_default = argparse.SUPPRESS if suppress_defaults else False
     empty_default = argparse.SUPPRESS if suppress_defaults else ""
     default_qty_default = argparse.SUPPRESS if suppress_defaults else 1
-    db_default = argparse.SUPPRESS if suppress_defaults else "logs/automation.sqlite3"
+    db_default = argparse.SUPPRESS if suppress_defaults else None
 
     parser.add_argument(
         "--broker",
@@ -618,7 +618,7 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
     parser.add_argument(
         "--db-path",
         default=db_default,
-        help="SQLite path for automation state and dedupe",
+        help="SQLite path for automation state and dedupe (default: SSG_DB_PATH, else logs/automation.sqlite3 under the project root)",
     )
     parser.add_argument(
         "--default-qty",

@@ -70,6 +70,8 @@ class _StubEngine:
     executions keyed by call order. `propose_side_effects` may hold GateError
     instances to simulate a mid-batch rejection."""
 
+    store_path = ":memory:"
+
     def __init__(self, proposals=None, executions=None, propose_side_effects=None):
         self.propose_calls: list[dict] = []
         self.execute_calls: list[dict] = []

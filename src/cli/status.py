@@ -12,6 +12,7 @@ from typing import Any
 from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 from cli_runtime import ExitCode  # type: ignore[import-untyped]
 from rsa_store import RsaStore  # type: ignore[import-untyped]
+from cli.common import store_path
 
 
 def _position_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -65,8 +66,8 @@ async def _run_status(
     args, parser, context, now: datetime | None = None
 ) -> tuple[ExitCode, dict[str, Any]]:
     now = now or datetime.now()
-    rsa_store = RsaStore(args.db_path)
-    recap_store = AutomationRecapStore(args.db_path)
+    rsa_store = RsaStore(store_path(args))
+    recap_store = AutomationRecapStore(store_path(args))
     try:
         trade_rows = rsa_store.list_trades()
 

@@ -7,7 +7,7 @@ in-method imports of the RSA modules) — never `agentic/`.
 from __future__ import annotations
 
 import asyncio
-import os
+import settings
 from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -35,43 +35,6 @@ if TYPE_CHECKING:
     from signals.nasdaq import CalendarSignal
 
 DEFAULT_PLACEHOLDER_ACCOUNT_ID = "primary"
-DEFAULT_RSA_STORE_PATH = "logs/automation.sqlite3"
-DEFAULT_AUTOMATION_STORE_PATH = "logs/automation.sqlite3"
-
-
-def resolve_store_path() -> str:
-    """Resolve the SQLite store path for the RSA + automation tables.
-
-    `SSG_DB_PATH` wins when set, and MUST be absolute. A relative store path
-    lets the process working directory decide which live database a real-money
-    write lands in; the router survived that only because its registration
-    wrapped it in `bash -lc "cd <repo> && ..."`. Launched from a plugin
-    manifest there is no such crutch, so the path is stated explicitly or the
-    process refuses to start.
-
-    Unset (or blank) keeps the historical relative default, so the CLI and TUI
-    behave exactly as before.
-    """
-    raw = os.getenv("SSG_DB_PATH")
-    if raw is None or not raw.strip():
-        return DEFAULT_RSA_STORE_PATH
-    path = raw.strip()
-    if path.startswith("${") and path.endswith("}"):
-        # An MCP manifest that declares env as {"SSG_DB_PATH": "${SSG_DB_PATH}"}
-        # passes the placeholder through verbatim when the variable is unset.
-        # Say so, rather than reporting it as a merely relative path.
-        raise ValueError(
-            f"SSG_DB_PATH is an unexpanded placeholder ({path!r}) — the variable "
-            "was not set in the launching environment. Export an absolute path, "
-            "or drop the passthrough and let the process inherit it."
-        )
-    if not os.path.isabs(path):
-        raise ValueError(
-            f"SSG_DB_PATH must be an absolute path, got {path!r} — a relative "
-            "store path lets the working directory choose which live database "
-            "is written"
-        )
-    return path
 
 
 class NullAccountStatusProvider:
@@ -367,8 +330,7 @@ class ExecutionEngine:
     broker_servers: dict[str, BrokerPort]
     core: EnforcementCore
     provider: AccountStatusProvider
-    rsa_store_path: str = field(default_factory=resolve_store_path)
-    automation_store_path: str = field(default_factory=resolve_store_path)
+    store_path: str = field(default_factory=settings.store_path)
     # Injectable for tests; None = fetch from the real Nasdaq calendar.
     calendar_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
     # Injectable for tests; None = fetch from the real FINRA OTC Daily List.
@@ -410,7 +372,7 @@ class ExecutionEngine:
         module-load time."""
         from rsa_store import RsaStore  # type: ignore[import-untyped]
 
-        return RsaStore(self.rsa_store_path)
+        return RsaStore(self.store_path)
 
     @logged_tool(tool="router.get_rsa_trade")
     async def get_rsa_trade(self, trade_id: int) -> dict[str, Any]:
@@ -647,7 +609,7 @@ class ExecutionEngine:
         )
 
         result = parse_chat_recap_full(recap_text)
-        store = AutomationRecapStore(self.automation_store_path)
+        store = AutomationRecapStore(self.store_path)
         try:
             counts = store.record_recap_extended(recap_text, result, _dt.now())
         finally:
@@ -701,7 +663,7 @@ class ExecutionEngine:
         from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 
         now = _dt.now()
-        store = AutomationRecapStore(self.automation_store_path)
+        store = AutomationRecapStore(self.store_path)
         try:
             counts = {"new": 0, "seen": 0, "expired": 0}
             errors: dict[str, str] = {}
@@ -771,7 +733,7 @@ class ExecutionEngine:
         from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
         from signals import edgar  # type: ignore[import-untyped]
 
-        store = AutomationRecapStore(self.automation_store_path)
+        store = AutomationRecapStore(self.store_path)
         try:
             try:
                 if self.edgar_fetcher is not None:
@@ -837,7 +799,7 @@ class ExecutionEngine:
 
         from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 
-        store = AutomationRecapStore(self.automation_store_path)
+        store = AutomationRecapStore(self.store_path)
         try:
             try:
                 store.dismiss_edgar_lead(lead_id, reason=reason, now=_dt.now())
@@ -854,7 +816,7 @@ class ExecutionEngine:
 
         from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 
-        store = AutomationRecapStore(self.automation_store_path)
+        store = AutomationRecapStore(self.store_path)
         try:
             try:
                 store.dismiss_calendar_signal(signal_id, reason=reason, now=_dt.now())
@@ -874,7 +836,7 @@ class ExecutionEngine:
 
         from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 
-        store = AutomationRecapStore(self.automation_store_path)
+        store = AutomationRecapStore(self.store_path)
         try:
             try:
                 buy_id = store.promote_calendar_signal(signal_id, now=_dt.now())
@@ -1731,8 +1693,6 @@ class ExecutionEngine:
 
 __all__ = [
     "DEFAULT_PLACEHOLDER_ACCOUNT_ID",
-    "DEFAULT_RSA_STORE_PATH",
-    "DEFAULT_AUTOMATION_STORE_PATH",
     "NullAccountStatusProvider",
     "BrokerServerAccountStatusProvider",
     "sanitize_holdings",

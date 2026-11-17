@@ -32,7 +32,7 @@ class FakeEngine:
 
     def __init__(self, result=None, raises=None, store_path=""):
         self.calls = []
-        self.automation_store_path = store_path
+        self.store_path = store_path
         self._result = result or {"ok": True, "trade_id": 7, "position_count": 2}
         self._raises = raises
 

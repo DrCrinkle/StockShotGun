@@ -16,14 +16,11 @@ import logging
 import traceback
 import threading
 from collections import OrderedDict
-from pathlib import Path
 from typing import Dict, Optional, Any, ClassVar
-from dotenv import load_dotenv
+import settings
 from cli_runtime import CliRuntimeError, ExitCode
 from brokers.registry import BROKERS as _REGISTRY
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(PROJECT_ROOT / ".env")
 
 # Global HTTP client with connection pooling
 http_client = httpx.AsyncClient(
@@ -227,7 +224,7 @@ async def _login_broker(broker_api, broker_name):
             from tui.input_handler import tui_async_input
             if login_ticket.get("Data").get("needCaptchaCode", False):
                 captcha_image = await asyncio.to_thread(broker_api.request_captcha)
-                captcha_path = PROJECT_ROOT / f"{broker_name}captcha.png"
+                captcha_path = settings.PROJECT_ROOT / f"{broker_name}captcha.png"
                 await asyncio.to_thread(captcha_image.save, captcha_path, format="PNG")
                 captcha_input = await tui_async_input(
                     f"CAPTCHA image saved to {captcha_path}. Please open it and type in the code: "

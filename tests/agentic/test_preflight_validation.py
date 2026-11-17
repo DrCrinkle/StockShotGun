@@ -35,7 +35,7 @@ def engine(tmp_path: Path) -> ExecutionEngine:
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
-        automation_store_path=str(tmp_path / "automation.sqlite3"),
+        store_path=str(tmp_path / "automation.sqlite3"),
     )
 
 

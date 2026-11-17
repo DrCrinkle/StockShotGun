@@ -89,7 +89,7 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     return db_path, trade_id, router
 
@@ -169,7 +169,7 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     out = asyncio.run(router.sell_arrived(trade_id))
     assert out["ok"] is False
@@ -212,7 +212,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
     assert out["ok"]
@@ -260,7 +260,7 @@ def test_fastmcp_router_registers_sell_arrived():
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path="/tmp/_sa_rsa.sqlite",
+        store_path="/tmp/_sa_rsa.sqlite",
     )
     app = build_router_fastmcp_server(r)
     tools = asyncio.run(app.list_tools())

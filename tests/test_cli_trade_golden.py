@@ -119,6 +119,8 @@ def test_mock_sell_with_limit_price_is_pinned(two_brokers):
 class _StubEngine:
     """Records propose/execute calls; returns a canned single-leg execution."""
 
+    store_path = ":memory:"
+
     def __init__(self, proposal=None, execution=None):
         self.propose_calls: list[dict] = []
         self.execute_calls: list[dict] = []

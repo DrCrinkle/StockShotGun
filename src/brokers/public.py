@@ -1,16 +1,16 @@
 """Public broker integration using official API."""
 
+import settings
 import os
 import json
 import traceback
 import time
-from pathlib import Path
 import uuid
 from brokers.base import rate_limiter, http_client, retry_operation, format_qty
 
 
 # Token cache file location
-TOKEN_CACHE_FILE = Path("./tokens/public_token.json")
+TOKEN_CACHE_FILE = settings.TOKENS_DIR / "public_token.json"
 
 # Token validity in minutes (24 hours)
 TOKEN_VALIDITY_MINUTES = 1440

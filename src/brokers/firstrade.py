@@ -1,5 +1,6 @@
 """Firstrade broker integration."""
 
+import settings
 import asyncio
 import os
 import traceback
@@ -250,7 +251,7 @@ async def get_firstrade_session(session_manager):
                 username=FIRSTRADE_USER,
                 password=FIRSTRADE_PASS,
                 mfa_secret=FIRSTRADE_MFA,
-                profile_path="./tokens/",
+                profile_path=f"{settings.TOKENS_DIR}/",
             )
 
         try:

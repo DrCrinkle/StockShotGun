@@ -65,6 +65,8 @@ def _ctx(**over):
 
 
 class _StubEngine:
+    store_path = ":memory:"
+
     def __init__(self, proposals=None, executions=None, propose_side_effects=None):
         self.propose_calls: list[dict] = []
         self.execute_calls: list[dict] = []

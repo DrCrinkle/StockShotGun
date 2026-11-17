@@ -19,6 +19,7 @@ from brokers.registry import broker_functions_map  # type: ignore[import-untyped
 BROKER_FUNCTIONS = broker_functions_map()
 
 from cli.common import (
+    store_path,
     _default_brokers_for_trade,
     _mock_batch_results,
     _raise_parser_error,
@@ -47,7 +48,7 @@ async def _run_automate_from_recap(args, parser, context):
         ) from exc
 
     upcoming, stock_back = parse_chat_recap(recap_text)
-    store = AutomationRecapStore(args.db_path)
+    store = AutomationRecapStore(store_path(args))
 
     try:
         now = datetime.now()

@@ -4,9 +4,9 @@ import threading
 import webbrowser
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urlencode
-from dotenv import load_dotenv
+from dotenv import set_key
 
-load_dotenv("./.env")
+import settings
 
 TASTYTRADE_OAUTH_APP_URL = (
     "https://my.tastytrade.com/app.html#/manage/api-access/oauth-applications"
@@ -392,13 +392,13 @@ def setup(non_interactive=False, broker_filter=None):
 
     print(f"{'-' * 5} Saving credentials to .env {'-' * 5}")
 
-    # Save ALL credentials (not just filtered) to avoid wiping other brokers
-    with open(".env", "w") as f:
-        for service, credentials in all_brokers.items():
-            for env_var, _ in credentials:
-                value = os.getenv(env_var)
-                if value:
-                    f.write(f"{env_var}={value}\n")
+    # Update keys in place so settings this wizard does not own (HEADLESS,
+    # SSG_*, per-broker extras) survive the save.
+    for service, credentials in all_brokers.items():
+        for env_var, _ in credentials:
+            value = os.getenv(env_var)
+            if value:
+                set_key(settings.ENV_FILE, env_var, value, quote_mode="never")
 
     print("Credentials saved to .env")
 

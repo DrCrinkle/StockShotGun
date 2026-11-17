@@ -16,6 +16,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
 )
+from cli.common import store_path
 from signals import finra  # type: ignore[import-untyped]
 from signals.nasdaq import (  # type: ignore[import-untyped]
     SOURCE_NAME,
@@ -72,7 +73,7 @@ async def _run_signals(
     finra_fetcher: Fetcher | None = None,
 ) -> tuple[ExitCode, dict[str, Any]]:
     now = now or datetime.now()
-    store = AutomationRecapStore(args.db_path)
+    store = AutomationRecapStore(store_path(args))
     try:
         counts: dict[str, int] | None = None
         errors: dict[str, str] = {}

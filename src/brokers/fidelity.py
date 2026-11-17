@@ -45,6 +45,7 @@ report structural facts only — row counts, status codes, account counts.
 
 from __future__ import annotations
 
+import settings
 import asyncio
 import json
 import logging
@@ -82,8 +83,8 @@ PREVIEW_ORDER_URL = f"{ORIGIN}/ftgw/digital/trade-equity/previewSrvc"
 ORDER_STATUS_URL = f"{ORIGIN}/ftgw/digital/trade-equity/orderStatus"
 GET_QUOTE_URL = f"{ORIGIN}/ftgw/digital/trade-equity/getquote"
 
-COOKIES_PATH = Path("./tokens/fidelity_cookies.pkl")
-CTX_PATH = Path("./tokens/fidelity_ctx.json")
+COOKIES_PATH = settings.TOKENS_DIR / "fidelity_cookies.pkl"
+CTX_PATH = settings.TOKENS_DIR / "fidelity_ctx.json"
 
 # The host every request in this module targets. Cookies scoped to sibling
 # hosts (.ecaap.fidelity.com, .dmt.fidelity.com) do not apply to it and are
@@ -1749,7 +1750,7 @@ async def get_fidelity_session(session_manager: Any) -> Optional[dict[str, Any]]
             return None
 
         try:
-            os.makedirs("./tokens/", exist_ok=True)
+            os.makedirs(settings.TOKENS_DIR, exist_ok=True)
             state = FidelitySession()
             session_manager.sessions["fidelity"] = {
                 "username": fidelity_user or "",

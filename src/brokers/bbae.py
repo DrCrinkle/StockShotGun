@@ -1,5 +1,6 @@
 """BBAE broker integration (Redbridge Securities, via ``bbae_invest_api``)."""
 
+import settings
 import asyncio
 import os
 import traceback
@@ -169,7 +170,7 @@ async def get_bbae_session(session_manager):
 
         try:
             broker = await asyncio.to_thread(
-                BBAEAPI, user, password, creds_path="./tokens/"
+                BBAEAPI, user, password, creds_path=f"{settings.TOKENS_DIR}/"
             )
             if await _login_broker(broker, _NAME):
                 session_manager.sessions[_SESSION_KEY] = broker

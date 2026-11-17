@@ -45,7 +45,7 @@ def router_and_db(tmp_path: Path) -> tuple[ExecutionEngine, Path]:
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     return router, db_path
 

@@ -29,7 +29,7 @@ from sweep_persistence import (  # type: ignore[import-untyped]
     persist_sweep_results,
 )
 
-from cli.common import _raise_parser_error
+from cli.common import _raise_parser_error, store_path
 
 
 def _resolve_today_date(reference_now: datetime, today_override: str):
@@ -155,7 +155,7 @@ async def _run_sweep(args, parser, context):
                 "--from-trade cannot be combined with positional ticker or --ratio",
                 context,
             )
-        rsa_store = RsaStore(args.db_path)
+        rsa_store = RsaStore(store_path(args))
     elif args.ticker is None or args.ratio is None:
         _raise_parser_error(
             parser,

@@ -85,7 +85,7 @@ def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngi
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
 
 
@@ -174,7 +174,7 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     out = asyncio.run(r.run_sweep(trade_id))
     c = out["classifications"][0]
@@ -218,7 +218,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
         broker_servers={},  # NO brokers registered
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     out = asyncio.run(router.run_sweep(trade_id))
     assert out["ok"]
@@ -243,7 +243,7 @@ def test_fastmcp_router_registers_rsa_tools():
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
-        rsa_store_path=str(db_path),
+        store_path=str(db_path),
     )
     app = build_router_fastmcp_server(r)
     tools = asyncio.run(app.list_tools())

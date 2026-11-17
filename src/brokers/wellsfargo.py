@@ -1,5 +1,6 @@
 """Wells Fargo Advisors broker integration using zendriver."""
 
+import settings
 import os
 import re
 import asyncio
@@ -85,7 +86,7 @@ logger = logging.getLogger(__name__)
 class WellsFargoClient:
     """Wells Fargo Advisors client with browser automation."""
 
-    COOKIES_PATH = "./tokens/wellsfargo_cookies.pkl"
+    COOKIES_PATH = str(settings.TOKENS_DIR / "wellsfargo_cookies.pkl")
 
     def __init__(
         self,

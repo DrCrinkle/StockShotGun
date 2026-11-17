@@ -1,26 +1,21 @@
-"""SSG_DB_PATH resolution for the RSA/automation SQLite store.
+"""Where the store, state and log files resolve (`settings`).
 
-A relative store path lets the process working directory decide which live
-database a real-money write lands in. The router used to be pinned by a
-`cd` inside a `bash -lc` wrapper; once it is launched from a plugin manifest
-that crutch is gone, so the path has to be explicit and absolute.
+A relative path would let the process working directory decide which live
+database a real-money write lands in, so defaults are anchored to the project
+root and `SSG_DB_PATH` must be absolute.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from execution.engine import (
-    DEFAULT_AUTOMATION_STORE_PATH,
-    DEFAULT_RSA_STORE_PATH,
-    resolve_store_path,
-)
+import settings
+from settings import DEFAULT_STORE_PATH, PROJECT_ROOT, store_path as resolve_store_path
 
 
-def test_unset_keeps_historical_relative_default(monkeypatch):
+def test_unset_uses_the_project_rooted_default(monkeypatch):
     monkeypatch.delenv("SSG_DB_PATH", raising=False)
-    assert resolve_store_path() == DEFAULT_RSA_STORE_PATH
-    assert resolve_store_path() == DEFAULT_AUTOMATION_STORE_PATH
+    assert resolve_store_path() == str(DEFAULT_STORE_PATH)
 
 
 def test_absolute_value_is_used(monkeypatch, tmp_path):
@@ -37,7 +32,7 @@ def test_relative_value_is_rejected(monkeypatch):
 
 def test_blank_value_falls_back_to_default(monkeypatch):
     monkeypatch.setenv("SSG_DB_PATH", "   ")
-    assert resolve_store_path() == DEFAULT_RSA_STORE_PATH
+    assert resolve_store_path() == str(DEFAULT_STORE_PATH)
 
 
 def test_whitespace_is_stripped(monkeypatch, tmp_path):
@@ -58,8 +53,7 @@ def test_engine_fields_resolve_from_env(monkeypatch, tmp_path):
         core=object(),  # type: ignore[arg-type]
         provider=object(),  # type: ignore[arg-type]
     )
-    assert engine.rsa_store_path == str(target)
-    assert engine.automation_store_path == str(target)
+    assert engine.store_path == str(target)
 
 
 def test_engine_fields_keep_default_when_unset(monkeypatch):
@@ -71,7 +65,7 @@ def test_engine_fields_keep_default_when_unset(monkeypatch):
         core=object(),  # type: ignore[arg-type]
         provider=object(),  # type: ignore[arg-type]
     )
-    assert engine.rsa_store_path == DEFAULT_RSA_STORE_PATH
+    assert engine.store_path == str(DEFAULT_STORE_PATH)
 
 
 def test_explicit_argument_still_wins(monkeypatch, tmp_path):
@@ -84,9 +78,9 @@ def test_explicit_argument_still_wins(monkeypatch, tmp_path):
         broker_servers={},
         core=object(),  # type: ignore[arg-type]
         provider=object(),  # type: ignore[arg-type]
-        rsa_store_path="/tmp/explicit.sqlite3",
+        store_path="/tmp/explicit.sqlite3",
     )
-    assert engine.rsa_store_path == "/tmp/explicit.sqlite3"
+    assert engine.store_path == "/tmp/explicit.sqlite3"
 
 
 def test_unexpanded_placeholder_is_reported_as_such(monkeypatch):
@@ -96,3 +90,16 @@ def test_unexpanded_placeholder_is_reported_as_such(monkeypatch):
     monkeypatch.setenv("SSG_DB_PATH", "${SSG_DB_PATH}")
     with pytest.raises(ValueError, match="unexpanded placeholder"):
         resolve_store_path()
+
+
+def test_default_does_not_follow_the_working_directory(monkeypatch, tmp_path):
+    monkeypatch.delenv("SSG_DB_PATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert resolve_store_path() == str(PROJECT_ROOT / "logs" / "automation.sqlite3")
+
+
+def test_state_and_log_dirs_anchor_relative_overrides(monkeypatch):
+    monkeypatch.setenv("SSG_STATE_DIR", "var/state")
+    monkeypatch.setenv("SSG_MCP_LOG_DIR", "var/mcp")
+    assert settings.state_dir() == PROJECT_ROOT / "var" / "state"
+    assert settings.mcp_log_dir() == PROJECT_ROOT / "var" / "mcp"

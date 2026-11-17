@@ -7,6 +7,7 @@ modules never need to import from each other in a way that creates a cycle.
 
 import asyncio
 import os
+import settings
 import sys
 from typing import Any, NoReturn
 
@@ -39,6 +40,11 @@ async def get_engine() -> Any:
             _engine = ExecutionEngine.from_all_brokers()
         return _engine
 
+
+
+def store_path(args) -> str:
+    """The SQLite store a command reads and writes: `--db-path`, else `settings`."""
+    return getattr(args, "db_path", None) or settings.store_path()
 
 
 def _raise_parser_error(parser, message, context) -> NoReturn:
@@ -289,7 +295,7 @@ def _iso_split_date(value: str | None, today: Any = None) -> str | None:
     return None
 
 
-def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | None, str | None, int | None]:
+def resolve_split_ratio(ticker: str, store_path: str) -> tuple[str | None, str | None, int | None]:
     """Look up a pending buy signal's split ratio for ``ticker``.
 
     The CLI knows the ticker and quantity but not the split terms, and
@@ -307,7 +313,7 @@ def resolve_split_ratio(ticker: str, automation_store_path: str) -> tuple[str | 
 
     store = None
     try:
-        store = AutomationRecapStore(automation_store_path)
+        store = AutomationRecapStore(store_path)
         row = store.conn.execute(
             "SELECT id, ratio, target_date FROM buy_signals "
             "WHERE UPPER(ticker) = ? AND status = 'pending' "
@@ -373,7 +379,7 @@ async def capture_rsa_trade(
     signal_id = None
     if not split_ratio:
         split_ratio, resolved_date, signal_id = resolve_split_ratio(
-            ticker, getattr(engine, "automation_store_path", "")
+            ticker, engine.store_path
         )
 
     if not split_ratio:

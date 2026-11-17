@@ -1,8 +1,8 @@
 """Robinhood broker integration."""
 
+import settings
 import asyncio
 import importlib
-import os
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,11 +43,7 @@ _ORDER_RETRY_BASE_DELAY = 5.0
 _ORDER_RETRY_MAX_DELAY = 60.0
 _ORDER_REJECTED_STATES = frozenset({"rejected", "failed", "cancelled", "canceled"})
 
-# Absolute, so the token cache does not follow the process working directory.
-_TOKEN_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "tokens",
-)
+_TOKEN_DIR = str(settings.TOKENS_DIR)
 
 
 async def _get_robinhood_accounts() -> List[dict]:

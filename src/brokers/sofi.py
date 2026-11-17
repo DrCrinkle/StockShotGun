@@ -1,5 +1,6 @@
 """SoFi broker integration."""
 
+import settings
 import json
 import os
 import asyncio
@@ -814,13 +815,13 @@ async def get_sofi_session(session_manager):
             return None
 
         try:
-            os.makedirs("./tokens/", exist_ok=True)
+            os.makedirs(settings.TOKENS_DIR, exist_ok=True)
 
             sofi_session = {
                 "username": SOFI_USER,
                 "password": SOFI_PASS,
                 "totp_secret": SOFI_TOTP,
-                "cookies_path": "./tokens/sofi_cookies.pkl",
+                "cookies_path": str(settings.TOKENS_DIR / "sofi_cookies.pkl"),
             }
 
             session_manager.sessions["sofi"] = sofi_session

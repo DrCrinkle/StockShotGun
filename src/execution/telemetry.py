@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import functools
 import json
-import os
+import settings
 import threading
 import time
 from datetime import UTC, datetime
@@ -120,7 +120,7 @@ class TelemetryLog:
 
     def __init__(self, log_dir: str | Path | None = None):
         d = Path(
-            log_dir if log_dir is not None else os.getenv("SSG_MCP_LOG_DIR", "logs")
+            log_dir if log_dir is not None else settings.mcp_log_dir()
         )
         d.mkdir(parents=True, exist_ok=True)
         self.dir = d

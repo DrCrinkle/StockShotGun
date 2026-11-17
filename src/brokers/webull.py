@@ -34,6 +34,7 @@ unconditionally overrides the signer to HMAC-SHA256 with a SHA256 body digest.
 The docs are stale; the wire format below is what the server actually accepts.
 """
 
+import settings
 import asyncio
 import base64
 import hashlib
@@ -45,7 +46,6 @@ import socket
 import time
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from urllib.parse import quote
 
 from .base import api_cache, format_qty, http_client, rate_limiter
@@ -68,7 +68,7 @@ _ISO_8601 = "%Y-%m-%dT%H:%M:%SZ"
 _VERIFY_TIMEOUT_SECONDS = 300
 _VERIFY_POLL_SECONDS = 5
 
-_TOKEN_DIR = Path("tokens")
+_TOKEN_DIR = settings.TOKENS_DIR
 _TRADING_SESSIONS = ("CORE", "ALL", "NIGHT")
 
 

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import os
+import settings
 from dataclasses import dataclass
-from pathlib import Path
 
 from enforcement.account_checks import (
     DEFAULT_RECONCILIATION_EPSILON,
@@ -39,10 +38,6 @@ from enforcement.types import (
 DEFAULT_PROPOSAL_TTL_SECONDS = 300.0
 
 
-def _default_state_dir() -> Path:
-    return Path(os.getenv("SSG_STATE_DIR", "logs"))
-
-
 @dataclass
 class EnforcementCore:
     """Composition root for the enforcement library.
@@ -60,7 +55,7 @@ class EnforcementCore:
 
     @classmethod
     def from_default_paths(cls) -> "EnforcementCore":
-        d = _default_state_dir()
+        d = settings.state_dir()
         d.mkdir(parents=True, exist_ok=True)
         return cls(
             proposal_store=ProposalStore(d / "proposals.sqlite"),

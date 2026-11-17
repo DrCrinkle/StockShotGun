@@ -38,7 +38,7 @@ def engine(tmp_path: Path) -> ExecutionEngine:
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
-        automation_store_path=str(tmp_path / "automation.sqlite3"),
+        store_path=str(tmp_path / "automation.sqlite3"),
     )
 
 
@@ -63,7 +63,7 @@ def _seed_signal(db_path: str) -> int:
 
 
 def test_scan_signals_refresh_false_reads_store(engine: ExecutionEngine):
-    _seed_signal(engine.automation_store_path)
+    _seed_signal(engine.store_path)
     result = asyncio.run(engine.scan_signals(refresh=False))
     assert result["ok"] is True
     assert result["signals"][0]["ticker"] == "ABCD"
@@ -110,10 +110,10 @@ def test_scan_signals_refresh_true_fetch_failure_returns_structured_error(
 
 
 def test_dismiss_signal(engine: ExecutionEngine):
-    row_id = _seed_signal(engine.automation_store_path)
+    row_id = _seed_signal(engine.store_path)
     result = asyncio.run(engine.dismiss_signal(signal_id=row_id, reason="illiquid"))
     assert result["ok"] is True
-    store = AutomationRecapStore(engine.automation_store_path)
+    store = AutomationRecapStore(engine.store_path)
     assert store.list_calendar_signals()[0]["status"] == "dismissed"
     store.conn.close()
 
@@ -125,7 +125,7 @@ def test_dismiss_unknown_signal_errors_cleanly(engine: ExecutionEngine):
 
 
 def test_promote_signal_creates_buy_signal(engine: ExecutionEngine):
-    row_id = _seed_signal(engine.automation_store_path)
+    row_id = _seed_signal(engine.store_path)
     result = asyncio.run(engine.promote_signal(signal_id=row_id))
     assert result["ok"] is True
     assert isinstance(result["buy_signal_id"], int)
