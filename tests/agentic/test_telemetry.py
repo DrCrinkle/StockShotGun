@@ -14,12 +14,9 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
-from agentic._telemetry import (
-    configure_telemetry_log,
-    reset_telemetry_log,
-)
-from agentic.router import NullAccountStatusProvider, Router
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.telemetry import configure_telemetry_log, reset_telemetry_log
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -60,10 +57,10 @@ def core(tmp_path: Path) -> EnforcementCore:
 
 
 @pytest.fixture
-def router(core: EnforcementCore) -> Router:
+def router(core: EnforcementCore) -> ExecutionEngine:
     specs = [_fake_spec("FakeA"), _fake_spec("FakeB")]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    return Router(
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    return ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -78,7 +75,7 @@ def _read_log(d: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def test_health_check_emits_log_line(telemetry_dir: Path, router: Router):
+def test_health_check_emits_log_line(telemetry_dir: Path, router: ExecutionEngine):
     asyncio.run(router.broker_servers["FakeA"].health_check())
     lines = _read_log(telemetry_dir)
     assert lines, "no telemetry line written"
@@ -90,7 +87,7 @@ def test_health_check_emits_log_line(telemetry_dir: Path, router: Router):
 
 
 def test_router_list_brokers_emits_line_with_required_fields(
-    telemetry_dir: Path, router: Router
+    telemetry_dir: Path, router: ExecutionEngine
 ):
     asyncio.run(router.list_brokers())
     lines = _read_log(telemetry_dir)
@@ -102,7 +99,7 @@ def test_router_list_brokers_emits_line_with_required_fields(
 
 
 def test_propose_order_log_distinguishes_dry_run_from_live(
-    telemetry_dir: Path, router: Router
+    telemetry_dir: Path, router: ExecutionEngine
 ):
     asyncio.run(
         router.propose_order(
@@ -123,7 +120,7 @@ def test_propose_order_log_distinguishes_dry_run_from_live(
     assert flags == [False, True], "ISC-32: dry_run field must distinguish live vs dry-run"
 
 
-def test_log_redacts_tokens_to_prefix(telemetry_dir: Path, router: Router):
+def test_log_redacts_tokens_to_prefix(telemetry_dir: Path, router: ExecutionEngine):
     """`proposal_id` / `confirmation_token` in kwargs must be truncated."""
     proposal = asyncio.run(
         router.propose_order(
@@ -141,13 +138,13 @@ def test_log_redacts_tokens_to_prefix(telemetry_dir: Path, router: Router):
     assert len(logged) <= 9  # 8 chars + ellipsis
 
 
-def test_log_omits_credential_keys_from_args(telemetry_dir: Path, router: Router):
+def test_log_omits_credential_keys_from_args(telemetry_dir: Path, router: ExecutionEngine):
     """Credential-shaped keys in args (any depth) get dropped before logging."""
 
     async def _call():
         # Simulate a future tool that took a payload with credential-shaped keys
         # via the decorator on health_check — kwargs go through _redact.
-        from agentic._telemetry import _redact  # noqa: PLC0415
+        from execution.telemetry import _redact
 
         payload = {
             "ok": True,
@@ -165,7 +162,7 @@ def test_log_omits_credential_keys_from_args(telemetry_dir: Path, router: Router
     assert "qty" in blob  # legitimate field survives
 
 
-def test_log_path_uses_daily_rotation_filename(telemetry_dir: Path, router: Router):
+def test_log_path_uses_daily_rotation_filename(telemetry_dir: Path, router: ExecutionEngine):
     asyncio.run(router.list_brokers())
     today = datetime.now(UTC).date().isoformat()
     expected = telemetry_dir / f"mcp-{today}.jsonl"
@@ -176,14 +173,14 @@ def test_log_writes_to_logs_directory_by_default(tmp_path: Path, monkeypatch: py
     """ISC-31 — default destination is `logs/` (overridable via env var)."""
     reset_telemetry_log()
     monkeypatch.setenv("SSG_MCP_LOG_DIR", str(tmp_path / "logs"))
-    from agentic._telemetry import telemetry_log  # noqa: PLC0415
+    from execution.telemetry import telemetry_log
 
     log = telemetry_log()
     assert str(log.dir).endswith("logs")
     reset_telemetry_log()
 
 
-def test_failed_call_records_error_reason(telemetry_dir: Path, router: Router):
+def test_failed_call_records_error_reason(telemetry_dir: Path, router: ExecutionEngine):
     """When a router call raises, the log line records ok=false + error_reason."""
     import contextlib
 

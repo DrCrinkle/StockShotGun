@@ -7,11 +7,8 @@ from typing import Any
 
 import pytest
 
-from agentic._base import (
-    BrokerMCPSpec,
-    build_broker_mcp_spec,
-    build_fastmcp_server,
-)
+from execution.in_process import BrokerMCPSpec, build_broker_mcp_spec
+from agentic._base import build_fastmcp_server
 from brokers import registry
 from enforcement import (
     AuditLog,

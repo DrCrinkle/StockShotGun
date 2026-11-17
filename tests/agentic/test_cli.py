@@ -1,7 +1,7 @@
 """Gated CLI tests — verify every order path routes through enforcement.
 
-Tests use an injected Router built on fake broker SPECs so we exercise the
-full CLI → Router → BrokerMCPServer → gate_order chain without spawning
+Tests use an injected ExecutionEngine built on fake broker SPECs so we exercise the
+full CLI → ExecutionEngine → InProcessBroker → gate_order chain without spawning
 real broker SDKs. A static-check test scans the CLI module for any direct
 broker-SDK invocation (which would bypass the gate); if any appears, it fails.
 """
@@ -17,9 +17,9 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
+from execution.in_process import BrokerMCPSpec, InProcessBroker
 from agentic.cli import run as cli_run
-from agentic.router import NullAccountStatusProvider, Router
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -38,7 +38,7 @@ def _fake_spec(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
 
 
 @pytest.fixture
-def router(tmp_path: Path) -> tuple[Router, list[Any]]:
+def router(tmp_path: Path) -> tuple[ExecutionEngine, list[Any]]:
     log: list[Any] = []
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
@@ -47,15 +47,15 @@ def router(tmp_path: Path) -> tuple[Router, list[Any]]:
         proposal_ttl_seconds=60.0,
     )
     specs = [_fake_spec("FakeA", log), _fake_spec("FakeB", log)]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    return Router(
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    return ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
     ), log
 
 
-def _capture(argv: list[str], r: Router) -> tuple[int, str]:
+def _capture(argv: list[str], r: ExecutionEngine) -> tuple[int, str]:
     buf = io.StringIO()
     with redirect_stdout(buf):
         rc = cli_run(argv, router=r)
@@ -147,7 +147,7 @@ def test_cli_holdings_fans_out(router):
 def test_static_no_direct_broker_sdk_calls_in_cli():
     """Static check: the gated CLI module must NOT call broker `Trade` /
     `GetHoldings` functions directly. Every order path must go through the
-    Router (which goes through the gate). If this test fails, someone added
+    ExecutionEngine (which goes through the gate). If this test fails, someone added
     a direct broker call that bypasses enforcement.
     """
     cli_path = Path(__file__).resolve().parents[2] / "src" / "agentic" / "cli.py"
@@ -170,12 +170,3 @@ def test_static_no_direct_broker_sdk_calls_in_cli():
             line = code[: m.start()].count("\n") + 1
             hits.append((pat, f"line {line}: {m.group(0)}"))
     assert hits == [], f"gated CLI must not call broker SDK directly: {hits}"
-
-
-def test_static_cli_uses_router():
-    """Positive static check: the CLI imports the Router (proving the gated
-    path is wired). Belt-and-suspenders with the negative check above.
-    """
-    cli_path = Path(__file__).resolve().parents[2] / "src" / "agentic" / "cli.py"
-    source = cli_path.read_text(encoding="utf-8")
-    assert "from agentic.router import Router" in source

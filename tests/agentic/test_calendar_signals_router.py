@@ -19,7 +19,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agentic.router import NullAccountStatusProvider, Router
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
@@ -27,14 +27,14 @@ from signals.nasdaq import CalendarSignal
 
 
 @pytest.fixture
-def engine(tmp_path: Path) -> Router:
+def engine(tmp_path: Path) -> ExecutionEngine:
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
         audit=AuditLog(tmp_path / "audit.jsonl"),
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    return Router(
+    return ExecutionEngine(
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
@@ -62,7 +62,7 @@ def _seed_signal(db_path: str) -> int:
     return row_id
 
 
-def test_scan_signals_refresh_false_reads_store(engine: Router):
+def test_scan_signals_refresh_false_reads_store(engine: ExecutionEngine):
     _seed_signal(engine.automation_store_path)
     result = asyncio.run(engine.scan_signals(refresh=False))
     assert result["ok"] is True
@@ -71,7 +71,7 @@ def test_scan_signals_refresh_false_reads_store(engine: Router):
 
 
 def test_scan_signals_refresh_true_uses_injected_fetcher(
-    engine: Router, monkeypatch: pytest.MonkeyPatch
+    engine: ExecutionEngine, monkeypatch: pytest.MonkeyPatch
 ):
     async def _real_fetcher_should_never_be_called(*args, **kwargs):
         raise AssertionError("real fetcher called")
@@ -98,7 +98,7 @@ def test_scan_signals_refresh_true_uses_injected_fetcher(
 
 
 def test_scan_signals_refresh_true_fetch_failure_returns_structured_error(
-    engine: Router,
+    engine: ExecutionEngine,
 ):
     async def failing_fetch():
         raise RuntimeError("nasdaq down")
@@ -109,7 +109,7 @@ def test_scan_signals_refresh_true_fetch_failure_returns_structured_error(
     assert "nasdaq down" in result["error"]
 
 
-def test_dismiss_signal(engine: Router):
+def test_dismiss_signal(engine: ExecutionEngine):
     row_id = _seed_signal(engine.automation_store_path)
     result = asyncio.run(engine.dismiss_signal(signal_id=row_id, reason="illiquid"))
     assert result["ok"] is True
@@ -118,27 +118,27 @@ def test_dismiss_signal(engine: Router):
     store.conn.close()
 
 
-def test_dismiss_unknown_signal_errors_cleanly(engine: Router):
+def test_dismiss_unknown_signal_errors_cleanly(engine: ExecutionEngine):
     result = asyncio.run(engine.dismiss_signal(signal_id=99999, reason="whatever"))
     assert result["ok"] is False
     assert "not found" in result["error"]
 
 
-def test_promote_signal_creates_buy_signal(engine: Router):
+def test_promote_signal_creates_buy_signal(engine: ExecutionEngine):
     row_id = _seed_signal(engine.automation_store_path)
     result = asyncio.run(engine.promote_signal(signal_id=row_id))
     assert result["ok"] is True
     assert isinstance(result["buy_signal_id"], int)
 
 
-def test_promote_unknown_signal_errors_cleanly(engine: Router):
+def test_promote_unknown_signal_errors_cleanly(engine: ExecutionEngine):
     result = asyncio.run(engine.promote_signal(signal_id=99999))
     assert result["ok"] is False
     assert "not found" in result["error"]
 
 
-def test_calendar_signal_tools_registered_as_fastmcp_tools(engine: Router):
-    from agentic.router import build_router_fastmcp_server
+def test_calendar_signal_tools_registered_as_fastmcp_tools(engine: ExecutionEngine):
+    from agentic.router._server import build_router_fastmcp_server
 
     app = build_router_fastmcp_server(engine)
     tools = asyncio.run(app.list_tools())
@@ -161,7 +161,7 @@ def _cs(ticker, ratio="1:10", effective_date="2099-02-01"):
     )
 
 
-def test_scan_signals_ingests_both_sources(engine: Router):
+def test_scan_signals_ingests_both_sources(engine: ExecutionEngine):
     engine.calendar_fetcher = _fake([_cs("NASQ")])
     engine.finra_fetcher = _fake([_cs("OTCX", ratio="2:5")])
     result = asyncio.run(engine.scan_signals(refresh=True))
@@ -173,7 +173,7 @@ def test_scan_signals_ingests_both_sources(engine: Router):
     assert by_ticker["OTCX"]["source"] == "finra_otc_daily_list"
 
 
-def test_scan_signals_one_source_down_still_ingests_the_other(engine: Router):
+def test_scan_signals_one_source_down_still_ingests_the_other(engine: ExecutionEngine):
     engine.calendar_fetcher = _fake(error="nasdaq down")
     engine.finra_fetcher = _fake([_cs("OTCX")])
     result = asyncio.run(engine.scan_signals(refresh=True))
@@ -182,7 +182,7 @@ def test_scan_signals_one_source_down_still_ingests_the_other(engine: Router):
     assert [row["ticker"] for row in result["signals"]] == ["OTCX"]
 
 
-def test_scan_signals_all_sources_down_is_structured_error(engine: Router):
+def test_scan_signals_all_sources_down_is_structured_error(engine: ExecutionEngine):
     engine.calendar_fetcher = _fake(error="nasdaq down")
     engine.finra_fetcher = _fake(error="finra down")
     result = asyncio.run(engine.scan_signals(refresh=True))
@@ -207,7 +207,7 @@ def _filing(accession="0001213900-26-105209", ticker="ITOC"):
     )
 
 
-def test_scan_split_filings_stores_and_returns_leads(engine: Router):
+def test_scan_split_filings_stores_and_returns_leads(engine: ExecutionEngine):
     async def fetch(lookback_days):
         assert lookback_days == 3
         return [_filing(), _filing("0001213900-26-093732")]
@@ -224,7 +224,7 @@ def test_scan_split_filings_stores_and_returns_leads(engine: Router):
     assert again["counts"] == {"new": 0, "seen": 2}
 
 
-def test_scan_split_filings_failure_is_structured(engine: Router):
+def test_scan_split_filings_failure_is_structured(engine: ExecutionEngine):
     async def fetch(lookback_days):
         raise RuntimeError("SEC_USER_AGENT is not set")
 
@@ -237,7 +237,7 @@ def test_scan_split_filings_failure_is_structured(engine: Router):
     }
 
 
-def test_dismiss_edgar_lead(engine: Router):
+def test_dismiss_edgar_lead(engine: ExecutionEngine):
     async def fetch(lookback_days):
         return [_filing()]
 
@@ -250,7 +250,7 @@ def test_dismiss_edgar_lead(engine: Router):
     assert again["ok"] is False
 
 
-def test_find_split_filings(engine: Router, monkeypatch: pytest.MonkeyPatch):
+def test_find_split_filings(engine: ExecutionEngine, monkeypatch: pytest.MonkeyPatch):
     import signals.edgar
 
     async def resolve(ticker):
@@ -272,7 +272,7 @@ def test_find_split_filings(engine: Router, monkeypatch: pytest.MonkeyPatch):
     assert unknown["ok"] is True and unknown["cik"] is None and unknown["filings"] == []
 
 
-def test_find_split_filings_failure_is_structured(engine: Router):
+def test_find_split_filings_failure_is_structured(engine: ExecutionEngine):
     # the autouse conftest guard makes the real lookup raise
     result = asyncio.run(engine.find_split_filings(ticker="ITOC"))
     assert result["ok"] is False

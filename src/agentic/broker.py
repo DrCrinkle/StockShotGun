@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import sys
 
-from agentic._base import build_broker_mcp_spec, run_stdio
+from execution.in_process import build_broker_mcp_spec
+from agentic._base import run_stdio
 from brokers import registry
 
 

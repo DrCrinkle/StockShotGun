@@ -35,7 +35,7 @@ async def get_engine() -> Any:
     global _engine
     async with _engine_lock:
         if _engine is None:
-            from execution import ExecutionEngine
+            from execution.engine import ExecutionEngine
 
             _engine = ExecutionEngine.from_all_brokers()
         return _engine

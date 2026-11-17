@@ -1,12 +1,4 @@
-"""FastMCP wiring for the router MCP (ADR 0006 step 2).
-
-The `ExecutionEngine` class body — plus the store-path constants, account
-status providers, and `load_all_broker_specs` — now live in canonical form in
-`execution/engine.py`. This module holds only the MCP *transport*
-(`build_router_fastmcp_server`) and the stdio entrypoint glue (`run_stdio`),
-and re-exports the engine names so existing `from agentic.router._server import
-...` / `from agentic.router import ...` callers keep working unchanged.
-"""
+"""FastMCP transport for the router MCP: wraps `ExecutionEngine` as agent tools."""
 
 from __future__ import annotations
 
@@ -14,18 +6,7 @@ import asyncio
 import os
 from typing import Any
 
-from execution.engine import (  # noqa: F401 — re-exported for back-compat
-    DEFAULT_AUTOMATION_STORE_PATH,
-    DEFAULT_PLACEHOLDER_ACCOUNT_ID,
-    DEFAULT_RSA_STORE_PATH,
-    BrokerServerAccountStatusProvider,
-    ExecutionEngine,
-    NullAccountStatusProvider,
-    Router,
-    load_all_broker_specs,
-    sanitize_holdings,
-)
-from enforcement import gate_order  # noqa: F401 — back-compat re-export only; the engine's call site reads execution.engine.gate_order
+from execution.engine import ExecutionEngine
 
 
 def build_router_fastmcp_server(router: ExecutionEngine) -> Any:

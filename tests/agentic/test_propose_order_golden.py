@@ -28,8 +28,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
-from agentic.router import NullAccountStatusProvider, Router
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import AuditLog, BrokerAccount, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -57,7 +57,7 @@ def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
 
 
 @pytest.fixture
-def engine(tmp_path: Path) -> Router:
+def engine(tmp_path: Path) -> ExecutionEngine:
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
         audit=AuditLog(tmp_path / "audit.jsonl"),
@@ -71,12 +71,12 @@ def engine(tmp_path: Path) -> Router:
         _fake_spec("Public", ["primary"]),
         _fake_spec("Robinhood", ["taxable", "ira"]),
     ]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    return Router(broker_servers=servers, core=core, provider=NullAccountStatusProvider())
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    return ExecutionEngine(broker_servers=servers, core=core, provider=NullAccountStatusProvider())
 
 
 @pytest.fixture
-def capture_gate(monkeypatch, engine: Router):
+def capture_gate(monkeypatch, engine: ExecutionEngine):
     """Patch `gate_order` inside the engine module so `propose_order` runs the
     real account-discovery + intent-building path but the gate itself is a
     spy — same technique the old cli_bridge golden test used.
@@ -106,7 +106,7 @@ def capture_gate(monkeypatch, engine: Router):
 
 
 def test_propose_order_intent_uses_real_discovered_accounts(
-    engine: Router, capture_gate: dict
+    engine: ExecutionEngine, capture_gate: dict
 ):
     out = _run(
         engine.propose_order(
@@ -137,7 +137,7 @@ def test_propose_order_intent_uses_real_discovered_accounts(
     assert out["leg_count"] == 3
 
 
-def test_propose_order_binds_dry_run_from_caller(engine: Router, capture_gate: dict):
+def test_propose_order_binds_dry_run_from_caller(engine: ExecutionEngine, capture_gate: dict):
     _run(
         engine.propose_order(
             ticker="XYZ",
@@ -154,7 +154,7 @@ def test_propose_order_binds_dry_run_from_caller(engine: Router, capture_gate: d
 
 
 def test_propose_order_ref_price_defaults_to_zero_for_market_orders(
-    engine: Router, capture_gate: dict
+    engine: ExecutionEngine, capture_gate: dict
 ):
     _run(
         engine.propose_order(

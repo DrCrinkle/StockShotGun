@@ -1,6 +1,6 @@
 """Subprocess broker MCP client — talks to a per-broker MCP child process over stdio.
 
-`SubprocessBrokerProxy` exposes the same async interface as `BrokerMCPServer`
+`SubprocessBrokerProxy` exposes the same async interface as `InProcessBroker`
 (`health_check`, `get_holdings_at_broker`, `list_accounts_at_broker`,
 `place_at_broker`) but routes each call as an MCP `call_tool` over a stdio
 subprocess. Each broker's MCP runs as `python -m agentic.broker <BrokerName>`
@@ -25,7 +25,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
-from agentic._base import PlaceResult
+from execution.in_process import PlaceResult
 
 
 @dataclass

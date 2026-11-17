@@ -1,6 +1,6 @@
 """Gated CLI — every order-placing code path here routes through `gate_order`.
 
-Operator-facing CLI that uses the in-process `Router` for fan-out, the
+Operator-facing CLI that uses the in-process `ExecutionEngine` for fan-out, the
 `EnforcementCore` for safety gates, and the audit log for tamper-evident
 history. Live order placement is a deliberate two-step propose-then-execute
 flow; single-call live orders are explicitly forbidden (ISC-18).
@@ -44,7 +44,7 @@ import json
 import sys
 from typing import Any
 
-from agentic.router import Router
+from execution.engine import ExecutionEngine
 
 OK = 0
 ERR = 1
@@ -119,20 +119,20 @@ def _parse_broker_list(raw: str | list[str] | None) -> list[str] | None:
     return [b.strip() for b in raw.split(",") if b.strip()]
 
 
-async def _cmd_list_brokers(router: Router, args: argparse.Namespace) -> int:
+async def _cmd_list_brokers(router: ExecutionEngine, args: argparse.Namespace) -> int:
     out = await router.list_brokers()
     _print(out, args.json)
     return OK
 
 
-async def _cmd_holdings(router: Router, args: argparse.Namespace) -> int:
+async def _cmd_holdings(router: ExecutionEngine, args: argparse.Namespace) -> int:
     brokers = _parse_broker_list(args.brokers)
     out = await router.get_holdings(ticker=args.ticker, brokers=brokers)
     _print(out, args.json)
     return OK
 
 
-async def _cmd_propose(router: Router, args: argparse.Namespace) -> int:
+async def _cmd_propose(router: ExecutionEngine, args: argparse.Namespace) -> int:
     brokers = _parse_broker_list(args.brokers)
     try:
         out = await router.propose_order(
@@ -153,14 +153,14 @@ async def _cmd_propose(router: Router, args: argparse.Namespace) -> int:
     return OK
 
 
-async def _cmd_execute(router: Router, args: argparse.Namespace) -> int:
+async def _cmd_execute(router: ExecutionEngine, args: argparse.Namespace) -> int:
     out = await router.execute_order(proposal_id=args.proposal_id, dry_run=args.dry_run)
     _print(out, args.json)
     # Successful execution: at least one leg succeeded
     return OK if out.get("success_count", 0) > 0 else ERR
 
 
-async def _cmd_dry_run(router: Router, args: argparse.Namespace) -> int:
+async def _cmd_dry_run(router: ExecutionEngine, args: argparse.Namespace) -> int:
     brokers = _parse_broker_list(args.brokers)
     try:
         proposal = await router.propose_order(
@@ -182,7 +182,7 @@ async def _cmd_dry_run(router: Router, args: argparse.Namespace) -> int:
     return OK
 
 
-async def _cmd_audit_verify(router: Router, args: argparse.Namespace) -> int:
+async def _cmd_audit_verify(router: ExecutionEngine, args: argparse.Namespace) -> int:
     ok, lines, msg = router.core.audit.verify()
     _print(
         {
@@ -206,15 +206,15 @@ HANDLERS = {
 }
 
 
-def run(argv: list[str] | None = None, *, router: Router | None = None) -> int:
-    """Entrypoint. `router` lets tests inject a fixture-bound Router; CLI builds
-    a default Router (in-process, every enabled broker in the registry, real audit
+def run(argv: list[str] | None = None, *, router: ExecutionEngine | None = None) -> int:
+    """Entrypoint. `router` lets tests inject a fixture-bound ExecutionEngine; CLI builds
+    a default ExecutionEngine (in-process, every enabled broker in the registry, real audit
     log) when called
     from `python -m agentic.cli`.
     """
     parser = _build_parser()
     args = parser.parse_args(argv)
-    r = router if router is not None else Router.from_all_brokers()
+    r = router if router is not None else ExecutionEngine.from_all_brokers()
     handler = HANDLERS[args.cmd]
     return asyncio.run(handler(r, args))
 

@@ -16,7 +16,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agentic.router import NullAccountStatusProvider, Router
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from automation_recap import (  # type: ignore[import-untyped]
     AutomationRecapStore,
     parse_chat_recap,
@@ -180,14 +180,14 @@ def test_mark_research_promoted_transitions_status(tmp_path: Path):
 
 
 @pytest.fixture
-def router(tmp_path: Path) -> Router:
+def router(tmp_path: Path) -> ExecutionEngine:
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
         audit=AuditLog(tmp_path / "audit.jsonl"),
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    return Router(
+    return ExecutionEngine(
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
@@ -195,7 +195,7 @@ def router(tmp_path: Path) -> Router:
     )
 
 
-def test_router_recap_ingest_returns_structured_summary(router: Router):
+def test_router_recap_ingest_returns_structured_summary(router: ExecutionEngine):
     out = asyncio.run(router.recap_ingest(SAMPLE_RECAP))
     assert out["ok"]
     assert out["counts"]["new_research"] == 4
@@ -208,8 +208,8 @@ def test_router_recap_ingest_returns_structured_summary(router: Router):
     assert enzn["ratio"] == "1:100"
 
 
-def test_router_recap_ingest_is_registered_as_fastmcp_tool(router: Router):
-    from agentic.router import build_router_fastmcp_server
+def test_router_recap_ingest_is_registered_as_fastmcp_tool(router: ExecutionEngine):
+    from agentic.router._server import build_router_fastmcp_server
 
     app = build_router_fastmcp_server(router)
     tools = asyncio.run(app.list_tools())

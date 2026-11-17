@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec, build_broker_mcp_spec
+from execution.in_process import BrokerMCPSpec, InProcessBroker, build_broker_mcp_spec
 from brokers import registry
 from enforcement import (
     AuditLog,
@@ -89,7 +89,7 @@ def _fake_spec(name: str = "FakeBroker") -> tuple[BrokerMCPSpec, list[Any]]:
 
 def test_dry_run_place_does_not_invoke_broker_sdk(core: EnforcementCore):
     spec, calls = _fake_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     result = asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
@@ -109,7 +109,7 @@ def test_dry_run_place_does_not_invoke_broker_sdk(core: EnforcementCore):
 
 def test_live_place_without_token_blocked_before_sdk(core: EnforcementCore):
     spec, calls = _fake_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     result = asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
@@ -128,7 +128,7 @@ def test_live_place_without_token_blocked_before_sdk(core: EnforcementCore):
 
 def test_live_place_with_valid_token_succeeds(core: EnforcementCore):
     spec, calls = _fake_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",
         side=OrderSide.BUY,
@@ -158,7 +158,7 @@ def test_live_place_with_valid_token_succeeds(core: EnforcementCore):
 
 def test_health_check_returns_broker_metadata(core: EnforcementCore):
     spec, _ = _fake_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     h = asyncio.run(server.health_check())
     assert h["broker"] == spec.name
     assert h["ok"]
@@ -192,7 +192,7 @@ def test_account_blind_spec_rejects_real_account_leg_before_sdk(
     core: EnforcementCore,
 ):
     spec, calls = _account_blind_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",
         side=OrderSide.BUY,
@@ -225,7 +225,7 @@ def test_account_blind_guard_applies_to_dry_run_for_rehearsal_parity(
     """Dry-run rehearsals must predict live behavior: a leg that would fail
     the guard live fails it in rehearsal too."""
     spec, calls = _account_blind_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     result = asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
@@ -247,7 +247,7 @@ def test_account_blind_spec_still_places_primary_leg(core: EnforcementCore):
     discovery path assigns the "primary" placeholder, and those legs place
     normally."""
     spec, calls = _account_blind_spec()
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",
         side=OrderSide.BUY,
@@ -320,7 +320,7 @@ def test_broker_sdk_failure_records_circuit_state(core: EnforcementCore):
         # Places at "acc1" — see _fake_spec's note on account_scoped_trade.
         account_scoped_trade=True,
     )
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",
         side=OrderSide.BUY,
@@ -374,7 +374,7 @@ def _returning_spec(value: Any, name: str = "ReturnBroker") -> BrokerMCPSpec:
 
 
 def _place_live(core: EnforcementCore, spec: BrokerMCPSpec) -> Any:
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",
         side=OrderSide.BUY,

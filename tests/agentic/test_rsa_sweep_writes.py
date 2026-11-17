@@ -15,12 +15,9 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
-from agentic.router import (
-    NullAccountStatusProvider,
-    Router,
-    build_router_fastmcp_server,
-)
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -60,7 +57,7 @@ def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
 
 
 @pytest.fixture
-def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, Router]:
+def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
     db_path = tmp_path / "automation.sqlite3"
     store = RsaStore(str(db_path))
     trade_id = store.create_trade(
@@ -87,8 +84,8 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, Router]:
         _holdings_spec("FakeA", {"TSLA": 4.0}),
         _holdings_spec("FakeB", {"TSLA": 4.0}),
     ]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    router = Router(
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -98,7 +95,7 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, Router]:
 
 
 def test_run_sweep_dry_run_does_not_write_sweep_state(
-    rsa_db_and_router: tuple[Path, int, Router]
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
 ):
     db_path, trade_id, router = rsa_db_and_router
     asyncio.run(router.run_sweep(trade_id, dry_run=True))
@@ -112,7 +109,7 @@ def test_run_sweep_dry_run_does_not_write_sweep_state(
 
 
 def test_run_sweep_live_writes_sweep_state(
-    rsa_db_and_router: tuple[Path, int, Router]
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
 ):
     """F3 v0.2 — dry_run=False persists each classification to sweep_state."""
     db_path, trade_id, router = rsa_db_and_router
@@ -129,7 +126,7 @@ def test_run_sweep_live_writes_sweep_state(
 
 
 def test_sell_arrived_proposes_when_legs_ready(
-    rsa_db_and_router: tuple[Path, int, Router]
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
 ):
     """F3 v0.3 — sell_arrived mints a fan-out sell proposal when ARRIVED legs exist.
     Both legs have qty=4 (post-1:25-split of 100) so they group into ONE proposal."""
@@ -168,8 +165,8 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
     )
     # FakeA still holds pre-split qty → AWAITING_SPLIT, not arrived
     spec = _holdings_spec("FakeA", {"WAIT": 100.0})
-    router = Router(
-        broker_servers={spec.name: BrokerMCPServer(spec, core=core)},
+    router = ExecutionEngine(
+        broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
         rsa_store_path=str(db_path),
@@ -210,8 +207,8 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
         _holdings_spec("FakeA", {"HET": 4.0}),
         _holdings_spec("FakeB", {"HET": 2.0}),
     ]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    router = Router(
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -236,7 +233,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
 
 
 def test_sell_arrived_proposal_executes_end_to_end(
-    rsa_db_and_router: tuple[Path, int, Router]
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
 ):
     """sell_arrived → execute_order full round-trip with broker SDK invoked."""
     _, trade_id, router = rsa_db_and_router
@@ -259,7 +256,7 @@ def test_fastmcp_router_registers_sell_arrived():
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    r = Router(
+    r = ExecutionEngine(
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),

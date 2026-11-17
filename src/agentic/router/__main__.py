@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agentic.router import run_stdio
+from agentic.router._server import run_stdio
 
 if __name__ == "__main__":
     run_stdio()

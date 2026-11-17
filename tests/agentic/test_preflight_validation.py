@@ -18,20 +18,20 @@ from pathlib import Path
 
 import pytest
 
-from agentic.router import NullAccountStatusProvider, Router
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
 
 @pytest.fixture
-def engine(tmp_path: Path) -> Router:
+def engine(tmp_path: Path) -> ExecutionEngine:
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
         audit=AuditLog(tmp_path / "audit.jsonl"),
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    return Router(
+    return ExecutionEngine(
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
@@ -43,7 +43,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_no_validate_fn_passes_through(engine: Router):
+def test_no_validate_fn_passes_through(engine: ExecutionEngine):
     validated, skipped = _run(
         engine.validate_targets(
             selected_brokers=["Alpha", "Beta"],
@@ -58,7 +58,7 @@ def test_no_validate_fn_passes_through(engine: Router):
     assert skipped == []
 
 
-def test_true_and_none_pass_false_is_skipped(engine: Router):
+def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
     async def ok(*a):
         return (True, "")
 
@@ -82,7 +82,7 @@ def test_true_and_none_pass_false_is_skipped(engine: Router):
     assert skipped == [("Bad", "Insufficient shares (0 available)")]
 
 
-def test_exception_is_skipped_with_message(engine: Router):
+def test_exception_is_skipped_with_message(engine: ExecutionEngine):
     async def boom(*a):
         raise RuntimeError("broker exploded\nsecond line")
 
@@ -105,7 +105,7 @@ def test_exception_is_skipped_with_message(engine: Router):
     assert "\n" not in reason
 
 
-def test_timeout_is_skipped(engine: Router):
+def test_timeout_is_skipped(engine: ExecutionEngine):
     async def slow(*a):
         await asyncio.sleep(1.0)
         return (True, "")
@@ -125,7 +125,7 @@ def test_timeout_is_skipped(engine: Router):
     assert skipped == [("Slow", "Validation timed out")]
 
 
-def test_validations_run_concurrently(engine: Router):
+def test_validations_run_concurrently(engine: ExecutionEngine):
     # Two validators that each sleep; total wall time should be ~one sleep,
     # not the sum, proving concurrency.
     order_seen = []

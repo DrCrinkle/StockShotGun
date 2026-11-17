@@ -61,7 +61,7 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
     `list_accounts_at_broker` never touches it — a fresh temp-backed core per
     test just avoids each test defaulting to `EnforcementCore.from_default_paths()`
     (which would create `logs/proposals.sqlite` / `logs/audit.jsonl` relative
-    to wherever pytest runs, same as every other BrokerMCPServer test avoids)."""
+    to wherever pytest runs, same as every other InProcessBroker test avoids)."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

@@ -16,12 +16,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agentic._base import (
-    BrokerMCPServer,
-    BrokerMCPSpec,
-    make_session_accounts_fn,
-    session_manager_accounts,
-)
+from execution.in_process import BrokerMCPSpec, InProcessBroker, make_session_accounts_fn, session_manager_accounts
 
 
 @pytest.fixture(autouse=True)
@@ -124,7 +119,7 @@ def test_fennel_spec_discovers_real_per_account_legs():
     old pin — so `propose_order`'s estimate/leg-count and `execute_order`'s
     per-leg dispatch both reflect every account, closing the enforcement-
     accounting undercount the old shape produced."""
-    from agentic._base import build_broker_mcp_spec  # type: ignore[import-untyped]
+    from execution.in_process import build_broker_mcp_spec
     from brokers import registry  # type: ignore[import-untyped]
     from brokers.base import BrokerConfig  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
@@ -151,7 +146,7 @@ def test_multi_account_registry_flag_maps_to_session_driven_discovery():
     `test_fennel_spec_discovers_real_per_account_legs` above) — this test
     pins that the two flags are independent knobs, not one derived from the
     other."""
-    from agentic._base import build_broker_mcp_spec  # type: ignore[import-untyped]
+    from execution.in_process import build_broker_mcp_spec
     from brokers import registry as registry_mod  # type: ignore[import-untyped]
     from brokers.base import BrokerConfig  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
@@ -176,7 +171,7 @@ def test_multi_account_registry_flag_maps_to_session_driven_discovery():
 
 
 def test_broker_server_list_accounts_at_broker_uses_spec_fn():
-    """End-to-end: BrokerMCPServer.list_accounts_at_broker calls SPEC.list_accounts_fn."""
+    """End-to-end: InProcessBroker.list_accounts_at_broker calls SPEC.list_accounts_fn."""
     log: list[list[str]] = []
 
     async def custom_accounts():
@@ -208,7 +203,7 @@ def test_broker_server_list_accounts_at_broker_uses_spec_fn():
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    server = BrokerMCPServer(spec, core=core)
+    server = InProcessBroker(spec, core=core)
     accounts = asyncio.run(server.list_accounts_at_broker())
     assert accounts == ["acc-A", "acc-B", "acc-C"]
     assert log == [["acc-A", "acc-B", "acc-C"]]

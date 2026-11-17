@@ -2,7 +2,7 @@
 
 These tests pin the two behaviors that the cache deletion makes true:
 
-1. execute works against a FRESH Router that never saw the propose call — proving
+1. execute works against a FRESH ExecutionEngine that never saw the propose call — proving
    the params come from the durable ProposalStore, not in-process memory (the
    old `_router_intent_cache` would have made this a cache miss).
 2. execute enforces that the caller's dry_run matches the proposal's minted
@@ -15,8 +15,8 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
-from agentic.router import NullAccountStatusProvider, Router
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -41,14 +41,14 @@ def _make_core(tmp_path: Path) -> EnforcementCore:
     )
 
 
-def _router(core: EnforcementCore, log: list[Any]) -> Router:
+def _router(core: EnforcementCore, log: list[Any]) -> ExecutionEngine:
     specs = [_fake_broker("FakeA", log), _fake_broker("FakeB", log)]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    return Router(broker_servers=servers, core=core, provider=NullAccountStatusProvider())
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    return ExecutionEngine(broker_servers=servers, core=core, provider=NullAccountStatusProvider())
 
 
 def test_execute_works_on_fresh_router_with_no_in_memory_state(tmp_path: Path):
-    """Propose on one Router, execute on a DIFFERENT Router that shares only the
+    """Propose on one ExecutionEngine, execute on a DIFFERENT ExecutionEngine that shares only the
     durable store. The old intent cache would have missed; the self-describing
     Proposal makes it work."""
     core = _make_core(tmp_path)
@@ -61,7 +61,7 @@ def test_execute_works_on_fresh_router_with_no_in_memory_state(tmp_path: Path):
         )
     )
 
-    # A brand-new Router instance — no shared in-memory cache, only the store.
+    # A brand-new ExecutionEngine instance — no shared in-memory cache, only the store.
     log_b: list[Any] = []
     executor = _router(core, log_b)
     result = asyncio.run(

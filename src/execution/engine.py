@@ -1,15 +1,7 @@
-"""ExecutionEngine — fan-out across per-broker MCP servers (ADR 0006 step 2).
+"""ExecutionEngine — the order-execution core every surface sits on (ADR 0006).
 
-Historically this class was named ``Router``. ADR 0006 renames it to
-``ExecutionEngine`` to reflect that it is the core execution engine the
-CLI/TUI/MCP all sit on, not an agent-only surface. ``Router`` remains a
-module-level alias for back-compat until callers are repointed.
-
-This is the canonical home of the class body: it moved here from
-`agentic/router/_server.py` to complete the import-direction flip. This
-module imports ONLY from `execution/`, `enforcement/`, `brokers/`, and the
-stdlib (plus lazy in-method imports for `automation_recap`, `signals.nasdaq`,
-`rsa_store`, `sweep`) — zero imports from `agentic/`.
+Imports only `execution/`, `enforcement/`, `brokers/` and the stdlib (plus lazy
+in-method imports of the RSA modules) — never `agentic/`.
 """
 
 from __future__ import annotations
@@ -23,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from brokers import registry
 from execution.in_process import (
     AccountDiscoveryError,
-    BrokerMCPServer,
+    InProcessBroker,
     BrokerMCPSpec,
     build_broker_mcp_spec,
 )
@@ -370,7 +362,7 @@ def load_all_broker_specs() -> dict[str, BrokerMCPSpec]:
 
 @dataclass
 class ExecutionEngine:
-    """In-process engine holding one `BrokerMCPServer` per enabled broker."""
+    """In-process engine holding one `InProcessBroker` per enabled broker."""
 
     broker_servers: dict[str, BrokerPort]
     core: EnforcementCore
@@ -392,7 +384,7 @@ class ExecutionEngine:
     ) -> "ExecutionEngine":
         specs = load_all_broker_specs()
         c = core or EnforcementCore.from_default_paths()
-        servers = {name: BrokerMCPServer(spec, core=c) for name, spec in specs.items()}
+        servers = {name: InProcessBroker(spec, core=c) for name, spec in specs.items()}
         return cls(
             broker_servers=servers,
             core=c,
@@ -1551,7 +1543,7 @@ class ExecutionEngine:
 
         v0.3 per-leg-token model:
           1. Look up the Proposal by `proposal_id` — pulls all N LegProposals.
-          2. Dispatch each leg via `BrokerMCPServer.place_at_broker` with that
+          2. Dispatch each leg via `InProcessBroker.place_at_broker` with that
              leg's own token. The broker validates the leg token against its
              single-target intent (consumed atomically inside the gate).
           3. Per-leg failures isolate; one leg's intent_mismatch or
@@ -1737,11 +1729,6 @@ class ExecutionEngine:
         )
 
 
-# Back-compat alias (ADR 0006): the class was renamed Router → ExecutionEngine.
-# Callers (agentic.cli, tests, the MCP entrypoint) still import `Router`;
-# this keeps them working until they are repointed in later steps.
-Router = ExecutionEngine
-
 __all__ = [
     "DEFAULT_PLACEHOLDER_ACCOUNT_ID",
     "DEFAULT_RSA_STORE_PATH",
@@ -1751,5 +1738,4 @@ __all__ = [
     "sanitize_holdings",
     "load_all_broker_specs",
     "ExecutionEngine",
-    "Router",
 ]

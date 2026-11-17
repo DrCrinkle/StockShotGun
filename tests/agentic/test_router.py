@@ -6,15 +6,11 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
+from execution.in_process import BrokerMCPSpec, InProcessBroker
 from brokers.registry import enabled_names
-from agentic.router import (
-    BrokerServerAccountStatusProvider,
-    NullAccountStatusProvider,
-    Router,
-    build_router_fastmcp_server,
-)
-from agentic._base import _default_single_account
+from execution.engine import BrokerServerAccountStatusProvider, ExecutionEngine, NullAccountStatusProvider
+from agentic.router._server import build_router_fastmcp_server
+from execution.in_process import _default_single_account
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -69,11 +65,11 @@ def core(tmp_path: Path) -> EnforcementCore:
 
 
 @pytest.fixture
-def fake_router(core: EnforcementCore) -> tuple[Router, list[Any]]:
+def fake_router(core: EnforcementCore) -> tuple[ExecutionEngine, list[Any]]:
     log: list[Any] = []
     specs = [_fake_broker("FakeA", log), _fake_broker("FakeB", log), _fake_broker("FakeC", log)]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    router = Router(
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -289,7 +285,7 @@ def test_router_fastmcp_registers_expected_tools(fake_router):
 
 
 def test_router_loads_all_real_brokers(core: EnforcementCore):
-    router = Router.from_all_brokers(core=core)
+    router = ExecutionEngine.from_all_brokers(core=core)
     out = asyncio.run(router.list_brokers())
     # Derived from the registry, not hardcoded: a literal count here goes stale
     # every time a broker is added (it said 13 when Fidelity made 14) and the
@@ -342,10 +338,10 @@ def test_router_fans_out_per_account_for_multi_account_broker(core: EnforcementC
     spec_multi = _multi_account_spec("RobinhoodFake", ["taxable", "ira"], log)
     spec_single = _fake_broker("FennelFake", log)
     servers = {
-        s.name: BrokerMCPServer(s, core=core)
+        s.name: InProcessBroker(s, core=core)
         for s in (spec_multi, spec_single)
     }
-    router = Router(
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -397,8 +393,8 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
     account_id — with no internal fan-out multiplication (2 calls, never 4)."""
     log: list[Any] = []
     spec = _multi_account_spec("FennelLike", ["acct-1", "acct-2"], log)
-    router = Router(
-        broker_servers={spec.name: BrokerMCPServer(spec, core=core)},
+    router = ExecutionEngine(
+        broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
     )
@@ -446,8 +442,8 @@ def test_multi_account_fan_out_with_blind_trade_fn_fails_per_leg(
     spec = _multi_account_spec(
         "BlindMulti", ["taxable", "ira"], log, account_scoped_trade=False
     )
-    router = Router(
-        broker_servers={spec.name: BrokerMCPServer(spec, core=core)},
+    router = ExecutionEngine(
+        broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
     )
@@ -481,8 +477,8 @@ def test_discover_accounts_dedupes_order_preserving(core: EnforcementCore):
     spec = _multi_account_spec(
         "DupeBroker", ["a1", "a1", "a2", "a1", "a2"], log
     )
-    router = Router(
-        broker_servers={spec.name: BrokerMCPServer(spec, core=core)},
+    router = ExecutionEngine(
+        broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
     )
@@ -591,7 +587,7 @@ def test_broker_server_provider_reads_observed_qty(core: EnforcementCore):
         trade_fn=held_trade,
         holdings_fn=held_holdings,
     )
-    servers = {spec.name: BrokerMCPServer(spec, core=core)}
+    servers = {spec.name: InProcessBroker(spec, core=core)}
     provider = BrokerServerAccountStatusProvider(servers)
     asyncio.run(provider.prefetch_for("TSLA", ["HoldsTsla"]))
     assert provider.get_observed_qty("HoldsTsla", "primary", "TSLA") == 42.0

@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec
-from agentic.router import NullAccountStatusProvider, Router
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -66,7 +66,7 @@ def rsa_db(tmp_path: Path) -> tuple[Path, int, list[int]]:
 
 
 @pytest.fixture
-def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> Router:
+def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngine:
     db_path, _, _ = rsa_db
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
@@ -80,8 +80,8 @@ def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> Router:
         _holdings_spec("FakeA", {"TSLA": 4.0}),
         _holdings_spec("FakeB", {"TSLA": 100.0}),
     ]
-    servers = {s.name: BrokerMCPServer(s, core=core) for s in specs}
-    return Router(
+    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
+    return ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -90,7 +90,7 @@ def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> Router:
 
 
 def test_get_rsa_trade_returns_trade_and_positions(
-    router: Router, rsa_db: tuple[Path, int, list[int]]
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
 ):
     _, trade_id, _ = rsa_db
     out = asyncio.run(router.get_rsa_trade(trade_id))
@@ -104,14 +104,14 @@ def test_get_rsa_trade_returns_trade_and_positions(
         assert p["pre_split_qty"] == 100
 
 
-def test_get_rsa_trade_unknown_id_returns_not_found(router: Router):
+def test_get_rsa_trade_unknown_id_returns_not_found(router: ExecutionEngine):
     out = asyncio.run(router.get_rsa_trade(99999))
     assert out["ok"] is False
     assert out["reason"] == "trade_not_found"
 
 
 def test_run_sweep_classifies_share_arrived_for_post_split_qty(
-    router: Router, rsa_db: tuple[Path, int, list[int]]
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
 ):
     """FakeA holds 4 shares post-1:25-split of 100 → share_arrived."""
     _, trade_id, _ = rsa_db
@@ -124,7 +124,7 @@ def test_run_sweep_classifies_share_arrived_for_post_split_qty(
 
 
 def test_run_sweep_classifies_awaiting_split_for_unchanged_qty(
-    router: Router, rsa_db: tuple[Path, int, list[int]]
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
 ):
     """FakeB still holds 100 shares (== pre_split_qty, != expected_post_qty=4).
     Per `classify_holding`, observed==pre and pre!=expected means the split has
@@ -170,8 +170,8 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
         proposal_ttl_seconds=60.0,
     )
     spec = _holdings_spec("FakeA", {"AMB": 10.0})
-    r = Router(
-        broker_servers={spec.name: BrokerMCPServer(spec, core=core)},
+    r = ExecutionEngine(
+        broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=NullAccountStatusProvider(),
         rsa_store_path=str(db_path),
@@ -183,7 +183,7 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
 
 
 def test_run_sweep_lists_would_sell_legs(
-    router: Router, rsa_db: tuple[Path, int, list[int]]
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
 ):
     _, trade_id, _ = rsa_db
     out = asyncio.run(router.run_sweep(trade_id))
@@ -214,7 +214,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    router = Router(
+    router = ExecutionEngine(
         broker_servers={},  # NO brokers registered
         core=core,
         provider=NullAccountStatusProvider(),
@@ -229,7 +229,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
 
 def test_fastmcp_router_registers_rsa_tools():
     """The router's FastMCP surface must expose `get_rsa_trade` + `run_sweep`."""
-    from agentic.router import build_router_fastmcp_server
+    from agentic.router._server import build_router_fastmcp_server
 
     db_path = Path("/tmp/_fmcp_rsa_test.sqlite")
     db_path.unlink(missing_ok=True)
@@ -239,7 +239,7 @@ def test_fastmcp_router_registers_rsa_tools():
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    r = Router(
+    r = ExecutionEngine(
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),

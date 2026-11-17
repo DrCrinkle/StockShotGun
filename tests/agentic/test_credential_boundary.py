@@ -29,13 +29,10 @@ from typing import Any
 
 import pytest
 
-from agentic._base import BrokerMCPServer, BrokerMCPSpec, build_fastmcp_server
-from agentic.router import (
-    BrokerServerAccountStatusProvider,
-    NullAccountStatusProvider,
-    Router,
-    build_router_fastmcp_server,
-)
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from agentic._base import build_fastmcp_server
+from execution.engine import BrokerServerAccountStatusProvider, ExecutionEngine, NullAccountStatusProvider
+from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -214,7 +211,7 @@ def core(tmp_path: Path) -> EnforcementCore:
 
 
 def test_runtime_broker_health_check_does_not_leak(core: EnforcementCore):
-    server = BrokerMCPServer(_credential_leaking_spec("Leaky"), core=core)
+    server = InProcessBroker(_credential_leaking_spec("Leaky"), core=core)
     health = asyncio.run(server.health_check())
     _assert_no_credentials(health)
 
@@ -224,8 +221,8 @@ def test_runtime_broker_holdings_does_not_leak_into_router(core: EnforcementCore
     holdings response, the router's `get_holdings` MCP tool must not echo
     them. Today the router DOES embed the raw holdings dict — this test
     documents that as a gap to fix at the router-tool boundary."""
-    servers = {"Leaky": BrokerMCPServer(_credential_leaking_spec("Leaky"), core=core)}
-    router = Router(
+    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -239,8 +236,8 @@ def test_runtime_broker_holdings_does_not_leak_into_router(core: EnforcementCore
 
 
 def test_runtime_router_propose_response_has_no_credentials(core: EnforcementCore):
-    servers = {"Leaky": BrokerMCPServer(_credential_leaking_spec("Leaky"), core=core)}
-    router = Router(
+    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -259,8 +256,8 @@ def test_runtime_router_propose_response_has_no_credentials(core: EnforcementCor
 
 
 def test_runtime_router_execute_response_has_no_credentials(core: EnforcementCore):
-    servers = {"Leaky": BrokerMCPServer(_credential_leaking_spec("Leaky"), core=core)}
-    router = Router(
+    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),
@@ -286,8 +283,8 @@ def test_runtime_fastmcp_tools_registered_have_no_credentials_in_descriptions(
 ):
     """The FastMCP tool registry exposes tool name + inputSchema to MCP
     clients. Confirm none of those carry credential stems either."""
-    servers = {"Leaky": BrokerMCPServer(_credential_leaking_spec("Leaky"), core=core)}
-    router = Router(
+    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
+    router = ExecutionEngine(
         broker_servers=servers,
         core=core,
         provider=NullAccountStatusProvider(),

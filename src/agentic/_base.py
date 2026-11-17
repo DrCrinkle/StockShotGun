@@ -1,12 +1,4 @@
-"""Per-broker MCP transport + back-compat shim (ADR 0006 step 2).
-
-The broker *runtime* (`InProcessBroker`/`BrokerMCPServer`, `BrokerMCPSpec`,
-`PlaceResult`, the spec builder and account-discovery helpers) moved to the
-neutral `execution/in_process.py`. This module now holds only the MCP *transport*
-— the FastMCP tool wrapping and stdio entrypoint, which genuinely belong to the
-agentic adapter — and re-exports the runtime symbols so existing
-`from agentic._base import …` callers keep working unchanged.
-"""
+"""Per-broker MCP transport: FastMCP wrapping of one `InProcessBroker` + stdio entrypoint."""
 
 from __future__ import annotations
 
@@ -14,20 +6,7 @@ import asyncio
 import os
 from typing import Any
 
-from execution.in_process import (  # noqa: F401 — re-exported for back-compat
-    BrokerMCPServer,
-    BrokerMCPSpec,
-    HoldingsFn,
-    InProcessBroker,
-    ListAccountsFn,
-    PlaceResult,
-    TradeFn,
-    ValidateFn,
-    _default_single_account,
-    build_broker_mcp_spec,
-    make_session_accounts_fn,
-    session_manager_accounts,
-)
+from execution.in_process import BrokerMCPSpec, InProcessBroker, PlaceResult
 
 
 def _result_to_dict(r: PlaceResult) -> dict[str, Any]:

@@ -222,7 +222,7 @@ class PlaceResult:
 
 
 class InProcessBroker:
-    """In-process per-broker runtime (formerly `BrokerMCPServer`).
+    """In-process per-broker runtime.
 
     A thin layer wrapping the existing `brokers.<broker>.{Trade,GetHoldings}`
     functions with: (a) per-broker rate limiting, (b) enforcement-leg
@@ -460,9 +460,3 @@ class InProcessBroker:
             dry_run=False,
             detail="placed",
         )
-
-
-# Back-compat alias (ADR 0006 step 2): the class was renamed
-# BrokerMCPServer → InProcessBroker. Callers and tests still import
-# `BrokerMCPServer`; this keeps them working until they are repointed.
-BrokerMCPServer = InProcessBroker

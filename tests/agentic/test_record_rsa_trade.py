@@ -25,7 +25,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agentic.router import NullAccountStatusProvider, Router
+from execution.engine import ExecutionEngine, NullAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 from rsa_store import RsaStore  # type: ignore[import-untyped]
@@ -33,7 +33,7 @@ from sweep import SweepStatus  # type: ignore[import-untyped]
 
 
 @pytest.fixture
-def router_and_db(tmp_path: Path) -> tuple[Router, Path]:
+def router_and_db(tmp_path: Path) -> tuple[ExecutionEngine, Path]:
     db_path = tmp_path / "automation.sqlite3"
     core = EnforcementCore(
         proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
@@ -41,7 +41,7 @@ def router_and_db(tmp_path: Path) -> tuple[Router, Path]:
         breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
         proposal_ttl_seconds=60.0,
     )
-    router = Router(
+    router = ExecutionEngine(
         broker_servers={},
         core=core,
         provider=NullAccountStatusProvider(),
