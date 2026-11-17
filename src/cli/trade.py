@@ -23,7 +23,6 @@ BROKER_FUNCTIONS = broker_functions_map()
 from cli.common import (
     _mock_batch_results,
     _raise_parser_error,
-    gate_error_to_exit_code,
     get_engine,
     render_execution_result,
     capture_rsa_trade,
@@ -197,7 +196,7 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     except GateError as gate_err:
         raise CliRuntimeError(
             f"Order rejected by enforcement gate ({gate_err.reason}): {gate_err}",
-            ExitCode(gate_error_to_exit_code(gate_err)),
+            gate_err.exit_code,
             details={
                 "reason": gate_err.reason,
                 "brokers": brokers_to_use,

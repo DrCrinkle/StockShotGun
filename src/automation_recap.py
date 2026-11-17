@@ -183,8 +183,6 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
 
         if section == "upcoming buys":
             parts = [part.strip() for part in line.split(" - ")]
-            if not parts:
-                continue
             ticker = parts[0].upper()
             ratio = None
             round_num = None
@@ -214,8 +212,6 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
 
         if section == "stocks back and latest":
             parts = [part.strip() for part in line.split(" - ")]
-            if not parts:
-                continue
             ticker = parts[0].upper()
             detail = " - ".join(parts[1:]) if len(parts) > 1 else ""
             brokers = _extract_brokers(detail)
@@ -230,8 +226,6 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
 
         if section == "research posted":
             parts = [part.strip() for part in line.split(" - ")]
-            if not parts:
-                continue
             ticker = parts[0].upper()
             notes = " | ".join(parts[1:]) if len(parts) > 1 else ""
             research.append(
@@ -245,8 +239,6 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
 
         if section == "tba":
             parts = [part.strip() for part in line.split(" - ")]
-            if not parts:
-                continue
             ticker = parts[0].upper()
             ratio: str | None = None
             note_parts: list[str] = []
@@ -318,7 +310,6 @@ class CalendarSignalLike(Protocol):
 
 class AutomationRecapStore:
     def __init__(self, db_path: str):
-        self.db_path = db_path
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row

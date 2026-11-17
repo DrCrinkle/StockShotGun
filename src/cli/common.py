@@ -12,7 +12,6 @@ from typing import Any, NoReturn
 
 from brokers import BrokerConfig  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-from enforcement import GateError
 
 # Per-broker functions derived from the broker registry (ADR 0004).
 BROKER_FUNCTIONS = broker_functions_map()
@@ -221,17 +220,6 @@ def extract_discovery_skips(proposal: dict[str, Any]) -> list[dict[str, str]]:
         for s in (proposal.get("skipped_brokers") or [])
         if s.get("reason") == "account_discovery_failed"
     ]
-
-
-def gate_error_to_exit_code(e: GateError) -> int:
-    """Map a GateError reason to a stable exit code for main.py. Codes match
-    the `cli_runtime.ExitCode` enum where possible.
-    """
-    # INVALID_ARGS = 2 in cli_runtime — that's where every gate rejection
-    # currently lands. Per-reason mapping (per-day limit vs per-order vs
-    # freeze) can be enriched in v0.3 if the operator needs more granular
-    # exit codes.
-    return 2
 
 
 def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any]:

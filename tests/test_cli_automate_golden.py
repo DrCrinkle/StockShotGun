@@ -303,7 +303,6 @@ def test_automate_aborts_wholesale_on_first_gate_rejection(
         return engine
 
     monkeypatch.setattr(automate_mod, "get_engine", fake_get_engine)
-    monkeypatch.setattr(automate_mod, "gate_error_to_exit_code", lambda e: 2)
 
     args = _args(recap_file, str(tmp_path / "automation.sqlite"))
     with pytest.raises(automate_mod.CliRuntimeError) as excinfo:

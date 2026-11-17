@@ -197,7 +197,6 @@ def test_batch_aborts_wholesale_on_first_gate_rejection(
         return engine
 
     monkeypatch.setattr(batch_mod, "get_engine", fake_get_engine)
-    monkeypatch.setattr(batch_mod, "gate_error_to_exit_code", lambda e: 2)
 
     from_file = _write_batch_file(
         tmp_path,

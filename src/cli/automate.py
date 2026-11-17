@@ -24,7 +24,6 @@ from cli.common import (
     _raise_parser_error,
     aggregate_execution_results,
     extract_discovery_skips,
-    gate_error_to_exit_code,
     get_engine,
     render_execution_result,
 )
@@ -304,7 +303,7 @@ async def _run_automate_from_recap(args, parser, context):
                 raise CliRuntimeError(
                     f"Automation batch rejected by enforcement gate "
                     f"({gate_err.reason}): {gate_err}",
-                    ExitCode(gate_error_to_exit_code(gate_err)),
+                    gate_err.exit_code,
                     details={
                         "reason": gate_err.reason,
                         "order_count": len(orders),

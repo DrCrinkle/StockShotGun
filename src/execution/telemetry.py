@@ -165,7 +165,6 @@ def configure_telemetry_log(log_dir: str | Path) -> TelemetryLog:
 def logged_tool(
     *,
     tool: str,
-    broker: str | None = None,
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """Decorator: wrap a router/broker method with structured-log emission.
 
@@ -200,8 +199,7 @@ def logged_tool(
                 record = {
                     "ts": datetime.now(UTC).isoformat(),
                     "tool": tool,
-                    "broker": broker
-                    or getattr(getattr(args[0], "spec", None), "name", None)
+                    "broker": getattr(getattr(args[0], "spec", None), "name", None)
                     if args
                     else None,
                     "args": {"positional": pos_dump, "kwargs": kw_dump},

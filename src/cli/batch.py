@@ -24,14 +24,13 @@ from cli.common import (
     _raise_parser_error,
     aggregate_execution_results,
     extract_discovery_skips,
-    gate_error_to_exit_code,
     get_engine,
     render_execution_result,
     capture_rsa_trade,
 )
 
 
-def _validate_batch_orders(file_path, parser):
+def _validate_batch_orders(file_path):
     try:
         with open(file_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -149,7 +148,7 @@ async def _run_batch_from_file(args, parser, context):
             context,
         )
 
-    orders, brokers_to_use = _validate_batch_orders(args.from_file, parser)
+    orders, brokers_to_use = _validate_batch_orders(args.from_file)
     if args.broker:
         for broker_name in args.broker:
             if broker_name not in BROKER_FUNCTIONS:
@@ -290,7 +289,7 @@ async def _run_batch_from_file(args, parser, context):
         except GateError as gate_err:
             raise CliRuntimeError(
                 f"Batch rejected by enforcement gate ({gate_err.reason}): {gate_err}",
-                ExitCode(gate_error_to_exit_code(gate_err)),
+                gate_err.exit_code,
                 details={
                     "reason": gate_err.reason,
                     "order_count": len(orders),
