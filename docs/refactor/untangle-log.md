@@ -177,3 +177,8 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
 ## Progress
 - P1a ✅ dead code in tui/brokers/browser brokers/cli/agentic (commit after ae62ae3). Kept `CircuitBreaker.force_reset`: ISA ISC-43 names an operator reset; the command that calls it is missing, not the primitive.
 - Note: untracked `src/agentic/brokers/*/__pycache__` and `src/logs/*.json` are local junk (not in git); deletion was permission-denied, left for Taylor.
+- P1b ✅ back-compat aliases/shims removed (Router, BrokerMCPServer, agentic/_telemetry, re-exports); deleted text-freeze test_static_cli_uses_router.
+- P1c ✅ gate_error_to_exit_code → GateError.exit_code; small dead code.
+- P2 ✅ settings.py owns .env/tokens/store/state/log paths, project-root anchored. engine.store_path single field. CLI --db-path defers to SSG_DB_PATH. setup preserves unknown .env keys (set_key). Parity: only --db-path help text differs.
+  - Deferred to P8: buy path's ledger write uses engine.store_path, ignoring an explicit --db-path on buy/sell (submission flow will carry the context).
+  - HEADLESS readers (4, two defaults) deferred to P9 (browser brokers).
