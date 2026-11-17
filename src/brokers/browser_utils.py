@@ -9,17 +9,6 @@ from zendriver import Browser
 
 logger = logging.getLogger(__name__)
 
-# Opt-in only. This is NOT the default any more: `--user-agent` overrides the UA
-# string without touching `navigator.platform` or the client-hint headers, so
-# claiming Windows on a Linux host produced a self-contradicting fingerprint
-# (UA "Windows NT 10.0 / Chrome 129" vs navigator.platform "Linux x86_64").
-# Bot-detection challenges cross-check exactly that pair. Pass it explicitly only
-# when a broker actually needs to look like Windows.
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
-)
-
 
 async def create_browser(headless=None, user_agent=None, browser_args=None):
     """Create a zendriver browser instance with standard configuration.

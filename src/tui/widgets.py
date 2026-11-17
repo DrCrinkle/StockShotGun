@@ -200,16 +200,3 @@ class ResponseBox(urwid.WidgetWrap):
             self.copy_all()
             return True
         return False
-
-    def set_height(self, height):
-        """Dynamically adjust the height of the response box."""
-        self.height = height
-        self.pile = urwid.BoxAdapter(self.box, height=self.height)
-        self._w = self.pile
-
-
-class AsyncioEventLoop(urwid.AsyncioEventLoop):
-    """Custom asyncio event loop for urwid."""
-
-    def run(self):
-        self._loop.run_forever()

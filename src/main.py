@@ -8,7 +8,7 @@ import sys
 import warnings
 from typing import Any
 from setup import setup  # type: ignore[import-untyped]
-from tui import run_tui  # type: ignore[import-untyped]
+from tui.app import run_tui  # type: ignore[import-untyped]
 from tui.input_handler import (  # type: ignore[import-untyped]
     restore_original_input,
     set_non_interactive_mode,

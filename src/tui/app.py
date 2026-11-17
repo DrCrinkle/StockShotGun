@@ -7,10 +7,10 @@ import traceback
 from collections.abc import Hashable
 from typing import Any, Callable
 
-from tui.config import BROKERS
+from tui.config import PALETTE
 from tui.widgets import EditWithCallback, ResponseBox
 from tui.holdings_view import HoldingsView
-from brokers.registry import broker_functions_map
+from brokers.registry import broker_functions_map, enabled_names
 from tui.response_handler import ResponseWriter
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -200,7 +200,7 @@ def run_tui():
             )
             button.set_label(current_order["action"].capitalize())
 
-        for c in BROKERS:
+        for c in enabled_names():
             checkbox = urwid.CheckBox(c)
             urwid.connect_signal(checkbox, "change", broker_toggle)
             body.append(urwid.AttrMap(checkbox, None, focus_map="reversed"))
@@ -472,9 +472,8 @@ def run_tui():
             # first submission), and only the trade fns' lazy `get_session`
             # calls populate it — so discovery would silently differ between
             # the first and later submissions (final-review I2). Nothing else
-            # in the TUI guarantees this: `session_cache` only *reads*
-            # session status, and the holdings screen initializes lazily via
-            # the broker fns themselves.
+            # in the TUI guarantees this: the holdings screen initializes
+            # lazily via the broker fns themselves.
             brokers_to_initialize = sorted(
                 {
                     broker
@@ -984,23 +983,7 @@ def run_tui():
 
     loop = urwid.MainLoop(
         frame,
-        palette=[
-            ("reversed", "standout", ""),
-            ("editcp", "light gray", "dark blue"),
-            ("status_label", "light gray", ""),
-            ("status_ready", "light green", ""),
-            ("status_authing", "yellow", ""),
-            ("status_timeout", "light red", ""),
-            ("status_failed", "light red", ""),
-            ("status_skipped", "light cyan", ""),
-            ("status_queued", "light blue", ""),
-            ("log_timestamp", "dark gray", ""),
-            ("log_success", "light green", ""),
-            ("log_error", "light red", ""),
-            ("log_warning", "yellow", ""),
-            ("log_info", "light cyan", ""),
-            ("log_separator", "dark gray", ""),
-        ],
+        palette=PALETTE,
         event_loop=urwid.AsyncioEventLoop(loop=event_loop),
         unhandled_input=default_input_handler,
     )

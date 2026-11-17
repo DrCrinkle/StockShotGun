@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from enforcement.account_checks import (
@@ -57,7 +57,6 @@ class EnforcementCore:
     breaker: CircuitBreaker
     proposal_ttl_seconds: float = DEFAULT_PROPOSAL_TTL_SECONDS
     reconciliation_epsilon: float = DEFAULT_RECONCILIATION_EPSILON
-    _initialized: bool = field(default=True, init=False, repr=False)
 
     @classmethod
     def from_default_paths(cls) -> "EnforcementCore":

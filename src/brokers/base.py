@@ -32,13 +32,8 @@ http_client = httpx.AsyncClient(
     http2=True,
 )
 
-# Retry configuration
 RETRY_ATTEMPTS = 3
 RETRY_DELAY = 1.0  # seconds
-
-# Rate limiting configuration
-RATE_LIMIT_DELAY = 0.1  # 100ms between API calls per broker
-RATE_LIMIT_WINDOW = 1.0  # 1 second window for rate limiting
 
 
 class RateLimiter:
@@ -152,11 +147,6 @@ class APICache:
             if len(self._cache) > self.max_size:
                 self._cache.popitem(last=False)  # evict least-recently-used
 
-    def clear(self):
-        """Clear all cached data."""
-        with self._lock:
-            self._cache.clear()
-
 
 # Global API cache
 api_cache = APICache()
@@ -203,12 +193,6 @@ class BrokerConfig:
         """Get required environment variables for a broker."""
         config = cls.get_broker_info(broker_name)
         return config["env_vars"] if config else []
-
-
-class RetryableError(Exception):
-    """Custom exception for retryable operations."""
-
-    pass
 
 
 async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DELAY):

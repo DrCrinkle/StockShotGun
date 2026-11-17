@@ -476,7 +476,6 @@ class ExecutionEngine:
         `BROKER_PROFILES` table resolves AMBIGUOUS classifications when the
         `expected_split_date` + window has elapsed.
         """
-        from datetime import date as _date  # local import — date already imported elsewhere
         from sweep import (  # type: ignore[import-untyped]
             BROKER_PROFILES,
             UNKNOWN_PROFILE,
@@ -517,7 +516,7 @@ class ExecutionEngine:
             except Exception as e:
                 per_broker_holdings[broker] = {"_error": str(e)}
 
-        today = _date.today()
+        today = date.today()
         expected_split_date = trade.get("expected_split_date")
 
         classifications: list[dict[str, Any]] = []

@@ -131,25 +131,6 @@ class BrokerSessionManager:
         else:
             print("⚠️  No broker sessions were successfully initialized")
 
-    async def initialize_all_sessions(self):
-        """Initialize all broker sessions concurrently."""
-        print("🔐 Initializing broker sessions...")
-
-        # Initialize all known brokers, resolved from the registry
-        all_broker_names = list(registry.all_names())
-        tasks = [self.get_session(broker_name) for broker_name in all_broker_names]
-
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-        with self._lock:
-            active_sessions = [
-                name for name, session in self.sessions.items() if session is not None
-            ]
-        print(
-            f"✅ Session initialization complete. Active sessions: {', '.join(active_sessions)}"
-        )
-
     def cleanup(self):
         """Clean up broker sessions (safe to call multiple times)."""
         # Clear session references - http_client stays open for reuse

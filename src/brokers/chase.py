@@ -719,24 +719,6 @@ class ChaseClient:
 
         return holdings
 
-    async def _find_button(self, selectors, text_matches):
-        """Find a button by CSS selectors, falling back to text content match."""
-        for selector in selectors:
-            try:
-                button = await self._page.select(selector, timeout=2)
-                if button:
-                    return button
-            except (asyncio.TimeoutError, AttributeError, RuntimeError, TypeError):
-                continue
-
-        # Fallback: find by text content
-        conditions = " || ".join(
-            f"btn.textContent.toLowerCase().includes('{t}')" for t in text_matches
-        )
-        return await self._page.evaluate(f"""
-            Array.from(document.querySelectorAll('button')).find(btn => {conditions})
-        """)
-
     async def get_holdings(self, ticker=None):
         """Get holdings from all Chase accounts.
 
@@ -785,63 +767,6 @@ class ChaseClient:
             traceback.print_exc()
 
         return all_holdings if all_holdings else None
-
-    async def _mds_click(self, selector):
-        """Dispatch click events on an MDS web component (shadow DOM compatible)."""
-        return await self._page.evaluate(f"""
-            (function() {{
-                const el = document.querySelector({json.dumps(selector)});
-                if (!el) return false;
-                ['mousedown', 'mouseup', 'click'].forEach(t =>
-                    el.dispatchEvent(new MouseEvent(t, {{ bubbles: true, cancelable: true }}))
-                );
-                return true;
-            }})()
-        """)
-
-    async def _mds_set_input(self, host_id, value):
-        """Set value on an MDS-TEXT-INPUT by writing into its shadow DOM input."""
-        return await self._page.evaluate(f"""
-            (function() {{
-                const host = document.querySelector({json.dumps(host_id)});
-                if (!host || !host.shadowRoot) return false;
-                const input = host.shadowRoot.querySelector('input');
-                if (!input) return false;
-                input.focus();
-                input.value = {json.dumps(str(value))};
-                input.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: {json.dumps(str(value))}, inputType: 'insertText' }}));
-                input.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                host.setAttribute('value', {json.dumps(str(value))});
-                return true;
-            }})()
-        """)
-
-    async def _mds_select_option(self, option_value):
-        """Select an MDS-SELECT-OPTION by value and notify the parent MDS-SELECT."""
-        return await self._page.evaluate(f"""
-            (function() {{
-                const opt = document.querySelector('[data-testid="selectedOption_{option_value}"]');
-                if (!opt) return false;
-                ['mousedown', 'mouseup', 'click'].forEach(t =>
-                    opt.dispatchEvent(new MouseEvent(t, {{ bubbles: true, cancelable: true }}))
-                );
-                opt.setAttribute('selected', 'true');
-                const select = document.querySelector('#orderTypeDropdown');
-                if (select) {{
-                    select.setAttribute('value', {json.dumps(option_value)});
-                    select.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    select.dispatchEvent(new CustomEvent('mds-select-change', {{ bubbles: true, detail: {{ value: {json.dumps(option_value)} }} }}));
-                }}
-                return true;
-            }})()
-        """)
-
-    async def _wait_for_hash(self, fragment, timeout=15):
-        """Poll until window.location.hash contains fragment."""
-        async def _check():
-            current = await self._page.evaluate("window.location.hash")
-            return fragment in (current or "")
-        return await poll_for_condition(_check, timeout=timeout, interval=0.5)
 
     async def trade(self, side, qty, ticker, price):
         """Execute a trade on Chase using the direct API flow.

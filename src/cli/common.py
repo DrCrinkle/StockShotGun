@@ -10,7 +10,7 @@ import os
 import sys
 from typing import Any, NoReturn
 
-from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
+from brokers import BrokerConfig  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 from enforcement import GateError
 
@@ -40,12 +40,6 @@ async def get_engine() -> Any:
             _engine = ExecutionEngine.from_all_brokers()
         return _engine
 
-
-def reset_engine() -> None:
-    """Tests call this between cases to force a fresh engine. Not part of the
-    documented CLI path."""
-    global _engine
-    _engine = None
 
 
 def _raise_parser_error(parser, message, context) -> NoReturn:

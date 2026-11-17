@@ -32,12 +32,6 @@ from sweep_persistence import (  # type: ignore[import-untyped]
 from cli.common import _raise_parser_error
 
 
-def _today_mmdd(today_override: str) -> str:
-    if today_override:
-        return today_override
-    return datetime.now().strftime("%m/%d")
-
-
 def _resolve_today_date(reference_now: datetime, today_override: str):
     if not today_override:
         return reference_now.date()

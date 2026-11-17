@@ -5,7 +5,7 @@ echo "[verify] Running static type checks"
 uv run --python 3.14 mypy . --show-error-codes --pretty --ignore-missing-imports
 
 echo "[verify] Running syntax compilation checks"
-uv run --python 3.14 python -m py_compile stockshotgun src/main.py src/setup.py src/order_processor.py src/brokers/*.py src/tui/*.py
+uv run --python 3.14 python -m py_compile stockshotgun src/main.py src/setup.py src/brokers/*.py src/tui/*.py
 
 echo "[verify] Validating agent plugin manifests"
 for manifest in plugin/plugin.json plugin/mcp.json plugin/.claude-plugin/plugin.json plugin/.mcp.json .claude-plugin/marketplace.json; do

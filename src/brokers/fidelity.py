@@ -50,8 +50,6 @@ import json
 import logging
 import os
 import pickle
-import secrets
-import string
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -239,32 +237,12 @@ def _is_positions_path(url: str) -> bool:
     return _POSITIONS_PAGE_PATH in urlsplit(url or "").path.lower()
 
 
-# Public alias for the pure ``str -> bool`` authentication predicate. The
-# path-only rule is the one regression this module cares most about, so it is
-# reachable by name rather than only through a page object.
-_is_authenticated_url = _is_positions_path
-
-
 def _domain_applies(domain: str, host: str) -> bool:
     """Standard cookie-domain match: exact host, or a dot-prefixed parent."""
     d = (domain or "").lstrip(".").lower()
     if not d:
         return False
     return host == d or host.endswith("." + d)
-
-
-def _mint_conf_num() -> str:
-    """Eight uppercase alphanumerics, minted client-side.
-
-    Fidelity's trade ticket generates ``confNum`` in the browser — no server call
-    issues it (settled 2026-08-29: the strings ``confNum`` and ``confirmation``
-    appear zero times in the captured preview traffic, and no placeOrder fires on
-    preview). Because we own the value, one is minted per logical order and
-    reused verbatim if that order is ever re-sent by a human. See
-    ``FidelityClient.trade`` for why this module itself never re-sends.
-    """
-    alphabet = string.ascii_uppercase + string.digits
-    return "".join(secrets.choice(alphabet) for _ in range(8))
 
 
 def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
@@ -1017,11 +995,6 @@ class FidelityClient:
             logger=logger,
         )
         return holdings
-
-    async def list_accounts(self) -> list[dict[str, str]]:
-        """Every account Fidelity exposes, as ``{"actNum", "actNam"}`` dicts."""
-        payload = await self.session.positions_payload()
-        return self._accounts_from_rows(self._row_data(payload))
 
     # -- quotes / validation ----------------------------------------------
 

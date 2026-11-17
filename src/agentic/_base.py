@@ -128,7 +128,3 @@ async def _smoke_health(spec: BrokerMCPSpec) -> None:
 
     health = await InProcessBroker(spec).health_check()
     print(json.dumps(health, indent=2))
-
-
-# Backwards-compatible alias for the previous scaffold name.
-run_smoke = run_stdio
