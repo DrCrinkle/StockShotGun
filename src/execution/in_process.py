@@ -84,7 +84,7 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
     (`specs/account-scoped-brokers.md`); do not re-trust the old list.
 
     Returns `["primary"]` (default placeholder) when:
-      - The broker isn't in `BrokerConfig` or has no session_key
+      - The broker is not in the registry
       - The session hasn't been initialized yet
       - The session dict has no `account_ids` field
       - `account_ids` is empty
@@ -94,12 +94,12 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
     initializes the session, populating account_ids for subsequent calls.
     """
     try:
-        from brokers.base import BrokerConfig  # type: ignore[import-untyped]
         from brokers.session_manager import session_manager  # type: ignore[import-untyped]
     except ImportError:
         return ["primary"]
 
-    session_key = BrokerConfig.get_session_key(broker_name)
+    spec = registry.get(broker_name)
+    session_key = spec.session_key if spec else None
     if not session_key:
         return ["primary"]
     session = session_manager.sessions.get(session_key)
@@ -141,29 +141,12 @@ class BrokerMCPSpec:
     list_accounts_fn: ListAccountsFn = _default_single_account
     requires_mfa: bool = False
     supports_fractional: bool = False
-    # True only when `trade_fn` can place on ONE specific account per call.
-    # When True, `place_at_broker` calls
-    # `trade_fn(side, qty, ticker, price, account_id=account_id)` — the
-    # leg's own account, no internal fan-out. When False (the default —
-    # every broker except Fennel), `trade_fn` is account-blind
-    # (`TradeFn(side, qty, ticker, price)`, no account kwarg): dispatching a
-    # leg with a real (non-"primary") account_id to it cannot target that
-    # account, and for internally-fanning fns it multiplies orders
-    # (final-review C1). `place_at_broker` fails such legs loudly with
-    # reason="account_scoped_dispatch_unsupported" instead of placing blind.
-    # `build_broker_mcp_spec` threads this straight from the registry's
-    # `BrokerSpec.account_scoped_trade` (ADR 0006 completion) — Fennel is
-    # the first broker with it True; the guard below still protects the
-    # other 12 (all still account-blind). Tests may also set it on fakes
-    # that simulate a not-yet-migrated broker.
+    # Mirrors the registry's BrokerSpec flags (see brokers/registry.py for the
+    # contract). When account_scoped_trade is False, place_at_broker refuses a
+    # leg carrying a real account id rather than dispatch it account-blind.
     account_scoped_trade: bool = False
-    # Mirrors the registry's `BrokerSpec.multi_account` (ADR 0007). Threaded
-    # through by `build_broker_mcp_spec` purely so `list_accounts_at_broker`
-    # can guard against a broker that claims real per-account fan-out but
-    # whose `list_accounts_fn` still returns the single-account placeholder
-    # — see `AccountDiscoveryError`. Not used to pick `list_accounts_fn`
-    # itself; that selection already happens in `build_broker_mcp_spec`.
     multi_account: bool = False
+    rate_limit: float = 10.0
     notes: str = ""
 
 
@@ -175,20 +158,8 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
     ``multi_account`` flag maps to the session-manager-backed account discovery
     closure; everyone else fans out a single ``"primary"`` leg.
 
-    ``account_scoped_trade`` threads straight through from the registry's
-    ``BrokerSpec.account_scoped_trade`` (ADR 0006 completion). It defaults to
-    False for every broker whose trade fn is still account-blind
-    (``TradeFn(side, qty, ticker, price)``, no account kwarg) — dispatching a
-    real-account-id leg to one of those would multiply orders for
-    internally-fanning fns (final-review C1), so ``place_at_broker``'s guard
-    keeps rejecting them. Fennel is the first broker to flip it True: its
-    trade fn now accepts an ``account_id`` kwarg and places exactly one
-    order per call when given one.
-
-    ``multi_account`` also threads straight through, so
-    ``list_accounts_at_broker``'s ``AccountDiscoveryError`` guard (ADR 0007)
-    can tell "account-blind broker, ``['primary']`` is correct" apart from
-    "multi-account broker whose session hasn't populated real ids yet."
+    ``account_scoped_trade``, ``multi_account`` and ``rate_limit`` thread straight
+    through from the registry spec.
     """
     return BrokerMCPSpec(
         name=spec.name,
@@ -202,6 +173,7 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
         ),
         account_scoped_trade=spec.account_scoped_trade,
         multi_account=spec.multi_account,
+        rate_limit=spec.rate_limit,
         requires_mfa=spec.requires_mfa,
         supports_fractional=spec.supports_fractional,
         notes=spec.notes,
@@ -256,7 +228,7 @@ class InProcessBroker:
 
     @logged_tool(tool="get_holdings_at_broker")
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
-        await rate_limiter.wait_if_needed(self.spec.name)
+        await rate_limiter.wait_if_needed(self.spec.name, self.spec.rate_limit)
         return await self.spec.holdings_fn(ticker)
 
     @logged_tool(tool="list_accounts_at_broker")
@@ -378,7 +350,7 @@ class InProcessBroker:
                 detail="dry-run accepted",
             )
 
-        await rate_limiter.wait_if_needed(self.spec.name)
+        await rate_limiter.wait_if_needed(self.spec.name, self.spec.rate_limit)
         try:
             # Account-scoped dispatch (ADR 0006 completion): pass this leg's
             # own account_id ONLY when the spec declares its trade fn

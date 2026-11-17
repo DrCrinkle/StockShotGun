@@ -3,7 +3,6 @@ import asyncio
 import contextlib
 import io
 import json
-import os
 import sys
 import warnings
 from typing import Any
@@ -11,7 +10,7 @@ from setup import setup  # type: ignore[import-untyped]
 from tui.app import run_tui  # type: ignore[import-untyped]
 import interaction
 from enforcement import GateError  # type: ignore[import-untyped]
-from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
+from brokers import registry, session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -24,7 +23,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     build_response_envelope,
 )
 
-from cli.common import _credentials_present_for_broker, _raise_parser_error
+from cli.common import _raise_parser_error
 from cli.automate import _run_automate_from_recap
 from cli.signals import _run_signals
 from cli.status import _run_status
@@ -193,16 +192,6 @@ def _emit_log_event(context, level, event, details=None):
             log_handle.write(serialized + "\n")
     else:
         print(serialized, file=sys.stderr)
-
-
-def _missing_env_vars_for_broker(broker_name: str) -> list[str]:
-    # Webull credentials may arrive as a WEBULL_PROFILES array instead of the
-    # flat single-login pair the registry lists.
-    if broker_name == "Webull" and (os.getenv("WEBULL_PROFILES") or "").strip():
-        return []
-
-    required_env_vars = BrokerConfig.get_env_vars(broker_name)
-    return [var for var in required_env_vars if not os.getenv(var)]
 
 
 async def _collect_webull_health_details(context: ExecutionContext) -> dict[str, Any]:
@@ -404,21 +393,21 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         if args.broker:
             brokers_to_check = args.broker
             for broker_name in brokers_to_check:
-                if broker_name not in BrokerConfig.BROKERS:
+                if broker_name not in registry.BROKERS:
                     _raise_parser_error(
                         parser, f"Invalid broker specified: {broker_name}", context
                     )
         else:
-            brokers_to_check = BrokerConfig.get_all_brokers()
+            brokers_to_check = registry.enabled_names()
 
         broker_health = []
         ready_count = 0
         for broker_name in brokers_to_check:
-            missing_env_vars = _missing_env_vars_for_broker(broker_name)
-            credentials_present = _credentials_present_for_broker(broker_name)
+            missing_env_vars = registry.BROKERS[broker_name].missing_credentials()
+            credentials_present = not missing_env_vars
             broker_details: dict[str, Any] = {}
 
-            session_key = BrokerConfig.get_session_key(broker_name)
+            session_key = registry.BROKERS[broker_name].session_key
             session_initialized = bool(
                 session_key and session_manager.sessions.get(session_key) is not None
             )

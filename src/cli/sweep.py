@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from typing import Any
 
-from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
+from brokers import registry, session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -198,7 +198,7 @@ async def _run_sweep(args, parser, context):
         else:
             selected_brokers = [
                 broker_name
-                for broker_name in BrokerConfig.get_all_brokers()
+                for broker_name in registry.enabled_names()
                 if broker_name in BROKER_FUNCTIONS and "holdings" in BROKER_FUNCTIONS[broker_name]
             ]
 

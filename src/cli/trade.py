@@ -10,7 +10,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
+from brokers import registry, session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 from cli.account_selector import AccountSelectorError, parse_account_selectors
 from execution.engine import AccountTargetError
@@ -80,7 +80,7 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     else:
         # If no broker specified, use all available brokers
         brokers_to_use = []
-        for broker_name in BrokerConfig.get_all_brokers():
+        for broker_name in registry.enabled_names():
             if broker_name in BROKER_FUNCTIONS:
                 brokers_to_use.append(broker_name)
 

@@ -56,7 +56,7 @@ fidelity = pytest.importorskip(
 )
 
 from brokers import browser_utils  # noqa: E402
-from brokers.base import BrokerConfig  # noqa: E402
+from brokers import registry  # noqa: E402
 from brokers.session_manager import session_manager  # noqa: E402
 
 
@@ -295,7 +295,7 @@ def seeded_session(tmp_path):
     )
 
     state = fidelity.FidelitySession(cookies_path=cookies_path, ctx_path=ctx_path)
-    session_key = BrokerConfig.get_session_key("Fidelity")
+    session_key = registry.get("Fidelity").session_key
     assert session_key == "fidelity"
     session_manager.sessions[session_key] = {
         "username": "fake-user",

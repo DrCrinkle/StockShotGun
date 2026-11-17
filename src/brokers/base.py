@@ -16,7 +16,7 @@ import logging
 import traceback
 import threading
 from collections import OrderedDict
-from typing import Dict, Optional, Any, ClassVar
+from typing import Optional, Any
 import settings
 import interaction
 from brokers.registry import BROKERS as _REGISTRY
@@ -39,31 +39,14 @@ class RateLimiter:
     Thread-safe for Free-threaded Python 3.14 (no-GIL).
     """
 
-    # Per-broker rate limits (requests per second)
-    BROKER_LIMITS = {
-        "Robinhood": 5,  # Conservative limit
-        "Tradier": 2,  # 120 per minute = 2 per second
-        "TastyTrade": 10,  # Reasonable default
-        "Public": 20,  # Higher limit
-        "Firstrade": 5,  # Conservative
-        "Fennel": 10,  # Reasonable default
-        "Schwab": 5,  # Conservative
-        "BBAE": 5,  # Conservative
-        "SoFi": 5,  # Conservative
-        "Webull": 1,  # Official OpenAPI order limit is 1/s
-        "WellsFargo": 5,  # Conservative
-        "Chase": 5,  # Conservative (browser automation)
-        "Fidelity": 2,  # Conservative (undocumented web endpoints, cookie session)
-    }
-
     def __init__(self):
         self.last_call_time = {}
         self._lock = threading.Lock()
 
-    async def wait_if_needed(self, broker_name: str):
+    async def wait_if_needed(self, broker_name: str, calls_per_second: float | None = None):
         """Wait if necessary to respect per-broker rate limits."""
-        # Get broker-specific limit or use default of 10 req/sec
-        calls_per_second = self.BROKER_LIMITS.get(broker_name, 10)
+        if calls_per_second is None:
+            calls_per_second = _REGISTRY[broker_name].rate_limit
         min_interval = 1.0 / calls_per_second
 
         with self._lock:
@@ -147,49 +130,6 @@ class APICache:
 
 # Global API cache
 api_cache = APICache()
-
-
-class BrokerConfig:
-    """Centralized broker configuration, derived from the broker registry.
-
-    ``BROKERS`` is no longer hand-maintained here — it is projected from
-    ``brokers.registry`` (the single source of truth; see ADR 0004). This view
-    preserves the historical dict shape so existing callers
-    (``get_broker_info`` / ``get_session_key`` / membership checks) are
-    unchanged. To add or change a broker, edit ``brokers/registry.py``.
-    """
-
-    BROKERS: ClassVar[Dict[str, Dict[str, Any]]] = {
-        spec.name: {
-            "session_key": spec.session_key,
-            "env_vars": list(spec.env_vars),
-            "requires_mfa": spec.requires_mfa,
-            "enabled": spec.enabled,
-        }
-        for spec in _REGISTRY.values()
-    }
-
-    @classmethod
-    def get_broker_info(cls, broker_name: str) -> Optional[Dict[str, Any]]:
-        """Get broker configuration information."""
-        return cls.BROKERS.get(broker_name)
-
-    @classmethod
-    def get_all_brokers(cls) -> list:
-        """Get list of all enabled brokers."""
-        return [name for name, config in cls.BROKERS.items() if config["enabled"]]
-
-    @classmethod
-    def get_session_key(cls, broker_name: str) -> Optional[str]:
-        """Get session key for a broker."""
-        config = cls.get_broker_info(broker_name)
-        return config["session_key"] if config else None
-
-    @classmethod
-    def get_env_vars(cls, broker_name: str) -> list:
-        """Get required environment variables for a broker."""
-        config = cls.get_broker_info(broker_name)
-        return config["env_vars"] if config else []
 
 
 async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DELAY):

@@ -9,7 +9,6 @@ import os
 import asyncio
 import logging
 import threading
-from .base import BrokerConfig
 from brokers import registry
 import interaction
 
@@ -111,7 +110,7 @@ class BrokerSessionManager:
         # Report which sessions are now active
         active_sessions = []
         for broker_name in broker_names:
-            session_key = BrokerConfig.get_session_key(broker_name)
+            session_key = registry.BROKERS[broker_name].session_key
             with self._lock:
                 has_session = (
                     session_key

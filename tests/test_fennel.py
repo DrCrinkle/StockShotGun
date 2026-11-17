@@ -22,7 +22,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from brokers import fennel  # noqa: E402
-from brokers.base import BrokerConfig  # noqa: E402
+from brokers import registry  # noqa: E402
 from brokers.session_manager import session_manager  # noqa: E402
 
 
@@ -42,7 +42,7 @@ def restore_session_state():
 def _seed_fennel_session(account_ids: list[str]) -> None:
     """Populate the session_manager as if `get_fennel_session` already ran,
     so `fennelTrade` never touches the network for session init."""
-    session_key = BrokerConfig.get_session_key("Fennel")
+    session_key = registry.get("Fennel").session_key
     assert session_key == "fennel"
     session_manager.sessions[session_key] = {
         "access_token": "fake-token",

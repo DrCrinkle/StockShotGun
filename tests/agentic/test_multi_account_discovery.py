@@ -43,11 +43,11 @@ def test_session_manager_accounts_returns_primary_when_no_session():
 def test_session_manager_accounts_reads_account_ids_from_session():
     """Real path: session_manager has a session with account_ids field →
     returns those account_ids."""
-    from brokers.base import BrokerConfig  # type: ignore[import-untyped]
+    from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 
-    session_key = BrokerConfig.get_session_key("Fennel")
-    assert session_key, "Fennel must have a session_key in BrokerConfig"
+    session_key = registry.get("Fennel").session_key
+    assert session_key, "Fennel must have a session_key in the registry"
     session_manager.sessions[session_key] = {
         "token": "fake",
         "account_ids": ["acct-001", "acct-002", "acct-003"],
@@ -57,10 +57,10 @@ def test_session_manager_accounts_reads_account_ids_from_session():
 
 
 def test_session_manager_accounts_handles_empty_account_ids():
-    from brokers.base import BrokerConfig  # type: ignore[import-untyped]
+    from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 
-    session_key = BrokerConfig.get_session_key("Fennel")
+    session_key = registry.get("Fennel").session_key
     session_manager.sessions[session_key] = {"token": "fake", "account_ids": []}
     accounts = asyncio.run(session_manager_accounts("Fennel"))
     assert accounts == ["primary"]
@@ -68,10 +68,10 @@ def test_session_manager_accounts_handles_empty_account_ids():
 
 def test_session_manager_accounts_handles_session_without_account_ids_field():
     """Brokers that don't cache account_ids (yet) fall back gracefully."""
-    from brokers.base import BrokerConfig  # type: ignore[import-untyped]
+    from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 
-    session_key = BrokerConfig.get_session_key("Tradier")
+    session_key = registry.get("Tradier").session_key
     if not session_key:
         pytest.skip("Tradier has no session_key")
     session_manager.sessions[session_key] = {"token": "fake"}
@@ -87,10 +87,10 @@ def test_session_manager_accounts_unknown_broker_returns_primary():
 def test_make_session_accounts_fn_binds_to_broker_name():
     """The factory returns a closure that consistently reads the same broker
     name across multiple calls."""
-    from brokers.base import BrokerConfig  # type: ignore[import-untyped]
+    from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 
-    fennel_key = BrokerConfig.get_session_key("Fennel")
+    fennel_key = registry.get("Fennel").session_key
     session_manager.sessions[fennel_key] = {
         "account_ids": ["fennel-1", "fennel-2"]
     }
@@ -121,7 +121,7 @@ def test_fennel_spec_discovers_real_per_account_legs():
     accounting undercount the old shape produced."""
     from execution.in_process import build_broker_mcp_spec
     from brokers import registry  # type: ignore[import-untyped]
-    from brokers.base import BrokerConfig  # type: ignore[import-untyped]
+    from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 
     assert registry.get("Fennel").multi_account is True
@@ -129,7 +129,7 @@ def test_fennel_spec_discovers_real_per_account_legs():
 
     spec = build_broker_mcp_spec(registry.get("Fennel"))
     assert spec.account_scoped_trade is True
-    fennel_key = BrokerConfig.get_session_key("Fennel")
+    fennel_key = registry.get("Fennel").session_key
     session_manager.sessions[fennel_key] = {
         "account_ids": ["primary-fennel", "ira-fennel"]
     }
@@ -148,21 +148,22 @@ def test_multi_account_registry_flag_maps_to_session_driven_discovery():
     other."""
     from execution.in_process import build_broker_mcp_spec
     from brokers import registry as registry_mod  # type: ignore[import-untyped]
-    from brokers.base import BrokerConfig  # type: ignore[import-untyped]
+    from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 
     fennel = registry_mod.get("Fennel")
     synthetic = registry_mod.BrokerSpec(
         name="Fennel",  # reuse Fennel's refs/session key; flag flipped
         session_key=fennel.session_key,
-        env_vars=fennel.env_vars,
+        credentials=fennel.credentials,
+        rate_limit=fennel.rate_limit,
         trade=fennel.trade,
         holdings=fennel.holdings,
         session_getter=fennel.session_getter,
         multi_account=True,
     )
     spec = build_broker_mcp_spec(synthetic)
-    fennel_key = BrokerConfig.get_session_key("Fennel")
+    fennel_key = registry.get("Fennel").session_key
     session_manager.sessions[fennel_key] = {
         "account_ids": ["primary-fennel", "ira-fennel"]
     }

@@ -6,12 +6,11 @@ modules never need to import from each other in a way that creates a cycle.
 """
 
 import asyncio
-import os
 import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import BrokerConfig  # type: ignore[import-untyped]
+from brokers import registry  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -58,20 +57,10 @@ def _raise_parser_error(parser, message, context) -> NoReturn:
 
 def _default_brokers_for_trade():
     brokers = []
-    for broker_name in BrokerConfig.get_all_brokers():
+    for broker_name in registry.enabled_names():
         if broker_name in BROKER_FUNCTIONS and "trade" in BROKER_FUNCTIONS[broker_name]:
             brokers.append(broker_name)
     return brokers
-
-
-def _credentials_present_for_broker(broker_name: str) -> bool:
-    # Webull credentials may arrive as a WEBULL_PROFILES array instead of the
-    # flat single-login pair the registry lists.
-    if broker_name == "Webull" and (os.getenv("WEBULL_PROFILES") or "").strip():
-        return True
-
-    required_env_vars = BrokerConfig.get_env_vars(broker_name)
-    return all(os.getenv(var) for var in required_env_vars)
 
 
 def _mock_order_status(order):

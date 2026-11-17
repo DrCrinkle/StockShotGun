@@ -469,13 +469,6 @@ def test_account_without_broker_targets_only_the_named_broker(
             "Robinhood": {"trade": _some_trade},
         },
     )
-    # `BrokerConfig.get_all_brokers()` is the "no --broker" fallback this must
-    # NOT take. Make it loud: if the implication is missing, all three brokers
-    # land in the proposal.
-    monkeypatch.setattr(
-        trade_mod, "BrokerConfig",
-        SimpleNamespace(get_all_brokers=lambda: ["Fennel", "Public", "Robinhood"]),
-    )
 
     args = SimpleNamespace(
         action="buy", quantity=1, ticker="KAPA", price=None,

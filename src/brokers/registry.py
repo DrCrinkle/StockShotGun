@@ -24,8 +24,18 @@ manager, the TUI broker map, the agentic router's spec loader) derives from
 from __future__ import annotations
 
 import importlib
+import os
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
+
+
+@dataclass(frozen=True)
+class Credential:
+    """One environment variable a broker reads, and what to call it when asking."""
+
+    env: str
+    label: str
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -39,11 +49,19 @@ class BrokerSpec:
 
     name: str
     session_key: str
-    env_vars: tuple[str, ...]
+    credentials: tuple[Credential, ...]
     trade: str  # e.g. "brokers.robinhood:robinTrade"
     holdings: str  # e.g. "brokers.robinhood:robinGetHoldings"
     session_getter: str  # e.g. "brokers.robinhood:get_robinhood_session"
+    rate_limit: float  # requests per second, shared by every call to this broker
     validate: Optional[str] = None  # None when the broker has no validate fn
+    # Env-var sets that each satisfy the credential check on their own, in place
+    # of the required credentials (Webull's multi-login WEBULL_PROFILES).
+    credential_alternatives: tuple[tuple[str, ...], ...] = ()
+    # Brokers that need an interactive or out-of-band step (a real browser
+    # login, a token minted by a separate command) before they can trade.
+    # `async (session, progress=None) -> (ok: bool, message: str)`.
+    authenticate: Optional[str] = None
     requires_mfa: bool = False
     supports_fractional: bool = False
     # True only for brokers whose TRADE FN can place on one specific account
@@ -79,6 +97,17 @@ class BrokerSpec:
     enabled: bool = True
     notes: str = ""
 
+    @property
+    def env_vars(self) -> tuple[str, ...]:
+        """The required credential env vars."""
+        return tuple(c.env for c in self.credentials if c.required)
+
+    def missing_credentials(self, getenv: Callable[[str], Optional[str]] = os.getenv) -> list[str]:
+        """Required env vars that are unset; empty when an alternative set is complete."""
+        if any(all(getenv(v) for v in alt) for alt in self.credential_alternatives):
+            return []
+        return [v for v in self.env_vars if not getenv(v)]
+
 
 # Canonical broker order — matches the historical order across the old
 # registries (BrokerConfig.BROKERS, ALL_BROKER_SUBPACKAGES). Insertion order is
@@ -87,11 +116,16 @@ _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Robinhood",
         session_key="robinhood",
-        env_vars=("ROBINHOOD_USER", "ROBINHOOD_PASS", "ROBINHOOD_MFA"),
+        credentials=(
+            Credential("ROBINHOOD_USER", "Username"),
+            Credential("ROBINHOOD_PASS", "Password"),
+            Credential("ROBINHOOD_MFA", "MFA"),
+        ),
         trade="brokers.robinhood:robinTrade",
         holdings="brokers.robinhood:robinGetHoldings",
         validate="brokers.robinhood:robinValidate",
         session_getter="brokers.robinhood:get_robinhood_session",
+        rate_limit=5,  # conservative
         requires_mfa=True,
         # Step 3 of specs/account-scoped-brokers.md -- THE SWITCH. Both flags
         # flip together, never singly: `multi_account=True` alone against an
@@ -112,50 +146,69 @@ _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Tradier",
         session_key="tradier",
-        env_vars=("TRADIER_ACCESS_TOKEN",),
+        credentials=(
+            Credential("TRADIER_ACCESS_TOKEN", "Access Token"),
+        ),
         trade="brokers.tradier:tradierTrade",
         holdings="brokers.tradier:tradierGetHoldings",
         validate="brokers.tradier:tradierValidate",
         session_getter="brokers.tradier:get_tradier_session",
+        rate_limit=2,  # 120 per minute
         notes="API-token auth",
     ),
     BrokerSpec(
         name="TastyTrade",
         session_key="tastytrade",
-        env_vars=("TASTY_CLIENT_ID", "TASTY_CLIENT_SECRET", "TASTY_REFRESH_TOKEN"),
+        credentials=(
+            Credential("TASTY_CLIENT_ID", "OAuth Client ID"),
+            Credential("TASTY_CLIENT_SECRET", "OAuth Client Secret"),
+            Credential("TASTY_REFRESH_TOKEN", "OAuth Refresh Token"),
+        ),
         trade="brokers.tastytrade:tastyTrade",
         holdings="brokers.tastytrade:tastyGetHoldings",
         validate="brokers.tastytrade:tastyValidate",
         session_getter="brokers.tastytrade:get_tastytrade_session",
+        rate_limit=10,
         notes="Username/password",
     ),
     BrokerSpec(
         name="Public",
         session_key="public",
-        env_vars=("PUBLIC_API_SECRET",),
+        credentials=(
+            Credential("PUBLIC_API_SECRET", "API Secret Key"),
+        ),
         trade="brokers.public:publicTrade",
         holdings="brokers.public:publicGetHoldings",
         session_getter="brokers.public:get_public_session",
+        rate_limit=20,
         notes="API-token auth",
     ),
     BrokerSpec(
         name="Firstrade",
         session_key="firstrade",
-        env_vars=("FIRSTRADE_USER", "FIRSTRADE_PASS", "FIRSTRADE_MFA"),
+        credentials=(
+            Credential("FIRSTRADE_USER", "Username"),
+            Credential("FIRSTRADE_PASS", "Password"),
+            Credential("FIRSTRADE_MFA", "MFA Secret"),
+        ),
         trade="brokers.firstrade:firstradeTrade",
         holdings="brokers.firstrade:firstradeGetHoldings",
         validate="brokers.firstrade:firstradeValidate",
         session_getter="brokers.firstrade:get_firstrade_session",
+        rate_limit=5,  # conservative
         requires_mfa=True,
         notes="Username/password + MFA",
     ),
     BrokerSpec(
         name="Fennel",
         session_key="fennel",
-        env_vars=("FENNEL_ACCESS_TOKEN",),
+        credentials=(
+            Credential("FENNEL_ACCESS_TOKEN", "Personal Access Token (from Fennel Dashboard)"),
+        ),
         trade="brokers.fennel:fennelTrade",
         holdings="brokers.fennel:fennelGetHoldings",
         session_getter="brokers.fennel:get_fennel_session",
+        rate_limit=10,
         # ADR 0006 completion (P1 fix): `fennelTrade` now accepts an
         # optional `account_id` kwarg (`brokers/fennel.py`) and, when given
         # one, places exactly ONE order for that account instead of looping
@@ -177,74 +230,110 @@ _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Schwab",
         session_key="schwab",
-        env_vars=(
-            "SCHWAB_API_KEY",
-            "SCHWAB_API_SECRET",
-            "SCHWAB_CALLBACK_URL",
-            "SCHWAB_TOKEN_PATH",
+        credentials=(
+            Credential("SCHWAB_API_KEY", "API Key"),
+            Credential("SCHWAB_API_SECRET", "API Secret"),
+            Credential("SCHWAB_CALLBACK_URL", "Callback URL"),
+            Credential("SCHWAB_TOKEN_PATH", "Token Path"),
         ),
         trade="brokers.schwab:schwabTrade",
         holdings="brokers.schwab:schwabGetHoldings",
         validate="brokers.schwab:schwabValidate",
         session_getter="brokers.schwab:get_schwab_session",
+        rate_limit=5,  # conservative
         notes="OAuth 2.0; token cached in tokens/",
     ),
     BrokerSpec(
         name="BBAE",
         session_key="bbae",
-        env_vars=("BBAE_USER", "BBAE_PASS"),
+        credentials=(
+            Credential("BBAE_USER", "Username"),
+            Credential("BBAE_PASS", "Password"),
+        ),
         trade="brokers.bbae:bbaeTrade",
         holdings="brokers.bbae:bbaeGetHoldings",
         validate="brokers.bbae:bbaeValidate",
         session_getter="brokers.bbae:get_bbae_session",
+        rate_limit=5,  # conservative
         notes="May require CAPTCHA/OTP",
     ),
     BrokerSpec(
         name="SoFi",
         session_key="sofi",
-        env_vars=("SOFI_USER", "SOFI_PASS"),
+        credentials=(
+            Credential("SOFI_USER", "Username"),
+            Credential("SOFI_PASS", "Password"),
+            Credential("SOFI_TOTP", "TOTP Secret (press ENTER to skip)", required=False),
+        ),
         trade="brokers.sofi:sofiTrade",
         holdings="brokers.sofi:sofiGetHoldings",
         validate="brokers.sofi:sofiValidate",
         session_getter="brokers.sofi:get_sofi_session",
+        rate_limit=5,  # conservative
+        authenticate="brokers.sofi:sofiAuthenticate",
         notes="Username/password",
     ),
     BrokerSpec(
         name="Webull",
         session_key="webull",
-        env_vars=("WEBULL_APP_KEY", "WEBULL_APP_SECRET"),
+        credentials=(
+            Credential("WEBULL_APP_KEY", "App Key (from OpenAPI Management)"),
+            Credential("WEBULL_APP_SECRET", "App Secret (from OpenAPI Management)"),
+            Credential("WEBULL_PROFILES", "Profiles JSON (multi-login; overrides the single key pair): [{\"name\":\"main\",\"app_key\":\"...\",\"app_secret\":\"...\"}]", required=False),
+            Credential("WEBULL_API_REGION", "Region (default us)", required=False),
+            Credential("WEBULL_TRADING_SESSION", "Trading session CORE/ALL/NIGHT (default ALL; non-CORE needs a limit order)", required=False),
+            Credential("WEBULL_API_ACCOUNT_IDS", "Account ID(s), comma-separated (all accounts if omitted)", required=False),
+        ),
         trade="brokers.webull:webullTrade",
         holdings="brokers.webull:webullGetHoldings",
         validate="brokers.webull:webullValidate",
         session_getter="brokers.webull:get_webull_session",
+        rate_limit=1,  # official OpenAPI order limit is 1/s
+        credential_alternatives=(("WEBULL_PROFILES",),),
+        authenticate="brokers.webull:webullAuthenticate",
         notes="Official signed-key OpenAPI; needs a verified trade token",
     ),
     BrokerSpec(
         name="WellsFargo",
         session_key="wellsfargo",
-        env_vars=("WELLSFARGO_USER", "WELLSFARGO_PASS"),
+        credentials=(
+            Credential("WELLSFARGO_USER", "Username"),
+            Credential("WELLSFARGO_PASS", "Password"),
+        ),
         trade="brokers.wellsfargo:wellsfargoTrade",
         holdings="brokers.wellsfargo:wellsfargoGetHoldings",
         session_getter="brokers.wellsfargo:get_wellsfargo_session",
+        rate_limit=5,  # conservative
+        authenticate="brokers.wellsfargo:wellsfargoAuthenticate",
         notes="Browser automation via Zendriver",
     ),
     BrokerSpec(
         name="Chase",
         session_key="chase",
-        env_vars=("CHASE_USER", "CHASE_PASS"),
+        credentials=(
+            Credential("CHASE_USER", "Username"),
+            Credential("CHASE_PASS", "Password"),
+        ),
         trade="brokers.chase:chaseTrade",
         holdings="brokers.chase:chaseGetHoldings",
         session_getter="brokers.chase:get_chase_session",
+        rate_limit=5,  # conservative (browser automation)
+        authenticate="brokers.chase:chaseAuthenticate",
         notes="Browser automation",
     ),
     BrokerSpec(
         name="Fidelity",
         session_key="fidelity",
-        env_vars=("FIDELITY_USER", "FIDELITY_PASS"),
+        credentials=(
+            Credential("FIDELITY_USER", "Username"),
+            Credential("FIDELITY_PASS", "Password"),
+        ),
         trade="brokers.fidelity:fidelityTrade",
         holdings="brokers.fidelity:fidelityGetHoldings",
         validate="brokers.fidelity:fidelityValidate",
         session_getter="brokers.fidelity:get_fidelity_session",
+        rate_limit=2,  # conservative: undocumented web endpoints
+        authenticate="brokers.fidelity:fidelityAuthenticate",
         requires_mfa=True,  # login only, not per-order
         supports_fractional=True,  # metadata only; RSA buys 1 whole share
         # DELIBERATE v1 CHOICE, not an oversight

@@ -92,7 +92,8 @@ def test_account_scoped_trade_without_multi_account_is_legal():
     midway = registry.BrokerSpec(
         name="Midway",
         session_key="midway",
-        env_vars=(),
+        credentials=(),
+        rate_limit=1,
         trade="brokers.fennel:fennelTrade",
         holdings="brokers.fennel:fennelGetHoldings",
         session_getter="brokers.fennel:get_fennel_session",
@@ -111,23 +112,6 @@ def test_unknown_broker_raises():
     with pytest.raises(KeyError):
         registry.resolve_trade("Nonexistent")
     assert registry.get("Nonexistent") is None
-
-
-# --- 2. Parity with the registries the registry replaces -------------------
-
-
-def test_parity_with_broker_config():
-    """Registry mirrors BrokerConfig.BROKERS (name, session_key, env_vars, mfa)."""
-    from brokers.base import BrokerConfig
-
-    assert set(registry.all_names()) == set(BrokerConfig.BROKERS.keys())
-    for name, cfg in BrokerConfig.BROKERS.items():
-        spec = registry.get(name)
-        assert spec is not None, name
-        assert spec.session_key == cfg["session_key"], name
-        assert list(spec.env_vars) == list(cfg["env_vars"]), name
-        assert spec.requires_mfa == cfg["requires_mfa"], name
-        assert spec.enabled == cfg["enabled"], name
 
 
 def test_session_getter_binding_convention():
