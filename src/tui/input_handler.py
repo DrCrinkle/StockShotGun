@@ -4,17 +4,6 @@ import asyncio
 from collections import deque
 import urwid
 from tui.config import MODAL_WIDTH, MODAL_HEIGHT
-from cli_runtime import CliRuntimeError, ExitCode
-
-# Store original input function before any modifications
-original_input = input
-non_interactive_mode = False
-
-
-def set_non_interactive_mode(enabled=False):
-    """Enable/disable fail-fast input behavior for non-interactive CLI runs."""
-    global non_interactive_mode
-    non_interactive_mode = enabled
 
 
 class TUIInputHandler:
@@ -37,9 +26,6 @@ class TUIInputHandler:
         The event loop continues running normally - no _run_once() re-entrancy.
         When the user submits or cancels, the modal callback resolves the Future.
         """
-        if not self.loop:
-            return await asyncio.to_thread(original_input, prompt_text)
-
         future = asyncio.get_running_loop().create_future()
         self._pending_requests.append((prompt_text, future))
         if self._active_request is None:
@@ -165,59 +151,3 @@ class TUIInputHandler:
 
 # Global input handler
 tui_input_handler = TUIInputHandler()
-
-
-async def tui_async_input(prompt=""):
-    """Async input() replacement for use in broker code running in the TUI.
-
-    Use this instead of input() in async broker functions that may need
-    user input (2FA codes, etc.) while the TUI is running.
-    """
-    if non_interactive_mode:
-        raise CliRuntimeError(
-            "Interactive input required but --non-interactive mode is enabled",
-            ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
-            details={"prompt": prompt},
-        )
-
-    if tui_input_handler.loop:
-        return await tui_input_handler.async_prompt(prompt)
-    else:
-        return await asyncio.to_thread(original_input, prompt)
-
-
-class TUICompatibleInput:
-    """Custom input function that works with the TUI (sync fallback).
-
-    For async broker code, use tui_async_input() instead.
-    """
-
-    def __call__(self, prompt=""):
-        if non_interactive_mode:
-            raise CliRuntimeError(
-                "Interactive input required but --non-interactive mode is enabled",
-                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
-                details={"prompt": prompt},
-            )
-
-        # In TUI mode, sync input() can't work with Python 3.14's strict
-        # re-entrancy checks. Fall back to original input (prints to redirected stdout).
-        return original_input(prompt)
-
-
-# Store original input function and create TUI-compatible version
-tui_compatible_input = TUICompatibleInput()
-
-
-def setup_tui_input_interception():
-    """Setup input interception for the TUI."""
-    import builtins
-
-    builtins.input = tui_compatible_input
-
-
-def restore_original_input():
-    """Restore the original input function."""
-    import builtins
-
-    builtins.input = original_input

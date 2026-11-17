@@ -15,11 +15,8 @@ from tui.response_handler import ResponseWriter
 
 # Per-broker functions derived from the broker registry (ADR 0004).
 BROKER_CONFIG = broker_functions_map()
-from tui.input_handler import (
-    tui_input_handler,
-    setup_tui_input_interception,
-    restore_original_input,
-)
+import interaction
+from tui.input_handler import tui_input_handler
 from brokers import session_manager
 from cli.common import (
     _leg_label,
@@ -1004,7 +1001,7 @@ def run_tui():
 
     # Set up input handler for the TUI
     tui_input_handler.set_loop(loop)
-    setup_tui_input_interception()
+    interaction.set_prompt_handler(tui_input_handler.async_prompt)
 
     # Override urwid's exception handler AFTER loop.run() installs it.
     # urwid's default _exception_handler calls loop.stop() on ANY exception from
@@ -1045,8 +1042,7 @@ def run_tui():
             event_loop.run_until_complete(spinner_task)
         except asyncio.CancelledError:
             pass
-        # Restore original input function
-        restore_original_input()
+        interaction.set_prompt_handler(None)
 
         # Restore original stdout/stderr
         sys.stdout = original_stdout

@@ -1,6 +1,7 @@
 """Firstrade broker integration."""
 
 import settings
+import interaction
 import asyncio
 import os
 import traceback
@@ -258,12 +259,13 @@ async def get_firstrade_session(session_manager):
             ft_ss = await retry_operation(_create_firstrade_session)
             need_code = await asyncio.to_thread(ft_ss.login)
             if need_code:
-                from tui.input_handler import tui_async_input
-                code = await tui_async_input("Please enter the pin sent to your email/phone: ")
+                code = await interaction.ask("Please enter the pin sent to your email/phone: ")
                 await asyncio.to_thread(ft_ss.login_two, code)
 
             session_manager.sessions["firstrade"] = ft_ss
             print("✓ Firstrade session initialized")
+        except interaction.InteractionRequired:
+            raise
         except Exception as e:
             print(f"✗ Failed to initialize Firstrade session: {e}")
             session_manager.sessions["firstrade"] = None

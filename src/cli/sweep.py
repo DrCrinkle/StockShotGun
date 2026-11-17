@@ -214,14 +214,7 @@ async def _run_sweep(args, parser, context):
                 for broker_name in selected_brokers
             }
         else:
-            try:
-                await session_manager.initialize_selected_sessions(selected_brokers)
-            except Exception as exc:
-                raise CliRuntimeError(
-                    f"Failed to initialize broker sessions: {exc}",
-                    ExitCode.AUTH_SESSION_FAILURE,
-                    details={"brokers": selected_brokers},
-                ) from exc
+            await session_manager.initialize_selected_sessions(selected_brokers)
 
             broker_holdings = {
                 broker_name: BROKER_FUNCTIONS[broker_name]["holdings"]

@@ -86,7 +86,7 @@ async def main():
         return 0
 
     engine = await get_engine()
-    store_path = getattr(engine, "automation_store_path", "")
+    store_path = engine.store_path
 
     planned, blocked = [], []
     for ticker in sorted(legs):

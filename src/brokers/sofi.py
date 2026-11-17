@@ -1,6 +1,7 @@
 """SoFi broker integration."""
 
 import settings
+import interaction
 import json
 import os
 import asyncio
@@ -396,9 +397,8 @@ async def _sofi_authenticate(session_info):
                 await fill_field(twofa_input, code)
             else:
                 print("SoFi 2FA required. Please check your device for the code.")
-                from tui.input_handler import tui_async_input  # type: ignore[import-untyped]
 
-                sms_code = await tui_async_input("Enter SoFi 2FA code: ")
+                sms_code = await interaction.ask("Enter SoFi 2FA code: ")
                 await fill_field(twofa_input, sms_code)
 
             try:
@@ -437,10 +437,9 @@ async def _sofi_authenticate(session_info):
                     "SoFi challenge still unsolved at "
                     f"{current_url.split('?')[0]}. Please complete it manually."
                 )
-                from tui.input_handler import tui_async_input  # type: ignore[import-untyped]
 
                 try:
-                    await tui_async_input(
+                    await interaction.ask(
                         "Press Enter after completing the SoFi challenge..."
                     )
                 except (EOFError, RuntimeError):

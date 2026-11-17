@@ -18,7 +18,7 @@ import threading
 from collections import OrderedDict
 from typing import Dict, Optional, Any, ClassVar
 import settings
-from cli_runtime import CliRuntimeError, ExitCode
+import interaction
 from brokers.registry import BROKERS as _REGISTRY
 
 
@@ -221,12 +221,11 @@ async def _login_broker(broker_api, broker_name):
             raise Exception("Invalid response from generating login ticket")
 
         if login_ticket.get("Data").get("needSmsVerifyCode", False):
-            from tui.input_handler import tui_async_input
             if login_ticket.get("Data").get("needCaptchaCode", False):
                 captcha_image = await asyncio.to_thread(broker_api.request_captcha)
                 captcha_path = settings.PROJECT_ROOT / f"{broker_name}captcha.png"
                 await asyncio.to_thread(captcha_image.save, captcha_path, format="PNG")
-                captcha_input = await tui_async_input(
+                captcha_input = await interaction.ask(
                     f"CAPTCHA image saved to {captcha_path}. Please open it and type in the code: "
                 )
                 await asyncio.to_thread(
@@ -235,7 +234,7 @@ async def _login_broker(broker_api, broker_name):
             else:
                 await asyncio.to_thread(broker_api.request_email_code)
 
-            otp_code = await tui_async_input(f"Enter {broker_name} security code: ")
+            otp_code = await interaction.ask(f"Enter {broker_name} security code: ")
             login_ticket = await asyncio.to_thread(
                 broker_api.generate_login_ticket_email, otp_code
             )
@@ -248,12 +247,9 @@ async def _login_broker(broker_api, broker_name):
 
         return True
 
+    except interaction.InteractionRequired:
+        raise
     except Exception as e:
-        if (
-            isinstance(e, CliRuntimeError)
-            and e.exit_code == ExitCode.NON_INTERACTIVE_INPUT_REQUIRED
-        ):
-            raise
         print(f"Error logging into {broker_name}: {e}")
         return False
 

@@ -6,6 +6,7 @@ import asyncio
 import os
 from typing import Any
 
+import interaction
 from execution.engine import ExecutionEngine
 
 
@@ -259,5 +260,6 @@ def run_stdio() -> None:
         health = asyncio.run(router.list_brokers())
         print(json.dumps(health, indent=2))
         return
+    interaction.set_unattended(True)
     app = build_router_fastmcp_server(router)
     app.run()

@@ -132,13 +132,7 @@ async def _run_automate_from_recap(args, parser, context):
                     )
                 continue
 
-            try:
-                await session_manager.initialize_selected_sessions(selected_brokers)
-            except Exception as exc:
-                raise CliRuntimeError(
-                    f"Failed to initialize sessions for automated sells: {exc}",
-                    ExitCode.AUTH_SESSION_FAILURE,
-                ) from exc
+            await session_manager.initialize_selected_sessions(selected_brokers)
 
             for broker_name in selected_brokers:
                 holdings_fn = BROKER_FUNCTIONS[broker_name]["holdings"]
@@ -199,13 +193,7 @@ async def _run_automate_from_recap(args, parser, context):
                 if broker in BROKER_FUNCTIONS
             }
         )
-        try:
-            await session_manager.initialize_selected_sessions(brokers_to_initialize)
-        except Exception as exc:
-            raise CliRuntimeError(
-                f"Failed to initialize broker sessions: {exc}",
-                ExitCode.AUTH_SESSION_FAILURE,
-            ) from exc
+        await session_manager.initialize_selected_sessions(brokers_to_initialize)
 
         engine = await get_engine()
 
@@ -304,7 +292,7 @@ async def _run_automate_from_recap(args, parser, context):
                 raise CliRuntimeError(
                     f"Automation batch rejected by enforcement gate "
                     f"({gate_err.reason}): {gate_err}",
-                    gate_err.exit_code,
+                    ExitCode.INVALID_ARGS,
                     details={
                         "reason": gate_err.reason,
                         "order_count": len(orders),

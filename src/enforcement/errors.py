@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-from cli_runtime import CliRuntimeError, ExitCode
 
-
-class GateError(CliRuntimeError):
+class GateError(Exception):
     """Base class for enforcement-layer rejections.
 
     Subclasses MUST set a stable `reason` code (snake_case) — agents, logs,
     and tests key off this string. Never include credentials in the message.
+    Surfaces map a rejection to their own vocabulary (the CLI: exit code 2).
     """
 
     reason: str = "gate_error"
 
-    def __init__(self, message: str, exit_code: ExitCode = ExitCode.INVALID_ARGS):
-        super().__init__(message=message, exit_code=exit_code)
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
 
 
 class IntentMismatch(GateError):

@@ -171,14 +171,7 @@ async def _run_batch_from_file(args, parser, context):
             "messages": ["Mock mode: no live broker calls were executed"],
         }
 
-    try:
-        await session_manager.initialize_selected_sessions(brokers_to_use)
-    except Exception as exc:
-        raise CliRuntimeError(
-            f"Failed to initialize broker sessions: {exc}",
-            ExitCode.AUTH_SESSION_FAILURE,
-            details={"brokers": brokers_to_use},
-        ) from exc
+    await session_manager.initialize_selected_sessions(brokers_to_use)
 
     engine = await get_engine()
 
@@ -289,7 +282,7 @@ async def _run_batch_from_file(args, parser, context):
         except GateError as gate_err:
             raise CliRuntimeError(
                 f"Batch rejected by enforcement gate ({gate_err.reason}): {gate_err}",
-                gate_err.exit_code,
+                ExitCode.INVALID_ARGS,
                 details={
                     "reason": gate_err.reason,
                     "order_count": len(orders),

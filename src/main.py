@@ -9,11 +9,8 @@ import warnings
 from typing import Any
 from setup import setup  # type: ignore[import-untyped]
 from tui.app import run_tui  # type: ignore[import-untyped]
-from tui.input_handler import (  # type: ignore[import-untyped]
-    restore_original_input,
-    set_non_interactive_mode,
-    setup_tui_input_interception,
-)
+import interaction
+from enforcement import GateError  # type: ignore[import-untyped]
 from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
@@ -531,6 +528,8 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 await session_manager.initialize_selected_sessions([broker])
                 holdings_func = BROKER_FUNCTIONS[broker]["holdings"]
                 holdings = await holdings_func(args.ticker)
+            except interaction.InteractionRequired:
+                raise
             except Exception as exc:
                 raise CliRuntimeError(
                     f"Failed to fetch holdings for {broker}: {exc}",
@@ -856,8 +855,7 @@ def main():
         )
 
         if context.non_interactive:
-            setup_tui_input_interception()
-            set_non_interactive_mode(True)
+            interaction.set_unattended(True)
 
         # Before the TUI branch: the TUI has no account selector either, and
         # `run_cli` (which carries the same guard) is never reached on that
@@ -902,7 +900,17 @@ def main():
                 {"exit_code": int(exit_code)},
             )
             return int(exit_code)
-    except CliRuntimeError as err:
+    except (CliRuntimeError, interaction.InteractionRequired, GateError) as raised:
+        if isinstance(raised, interaction.InteractionRequired):
+            err = CliRuntimeError(
+                "Interactive input required but --non-interactive mode is enabled",
+                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
+                details={"prompt": raised.prompt},
+            )
+        elif isinstance(raised, GateError):
+            err = CliRuntimeError(raised.message, ExitCode.INVALID_ARGS)
+        else:
+            err = raised
         _emit_runtime_error(err, context)
         _emit_log_event(
             context,
@@ -926,8 +934,7 @@ def main():
         return int(error.exit_code)
     finally:
         if context.non_interactive:
-            set_non_interactive_mode(False)
-            restore_original_input()
+            interaction.set_unattended(False)
         # The async shutdown (closing the shared HTTP client) runs inside the
         # command's own event loop via _run_cli_and_shutdown / the TUI path.
         # This is just a loop-free, idempotent safety net for early-exit paths.

@@ -6,6 +6,7 @@ import asyncio
 import os
 from typing import Any
 
+import interaction
 from execution.in_process import BrokerMCPSpec, InProcessBroker, PlaceResult
 
 
@@ -98,6 +99,7 @@ def run_stdio(spec: BrokerMCPSpec) -> None:
     if os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1":
         asyncio.run(_smoke_health(spec))
         return
+    interaction.set_unattended(True)
     app = build_fastmcp_server(spec)
     app.run()  # stdio transport by default
 

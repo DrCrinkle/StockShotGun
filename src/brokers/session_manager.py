@@ -11,7 +11,7 @@ import logging
 import threading
 from .base import BrokerConfig
 from brokers import registry
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
+import interaction
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +105,7 @@ class BrokerSessionManager:
         if tasks:
             init_results = await asyncio.gather(*tasks, return_exceptions=True)
             for result in init_results:
-                if (
-                    isinstance(result, CliRuntimeError)
-                    and result.exit_code == ExitCode.NON_INTERACTIVE_INPUT_REQUIRED
-                ):
+                if isinstance(result, interaction.InteractionRequired):
                     raise result
 
         # Report which sessions are now active
