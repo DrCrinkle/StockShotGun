@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from brokers import registry
 from execution.ports import ExecutionResult, PlaceResult
 
 
@@ -176,6 +177,11 @@ class FakeEngine:
             else:
                 entries.append({"broker": b, "ok": True, "holdings": scripted})
         return {"ticker": ticker, "brokers": entries}
+
+    def account_scoped(self, broker: str) -> bool:
+        """The registry's flag: a live engine's ports are built from it."""
+        spec = registry.get(broker)
+        return spec is not None and spec.account_scoped
 
     async def read_holdings(self, broker: str, symbol: str | None) -> Any:
         """A broker's scripted holdings; an Exception scripted for it is

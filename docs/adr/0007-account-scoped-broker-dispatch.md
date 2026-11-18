@@ -152,3 +152,30 @@ each broker's dispatch is decided by its own spec.
 
 `execution/in_process.py` says "the other 12 registry specs remain account-blind."
 That was written before Fidelity landed as the fourteenth broker. It is 13.
+
+## Amendment (2026-11-18, untangle round 7): one flag
+
+Step 3's two flags are now one, `BrokerSpec.account_scoped`. The invariant
+above was tested in one direction only (`multi_account` without
+`account_scoped_trade`); the reverse was declared legal, "the state a broker
+occupies between migration steps". It was not safe. Account discovery read
+`multi_account` and gave the broker one blind leg; `place_at_broker` read
+`account_scoped_trade` and placed it; `automate` read `account_scoped_trade`
+from the registry, found a blind leg at a scoped broker, and raised after the
+order placed, recording nothing, so every later run bought again. No shipped
+spec was in that state, but the suite pinned it as allowed.
+
+With one flag neither half-state can be written down. Migrating a broker is
+one commit: the trade fn's `account_id` keyword, its session's real
+`account_ids`, and `account_scoped=True`, together. Two holds back it up:
+
+- The engine never gives an account-scoped port a blind leg, whatever port
+  discovered it: a scoped broker whose discovery returns only the blind
+  placeholder (or nothing) sits the order out as a discovery skip, and one
+  that returns it beside real ids gets only the real ids
+  (`ExecutionEngine._discover_accounts`).
+- Callers that reason about legs ask the engine (`ExecutionEngine.account_scoped`,
+  the port's flag), never the registry, so they read legs the way they were made.
+
+Step 1's "when `None`, keep the existing blind loop" still describes the trade
+fns; the engine just never calls a scoped one without an account.

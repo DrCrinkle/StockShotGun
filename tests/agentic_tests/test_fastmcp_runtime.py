@@ -34,7 +34,7 @@ def _fake_spec() -> ResolvedBroker:
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 0.0}
 
-    # account_scoped_trade=True: the place_at_broker round-trip below places
+    # account_scoped=True: the place_at_broker round-trip below places
     # a leg at the real account id "acc1" — simulating an account-scoped
     # broker (like Fennel post-ADR-0006-completion), so `fake_trade` accepts
     # the `account_id` keyword `place_at_broker` passes when the flag is set.
@@ -44,7 +44,7 @@ def _fake_spec() -> ResolvedBroker:
         "FakeBroker",
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
-        account_scoped_trade=True,
+        account_scoped=True,
     )
 
 

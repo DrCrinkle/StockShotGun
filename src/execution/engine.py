@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from brokers import registry
-from brokers.accounts import BLIND_ACCOUNT_ID
+from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
 from brokers.registry import ValidateFn
 from execution.in_process import (
     AccountDiscoveryError,
@@ -238,6 +238,15 @@ class ExecutionEngine:
             raise GateError(f"unknown broker(s): {unknown}")
         return brokers
 
+    def account_scoped(self, broker: str) -> bool:
+        """Whether this engine sends `broker` one leg per account: its port's
+        flag, the one discovery and dispatch read. A caller that reasons about
+        legs (which account placed) asks here, never the registry, so it reads
+        the legs the way they were made. A broker this engine does not run is
+        not scoped; an order to it is refused at propose."""
+        server = self.broker_servers.get(broker)
+        return server is not None and server.account_scoped
+
     async def read_holdings(self, broker: str, symbol: str | None) -> Any:
         """One broker's holdings (of `symbol`, or all), raising when the read
         fails and `UnknownBroker` when this engine runs no such broker. Every
@@ -362,7 +371,7 @@ class ExecutionEngine:
         discovery raises is EXCLUDED from the fan-out and reported in
         `discovery_skips` as `(broker, detail)`; its siblings are unaffected.
 
-        The usual cause is `AccountDiscoveryError`: a `multi_account=True`
+        The usual cause is `AccountDiscoveryError`: an `account_scoped`
         broker whose session yielded no real ids, which a merely expired
         token is enough to cause. Raising here would turn one broker's dead
         token into an estate-wide abort mid-buy-window, so the skip is per
@@ -394,6 +403,22 @@ class ExecutionEngine:
             # account_id twice must not produce two legs, which would be two
             # orders on the same account.
             deduped = list(dict.fromkeys(str(a) for a in accounts or []))
+            if self.broker_servers[name].account_scoped:
+                # Every leg at a scoped broker names its account, whatever
+                # port discovered it: a blind leg there would place with no
+                # account to record the placement under.
+                named = [a for a in deduped if not is_blind(a)]
+                if not named:
+                    skips.append(
+                        (
+                            name,
+                            f"{name} is account-scoped but account discovery "
+                            f"returned {list(accounts or [])!r}: no account to place in",
+                        )
+                    )
+                    continue
+                out[name] = named
+                continue
             out[name] = deduped if deduped else [BLIND_ACCOUNT_ID]
         return out, skips
 
@@ -472,7 +497,7 @@ class ExecutionEngine:
             raise NoBrokerDiscovered(discovery_skips)
         reject_untargetable_brokers(
             accounts,
-            {n for n in names if self.broker_servers[n].account_scoped_trade},
+            {n for n in names if self.broker_servers[n].account_scoped},
             known_brokers=set(names),
         )
         # A broker that sat out discovery is a skip like any other: its
@@ -520,7 +545,7 @@ class ExecutionEngine:
                 {
                     "broker": b,
                     "account_id": "",
-                    "reason": "account_discovery_failed",
+                    "reason": NoBrokerDiscovered.reason,
                     "detail": d,
                 }
                 for (b, d) in discovery_skips

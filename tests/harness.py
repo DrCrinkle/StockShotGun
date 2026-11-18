@@ -67,8 +67,7 @@ def fake_broker(
     list_accounts_fn: ListAccountsFn | None = None,
     requires_mfa: bool = False,
     supports_fractional: bool = False,
-    multi_account: bool = False,
-    account_scoped_trade: bool = False,
+    account_scoped: bool = False,
     notes: str = "",
 ) -> ResolvedBroker:
     """A broker for `InProcessBroker` built from test doubles instead of the
@@ -83,8 +82,7 @@ def fake_broker(
         rate_limit=1,
         requires_mfa=requires_mfa,
         supports_fractional=supports_fractional,
-        multi_account=multi_account,
-        account_scoped_trade=account_scoped_trade,
+        account_scoped=account_scoped,
         notes=notes,
     )
     return ResolvedBroker(
@@ -228,6 +226,50 @@ def pre_round6_store(
         conn.close()
 
 
+# The buy-signal side of a store as round 6 left it: `superseded_by`, the
+# one-pending-per-terms index over the terms as written (so "1:20" and
+# "1 : 20" are two sets of terms), no canonical-terms marker. Frozen here,
+# never read from `rsa_domain.db`.
+_POST_ROUND6_SIGNALS = (
+    _PRE_ROUND6_SIGNALS.replace(
+        "    executed_at TEXT\n);\nCREATE TABLE automation_targets",
+        "    executed_at TEXT,\n    superseded_by INTEGER\n);\nCREATE TABLE automation_targets",
+    )
+    + """
+CREATE UNIQUE INDEX ux_buy_signals_one_pending_per_terms ON buy_signals(
+    UPPER(ticker), IFNULL(target_date, ''), IFNULL(ratio, ''), IFNULL(round_num, '')
+) WHERE status = 'pending';
+"""
+)
+
+
+def post_round6_store(
+    path: str | Path,
+    buys: list[tuple[str, str | None, str | None, int | None, str, int | None]],
+    targets: tuple[tuple[int, str, str, str], ...] = (),
+) -> None:
+    """A store file as round 6 left it, holding `buys` `(ticker, target_date,
+    ratio, round_num, status, superseded_by)`, ids from 1 in order, and buy
+    `targets` `(signal id, broker, account_id, state)`."""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(_POST_ROUND6_SIGNALS)
+        conn.executemany(
+            "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes, signal_key,"
+            " status, superseded_by, created_at)"
+            " VALUES (?, ?, ?, ?, '', ?, ?, ?, '2026-11-01T09:00:00')",
+            [(*buy[:4], f"key-{n}", *buy[4:]) for n, buy in enumerate(buys, start=1)],
+        )
+        conn.executemany(
+            "INSERT INTO automation_targets(kind, source_id, broker, account_id, state,"
+            " updated_at) VALUES ('buy', ?, ?, ?, ?, '2026-11-01T09:00:00')",
+            targets,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
     """Raw rows from the store, for a test that must see exactly what was
     written. Production code reads through the stores, never this."""
@@ -240,11 +282,11 @@ def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
 
 
 def holdings_spec(
-    name: str, qty_map: dict[str, float], *, account_scoped_trade: bool = False
+    name: str, qty_map: dict[str, float], *, account_scoped: bool = False
 ) -> ResolvedBroker:
     """A broker holding `qty_map` (symbol -> shares) in one account, "acc1",
     in the shape every real broker returns: {account_id: [position, ...]}.
-    Trades always succeed. `account_scoped_trade=True` simulates a broker like
+    Trades always succeed. `account_scoped=True` simulates a broker like
     Fennel whose trade fn takes the leg's account_id, and whose account
     discovery reports "acc1"."""
 
@@ -267,6 +309,6 @@ def holdings_spec(
         name,
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
-        account_scoped_trade=account_scoped_trade,
-        list_accounts_fn=accounts if account_scoped_trade else None,
+        account_scoped=account_scoped,
+        list_accounts_fn=accounts if account_scoped else None,
     )

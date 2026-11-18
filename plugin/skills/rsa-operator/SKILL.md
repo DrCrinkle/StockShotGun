@@ -119,7 +119,7 @@ working around it.
   proposals mint for real; nothing places at a broker. Never call `record_rsa_trade`
   from a rehearsal, and never narrate a rehearsal as if it were a trade.
 - **The account-scoped dispatch guard fails real account ids on account-blind brokers.**
-  11 of 13 broker trade functions are account-blind (`multi_account=False`); only
+  11 of 13 broker trade functions are account-blind (`account_scoped=False`); only
   Robinhood and Fennel accept a real `account_id`. A leg addressed to a non-`"primary"`
   account id on any other broker is refused with
   `reason="account_scoped_dispatch_unsupported"`. Surface it, don't retry with a

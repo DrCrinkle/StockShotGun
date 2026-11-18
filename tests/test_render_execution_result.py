@@ -45,7 +45,7 @@ def _rejected(reason="proposal_not_found", detail="no proposal with id prop-123"
     return ExecutionResult.rejected("prop-123", False, reason, detail)
 
 
-def test_multi_account_counts_are_per_leg_not_per_broker():
+def test_account_scoped_counts_are_per_leg_not_per_broker():
     rendered = render_execution_result(
         _execution(
             _leg("Robinhood", "taxable", ok=True),

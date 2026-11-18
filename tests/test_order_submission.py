@@ -75,7 +75,7 @@ def _discovery_skip(broker="Fennel"):
         "accounts_by_broker": {"Public": ["primary"]},
         "skipped_brokers": [
             {"broker": broker, "account_id": "", "reason": "account_discovery_failed",
-             "detail": f"{broker}: spec sets multi_account=True but session "
+             "detail": f"{broker}: spec is account_scoped but session "
              "yielded no real account_ids"}
         ],
     }
@@ -86,7 +86,14 @@ def _discovery_skip(broker="Fennel"):
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "method",
-    ["validate_targets", "propose_order", "execute_order", "get_holdings", "read_holdings"],
+    [
+        "validate_targets",
+        "propose_order",
+        "execute_order",
+        "get_holdings",
+        "read_holdings",
+        "account_scoped",
+    ],
 )
 def test_fake_engine_methods_take_the_real_engines_parameters(method):
     def shape(fn):
@@ -286,7 +293,7 @@ def test_a_discovery_skip_is_reported_with_the_order_it_sat_out():
 
     lines = [m for m in messages if "[discovery]" in m]
     assert len(lines) == 1
-    assert all(word in lines[0] for word in ("Fennel", "SELL", "KAPA", "multi_account=True"))
+    assert all(word in lines[0] for word in ("Fennel", "SELL", "KAPA", "account_scoped"))
     assert [s.broker for s in submission.discovery_skipped] == ["Fennel"]
 
 

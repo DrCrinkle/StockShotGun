@@ -85,10 +85,13 @@ Nothing else registers a broker: the session manager, rate limiter, setup
 wizard, CLI/TUI and the agentic router all derive from the registry.
 
 ## ACCOUNT SCOPING
-- `multi_account=True` + `account_scoped_trade=True` (Robinhood, Fennel): the
-  engine sends one leg per real account id and the trade function places
-  exactly one order for its required `account_id`. Flip both flags together;
-  per-account legs against a function that fans out itself place N*N orders.
+- `account_scoped=True` (Robinhood, Fennel): the engine sends one leg per
+  real account id and the trade function places exactly one order for its
+  required `account_id`. It is one flag on purpose: the per-account legs and
+  the one-order trade fn are one fact, and set apart they placed N*N orders
+  (legs into a fanning fn) or left a placement with no account to record it
+  under (a blind leg into a scoped fn). Flip it in the same commit that gives
+  the trade fn its `account_id` kwarg and the session its `account_ids`.
 - Every other broker gets one "blind" leg (`accounts.BLIND_ACCOUNT_ID`) and
   fans out across its own accounts. Test for the placeholder with
   `accounts.is_blind`, never a string literal.

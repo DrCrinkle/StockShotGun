@@ -9,6 +9,7 @@ layout — they are the whole point of the registry:
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
 from pathlib import Path
@@ -64,50 +65,27 @@ def test_validate_presence_matches_spec():
             assert callable(resolved), spec.name
 
 
-def _violates_account_flag_invariant(spec: registry.BrokerSpec) -> bool:
-    """The ADR 0007 invariant, one-directional by design.
-
-    multi_account=True makes the engine send one leg per account; if the trade
-    fn is still account-blind it ALSO fans out internally, so N accounts become
-    N**2 live orders. The reverse pairing is safe and is the state a broker
-    occupies between migration steps.
-    """
-    return spec.multi_account and not spec.account_scoped_trade
-
-
-def test_multi_account_implies_account_scoped_trade():
-    """ADR 0007's invariant, promoted from a prose warning on BrokerSpec.
-
-    `multi_account=True` makes the engine send one leg per account. If the
-    trade fn is still account-blind it ALSO fans out internally, so N accounts
-    become N**2 live orders. The two flags must move together, in one commit.
-    """
-    for spec in registry.all_specs():
-        assert not _violates_account_flag_invariant(spec), (
-            f"{spec.name}: multi_account=True with account_scoped_trade=False "
-            "multiplies live orders N -> N**2. Flip both together (ADR 0007)."
+def test_account_scoping_is_one_flag_so_no_half_scoped_broker_exists():
+    """The midway state (per-account trade fn, blind legs; or per-account
+    legs into a fanning trade fn) cannot be written down: scoping is the one
+    `account_scoped` flag, and the two flags it replaced are not `BrokerSpec`
+    fields. Split, discovery read one and `automate` the other, so a broker
+    could get a blind leg that automate could not record, and buy again
+    every run."""
+    fields = {f.name for f in dataclasses.fields(registry.BrokerSpec)}
+    assert "account_scoped" in fields
+    assert not fields & {"multi_account", "account_scoped_trade"}
+    with pytest.raises(TypeError):
+        registry.BrokerSpec(  # type: ignore[call-arg]
+            name="Midway",
+            credentials=(),
+            rate_limit=1,
+            trade="brokers.fennel:fennelTrade",
+            holdings="brokers.fennel:fennelGetHoldings",
+            session_getter="brokers.fennel:get_fennel_session",
+            multi_account=False,
+            account_scoped=True,
         )
-
-
-def test_account_scoped_trade_without_multi_account_is_legal():
-    """The state a broker occupies between migration steps 1 and 3.
-
-    Step 1 gives the trade fn its account_id kwarg (account_scoped_trade=True);
-    step 3 flips multi_account. In between, the engine does not fan out per
-    account, so the pairing is safe. This test fails if anyone makes the
-    invariant bidirectional.
-    """
-    midway = registry.BrokerSpec(
-        name="Midway",
-        credentials=(),
-        rate_limit=1,
-        trade="brokers.fennel:fennelTrade",
-        holdings="brokers.fennel:fennelGetHoldings",
-        session_getter="brokers.fennel:get_fennel_session",
-        multi_account=False,
-        account_scoped_trade=True,
-    )
-    assert not _violates_account_flag_invariant(midway)
 
 
 def test_unknown_broker_raises():

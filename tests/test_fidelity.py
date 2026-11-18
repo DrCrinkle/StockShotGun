@@ -646,8 +646,8 @@ class TestPlaceOrderBody:
     def test_each_order_targets_exactly_one_account(self, fake_http, seeded_session):
         """Unlike the positions read, an order carries a single ``acctNum``.
 
-        Fidelity is registered ``multi_account=False`` /
-        ``account_scoped_trade=False``, so the engine mints one leg token and
+        Fidelity is registered ``account_scoped=False``,
+        so the engine mints one leg token and
         records one leg outcome per call. Two candidate accounts are visible
         here; placing an order in both would put two live orders behind one
         unit of enforcement accounting — the N² hazard the registry calls out.

@@ -80,8 +80,8 @@ def _discovered_accounts(broker: str, tmp_path) -> list[str]:
     return asyncio.run(server.list_accounts_at_broker())
 
 
-def test_a_multi_account_broker_reports_one_leg_per_session_account(sessions, tmp_path):
-    """Fennel is multi_account: discovery yields one leg PER session account,
+def test_an_account_scoped_broker_reports_one_leg_per_session_account(sessions, tmp_path):
+    """Fennel is account_scoped: discovery yields one leg PER session account,
     so propose_order's leg count and USD estimate cover every account (the
     old single "primary" leg undercounted enforcement)."""
     sessions[_key("Fennel")] = {"account_ids": ["primary-fennel", "ira-fennel"]}
@@ -89,8 +89,8 @@ def test_a_multi_account_broker_reports_one_leg_per_session_account(sessions, tm
 
 
 def test_a_single_account_broker_reports_one_primary_leg(sessions, tmp_path):
-    """A broker that is not multi_account is one leg even when its session
+    """A broker that is not account_scoped is one leg even when its session
     caches several account ids; its trade fn handles the accounts itself."""
-    single = next(s for s in registry.enabled_specs() if not s.multi_account)
+    single = next(s for s in registry.enabled_specs() if not s.account_scoped)
     sessions[single.session_key] = {"account_ids": ["a-1", "a-2"]}
     assert _discovered_accounts(single.name, tmp_path) == ["primary"]

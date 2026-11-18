@@ -290,7 +290,7 @@ def _discovery_proposal(broker="Fennel"):
         "accounts_by_broker": {"Public": ["primary"]},
         "skipped_brokers": [
             {"broker": broker, "account_id": "", "reason": "account_discovery_failed",
-             "detail": f"{broker}: spec sets multi_account=True but session "
+             "detail": f"{broker}: spec is account_scoped but session "
              "yielded no real account_ids"}
         ],
     }
@@ -352,7 +352,7 @@ def test_automate_surfaces_discovery_skip_on_a_sell_leg(recap_file, db):
     assert exit_code == ExitCode.SUCCESS
     assert data["results"]["successful"] == 1
     assert data["discovery_skipped"] == [
-        {"broker": "Fennel", "reason": "Fennel: spec sets multi_account=True but session "
+        {"broker": "Fennel", "reason": "Fennel: spec is account_scoped but session "
          "yielded no real account_ids"}
     ]
     assert data["results"]["skipped"] == 1
@@ -506,8 +506,7 @@ def test_scoped_sell_through_the_real_engine_places_once_per_holding_account(
         trade_fn=trade,
         holdings_fn=holdings,
         list_accounts_fn=accounts,
-        multi_account=True,
-        account_scoped_trade=True,
+        account_scoped=True,
     )
     engine = ExecutionEngine(
         broker_servers={"Robinhood": InProcessBroker(robinhood, core=core)},

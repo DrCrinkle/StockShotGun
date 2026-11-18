@@ -87,10 +87,10 @@ class SubprocessBrokerProxy:
         await self.close()
 
     @property
-    def account_scoped_trade(self) -> bool:
+    def account_scoped(self) -> bool:
         # The child serves this registry broker, so the registry's flag is its.
         spec = registry.get(self.name)
-        return bool(spec and spec.account_scoped_trade)
+        return bool(spec and spec.account_scoped)
 
     def _require_session(self) -> Any:
         if self._session is None:

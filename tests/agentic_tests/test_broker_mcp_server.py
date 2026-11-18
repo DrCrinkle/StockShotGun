@@ -41,11 +41,11 @@ def core(tmp_path: Path) -> EnforcementCore:
 def _fake_spec(name: str = "FakeBroker") -> tuple[ResolvedBroker, list[Any]]:
     """Build a spec whose trade_fn records calls instead of hitting an SDK.
 
-    `account_scoped_trade=True` because these tests place legs at a REAL
+    `account_scoped=True` because these tests place legs at a REAL
     account id ("acc1") to exercise token gating / breaker semantics — they
     simulate an account-scoped broker (like Fennel post-ADR-0006-completion).
     `fake_trade` therefore accepts the `account_id` keyword `place_at_broker`
-    passes whenever `account_scoped_trade` is True (real trade fns like
+    passes whenever `account_scoped` is True (real trade fns like
     `fennelTrade` take the same kwarg — see `brokers/fennel.py`). The
     account-blind dispatch guard (final-review C1) has its own tests below.
     """
@@ -62,7 +62,7 @@ def _fake_spec(name: str = "FakeBroker") -> tuple[ResolvedBroker, list[Any]]:
         return {ticker or "ALL": 0.0}
 
     spec = fake_broker(
-        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped_trade=True
+        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped=True
     )
     return spec, calls
 
@@ -153,7 +153,7 @@ def test_health_check_returns_broker_metadata(core: EnforcementCore):
 # multiplies orders (N legs x N-account internal loop).
 # --------------------------------------------------------------------------
 def _account_blind_spec(name: str = "BlindBroker") -> tuple[ResolvedBroker, list[Any]]:
-    """Like `_fake_spec` but WITHOUT `account_scoped_trade` — the shape of
+    """Like `_fake_spec` but WITHOUT `account_scoped` — the shape of
     every account-blind registry broker."""
     calls: list[Any] = []
 
@@ -256,19 +256,16 @@ def test_registry_specs_are_account_scoped_exactly_when_the_trade_fn_takes_an_ac
     """A registry broker is marked account-scoped exactly when its resolved
     trade fn accepts the `account_id` kwarg. Flipping the flag for a
     fn without the kwarg is a TypeError at dispatch; leaving it off for a fn
-    that has it routes every account through the blind path; and
-    multi_account without account_scoped_trade places N**2 live orders."""
+    that has it routes every account through the blind path."""
     for spec in registry.BROKERS.values():
         broker_name = spec.name
         accepts_account_id = "account_id" in inspect.signature(
             resolve_broker(spec).trade_fn
         ).parameters
-        assert spec.account_scoped_trade is accepts_account_id, (
-            f"{broker_name}: account_scoped_trade={spec.account_scoped_trade} but its "
+        assert spec.account_scoped is accepts_account_id, (
+            f"{broker_name}: account_scoped={spec.account_scoped} but its "
             f"trade fn {'accepts' if accepts_account_id else 'lacks'} account_id"
         )
-        if spec.multi_account:
-            assert spec.account_scoped_trade, broker_name
 
 
 def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
@@ -284,8 +281,8 @@ def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
         "FlakyBroker",
         trade_fn=boom,
         holdings_fn=empty_holdings,
-        # Places at "acc1" — see _fake_spec's note on account_scoped_trade.
-        account_scoped_trade=True,
+        # Places at "acc1" — see _fake_spec's note on account_scoped.
+        account_scoped=True,
     )
     server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
@@ -332,7 +329,7 @@ def _returning_spec(value: Any, name: str = "ReturnBroker") -> ResolvedBroker:
         return {}
 
     return fake_broker(
-        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped_trade=True
+        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped=True
     )
 
 

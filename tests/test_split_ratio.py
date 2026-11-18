@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from rsa_domain.ratio import SplitRatio, find_ratio, parse_ratio
+from rsa_domain.ratio import SplitRatio, canonical_ratio, find_ratio, parse_ratio
 
 
 @pytest.mark.parametrize(
@@ -55,3 +55,20 @@ def test_find_ratio_reads_a_ratio_inside_notes():
     assert find_ratio("OTC") is None
     assert find_ratio("delayed to 10/15") is None
     assert find_ratio("0:5 then 1:5") == (SplitRatio(1, 5), "1:5")
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("1:20", "1:20"),
+        ("1 : 20", "1:20"),
+        ("2:40", "1:20"),  # the same split by parse_ratio's reading
+        ("1:2.5", "2:5"),
+        ("", None),
+        ("   ", None),
+        (None, None),
+        (" TBD ", "TBD"),  # not a ratio: kept, so an old row still equals itself
+    ],
+)
+def test_canonical_ratio_is_one_spelling_per_split(text, expected):
+    assert canonical_ratio(text) == expected

@@ -1347,10 +1347,10 @@ class FidelityClient:
         Note this is Fidelity's one asymmetry: the positions READ carries every
         account in a single body, but an ORDER carries exactly one ``acctNum``.
         That is why the fan-out lives here rather than in the registry — the
-        trade fn is account-blind (``multi_account=False`` /
-        ``account_scoped_trade=False``, per the spec), so the engine sends one
-        leg and this function expands it. Migrating both registry flags together
-        is the documented end state.
+        trade fn is account-blind (``account_scoped=False``, per the spec), so
+        the engine sends one leg and this function expands it. Flipping the
+        registry flag, with an ``account_id`` kwarg here that places one
+        order, is the documented end state.
         """
         rows: list[dict[str, Any]] = []
         try:
@@ -1423,7 +1423,7 @@ class FidelityClient:
         duplicate sell is the worst failure available in this system.
 
         The one-order rule is also an enforcement-accounting rule. Fidelity is
-        registered ``multi_account=False`` / ``account_scoped_trade=False``
+        registered ``account_scoped=False``
         (spec, Registry entry), so the engine mints ONE leg token and records
         ONE leg outcome per call. Placing an order in every account under that
         single leg would put N live orders behind one unit of accounting — a

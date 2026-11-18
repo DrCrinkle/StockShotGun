@@ -39,7 +39,7 @@ stalled. Constraints:
 
 Blocks trading on the position until the post-split share arrives. A sell attempt before
 arrival fails by design, not by error. Fennel and Robinhood are the two brokers with real
-account-scoped dispatch (`multi_account=True`, `account_scoped_trade=True`), so each of
+account-scoped dispatch (`account_scoped=True`), so each of
 their accounts is a separate gated leg; the other eleven are dispatched one blind leg.
 
 **Unknown** — Tradier, Fidelity.

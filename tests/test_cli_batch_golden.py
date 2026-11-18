@@ -190,7 +190,7 @@ def test_batch_dry_run_banner_prints_once_in_text_mode(tmp_path, capsys):
 
 
 def test_batch_surfaces_account_discovery_skips(tmp_path):
-    detail = "Fennel: spec sets multi_account=True but session yielded no real account_ids"
+    detail = "Fennel: spec is account_scoped but session yielded no real account_ids"
     engine = FakeEngine(proposals=[_discovery_skip("Fennel", detail), None])
     exit_code, data = _batch(tmp_path, [_order("buy", "TSLA"), _order("sell", "AAPL")], engine)
 
@@ -202,7 +202,7 @@ def test_batch_surfaces_account_discovery_skips(tmp_path):
     assert len(discovery_lines) == 1
     assert "Fennel" in discovery_lines[0]
     assert "TSLA" in discovery_lines[0]
-    assert "multi_account=True" in discovery_lines[0]
+    assert "account_scoped" in discovery_lines[0]
 
 
 def test_batch_discovery_skip_reaches_stdout_in_text_mode(tmp_path, capsys):

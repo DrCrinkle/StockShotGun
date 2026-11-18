@@ -64,7 +64,7 @@ def test_orders_fed_one_at_a_time_never_send_a_broker_back_to_queued():
     assert states == {"Public": PLACED, "Fennel": PLACED}
 
 
-def test_multi_account_legs_are_read_by_bare_broker_name():
+def test_account_scoped_legs_are_read_by_bare_broker_name():
     outcome = _outcome(["Fennel"], legs=[("Fennel", "acct-1", True), ("Fennel", "acct-2", True)])
     assert advance(queued(["Fennel"]), [outcome]) == {"Fennel": PLACED}
 

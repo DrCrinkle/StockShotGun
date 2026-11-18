@@ -79,20 +79,22 @@ class BrokerSpec:
     redirect_output: Optional[str] = None
     requires_mfa: bool = False
     supports_fractional: bool = False
-    # True only for brokers whose trade fn can place on one specific account
-    # per leg AND whose session payload exposes real per-account ids. The
-    # execution layer maps it to per-account leg discovery; everyone else fans
-    # out a single "primary" leg. Always pair it with `account_scoped_trade=True`:
-    # per-account legs against a trade fn that still fans out internally place
-    # N accounts x N legs = N^2 live orders.
-    multi_account: bool = False
-    # True only when the trade fn accepts an `account_id: str` keyword and,
-    # when given one, places exactly ONE order for that account (no internal
-    # fan-out). `place_at_broker` passes `account_id` only when this is True, so
-    # setting it for a trade fn without the kwarg is a TypeError at dispatch,
-    # not a silent double-buy. A real (non-"primary") account-id leg on a spec
-    # with this False fails loudly (`reason="account_scoped_dispatch_unsupported"`).
-    account_scoped_trade: bool = False
+    # One flag for the one fact (ADR 0007): this broker places per account.
+    # True means three things at once, which is why they are not separate
+    # flags: the trade fn accepts an `account_id: str` keyword and, given one,
+    # places exactly ONE order for that account (no internal fan-out); the
+    # session payload publishes real `account_ids`; and so the engine sends one
+    # leg per discovered account, passing each leg its account. False is an
+    # account-blind broker: one blind leg, which its trade fn places across
+    # every account itself. Split, the two halves made two hazards: per-account
+    # legs into a fanning trade fn place N^2 live orders, and blind legs into a
+    # scoped broker leave no account to record a placement under.
+    # A real (non-blind) account leg on a blind broker fails loudly
+    # (`reason="account_scoped_dispatch_unsupported"`); setting this for a
+    # trade fn without the kwarg is a TypeError at dispatch, and
+    # `test_registry_specs_are_account_scoped_exactly_when_the_trade_fn_takes_an_account`
+    # holds every registry spec to its trade fn's signature.
+    account_scoped: bool = False
     # An operator switch to take a broker out of every default fan-out while
     # keeping its code and credentials; no broker is switched off today.
     enabled: bool = True
@@ -132,14 +134,11 @@ _SPECS: tuple[BrokerSpec, ...] = (
         redirect_output="brokers.robinhood:redirect_output",
         rate_limit=5,  # conservative
         requires_mfa=True,
-        # Both flags flip together, never singly: `multi_account=True` alone
-        # against a trade fn that fans out internally places N^2 live orders.
         # `robinTrade` takes `account_id`, places exactly one order for it and
         # refuses an id absent from the login; `get_robinhood_session` publishes
         # real `account_ids` (a bare bool fails `session_manager_accounts`'
-        # isinstance(dict) guard and degrades to the "primary" placeholder).
-        multi_account=True,
-        account_scoped_trade=True,
+        # isinstance(dict) guard and degrades to the blind placeholder).
+        account_scoped=True,
         notes="Username/password + MFA; account-scoped dispatch (ADR 0007)",
     ),
     BrokerSpec(
@@ -207,8 +206,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         # `fennelTrade` takes an optional `account_id` and, when given one,
         # places exactly ONE order for that account, so each leg is one gated,
         # audited live order.
-        multi_account=True,
-        account_scoped_trade=True,
+        account_scoped=True,
         notes="Personal access token",
     ),
     BrokerSpec(
@@ -319,15 +317,12 @@ _SPECS: tuple[BrokerSpec, ...] = (
         # Deliberately False: Fidelity is a genuine multi-account broker at the
         # order layer (`placeOrder` carries a per-request `acctNum`), but the
         # holdings read takes every account in ONE body and `fidelityTrade` has
-        # no `account_id` kwarg. Both flags stay False until it takes one and
-        # places a single order per call; flipping only `multi_account` is the
-        # N^2 live-order hazard described on those fields above
-        # (`specs/fidelity-broker-integration.md`).
-        multi_account=False,
-        account_scoped_trade=False,
+        # no `account_id` kwarg. It stays account-blind until it takes one and
+        # places a single order per call (`specs/fidelity-broker-integration.md`).
+        account_scoped=False,
         notes=(
             "HTTP-first via curl_cffi; browser only for interactive login. "
-            "multi_account/account_scoped_trade deliberately False in v1 — "
+            "account_scoped deliberately False in v1 — "
             "see specs/fidelity-broker-integration.md"
         ),
     ),

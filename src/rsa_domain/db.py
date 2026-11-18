@@ -11,6 +11,27 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+from rsa_domain.ratio import canonical_ratio
+
+# A buy signal's terms: (ticker, target_date, ratio, round_num).
+BuyTerms = tuple[str, str | None, str | None, int | None]
+
+
+def buy_terms(ticker: str, target_date: Any, ratio: Any, round_num: Any) -> BuyTerms:
+    """A buy signal's terms as the store keeps them, the one form every
+    writer stores and every lookup, grouping and index compares: a missing
+    date, ratio or round is NULL, never '' (the index reads both as '', the
+    lookups did not); the ratio is in its lowest terms (`canonical_ratio`);
+    a round written as digits is a number."""
+    date = str(target_date).strip() if target_date is not None else ""
+    if isinstance(round_num, str):
+        stripped = round_num.strip()
+        round_value: Any = int(stripped) if stripped.isdigit() else (stripped or None)
+    else:
+        round_value = round_num
+    return ticker, date or None, canonical_ratio(ratio), round_value
 
 # The CREATE scripts as the stores have always run them. SQLite stores each
 # statement's text verbatim, so the indentation is kept as it was.
@@ -177,6 +198,9 @@ SIGNALS_SCHEMA = """
 
 _ONE_PENDING_SELL_PER_TICKER = "ux_pending_sell_triggers_one_per_ticker"
 _ONE_PENDING_BUY_PER_TERMS = "ux_buy_signals_one_pending_per_terms"
+# Marks a store whose buy terms are in `buy_terms` form; also serves the
+# terms lookup (`AutomationRecapStore._buy_signal_with_terms`).
+_CANONICAL_BUY_TERMS = "ix_buy_signals_terms"
 
 
 def _has_index(conn: sqlite3.Connection, name: str) -> bool:
@@ -198,7 +222,43 @@ def _migrate_signals(conn: sqlite3.Connection) -> None:
     """Bring a signal store of any age up to date. Each step runs on every
     open and, once its index exists, only reads."""
     _one_pending_sell_per_ticker(conn)
+    _canonical_buy_terms(conn)
     _one_pending_buy_per_terms(conn)
+
+
+def _canonical_buy_terms(conn: sqlite3.Connection) -> None:
+    """Before round 7 the recap stored a ratio as written ("1 : 20") and a
+    calendar promotion stored it reduced ("1:20"), and an old row could hold
+    '' where another held NULL. The terms lookup, the grouping and the
+    one-pending index each compared that text differently, so one split
+    could be two pending buys (bought twice), and a store holding a NULL and
+    a '' duplicate could not be opened (the index read both as '').
+
+    Every buy signal, whatever its status, is rewritten in `buy_terms` form
+    (an executed one too, so a later line for the same split finds it). The
+    one-pending index is dropped first, both so the rewrite cannot trip it
+    and so `_one_pending_buy_per_terms` runs again and collapses the
+    duplicates the rewrite reveals. Its marker index is created last.
+    """
+    if _has_index(conn, _CANONICAL_BUY_TERMS):
+        return
+    conn.execute(f"DROP INDEX IF EXISTS {_ONE_PENDING_BUY_PER_TERMS}")
+    rewrites = []
+    for row in conn.execute(
+        "SELECT id, ticker, target_date, ratio, round_num FROM buy_signals"
+    ).fetchall():
+        stored = (row["ticker"], row["target_date"], row["ratio"], row["round_num"])
+        terms = buy_terms(*stored)
+        if terms != stored:
+            rewrites.append((*terms[1:], row["id"]))
+    conn.executemany(
+        "UPDATE buy_signals SET target_date = ?, ratio = ?, round_num = ? WHERE id = ?",
+        rewrites,
+    )
+    conn.execute(
+        f"CREATE INDEX {_CANONICAL_BUY_TERMS} "
+        "ON buy_signals(UPPER(ticker), target_date, ratio, round_num)"
+    )
 
 
 def _one_pending_sell_per_ticker(conn: sqlite3.Connection) -> None:
@@ -246,8 +306,10 @@ def _one_pending_buy_per_terms(conn: sqlite3.Connection) -> None:
       released), so the keeper neither buys again where a duplicate placed
       nor gives up an account one still owed.
 
-    Executed signals are never changed. A unique index then holds one
-    pending signal per set of terms.
+    Executed signals keep their status (`_canonical_buy_terms` may respell
+    their terms). A unique index then holds one pending signal per set of
+    terms. `_canonical_buy_terms` drops that index once, so this runs again
+    over a round-6 store; a superseded signal is never a keeper.
     """
     if _has_index(conn, _ONE_PENDING_BUY_PER_TERMS):
         return
@@ -256,11 +318,14 @@ def _one_pending_buy_per_terms(conn: sqlite3.Connection) -> None:
     for row in conn.execute(
         "SELECT id, ticker, target_date, ratio, round_num, status FROM buy_signals ORDER BY id"
     ):
-        terms = (str(row["ticker"]).upper(), row["target_date"], row["ratio"], row["round_num"])
-        groups.setdefault(terms, []).append(row)
+        ticker, *rest = buy_terms(row["ticker"], row["target_date"], row["ratio"], row["round_num"])
+        groups.setdefault((str(ticker).upper(), *rest), []).append(row)
     for group in groups.values():
         pending = [r["id"] for r in group if r["status"] == "pending"]
-        settled = [r["id"] for r in group if r["status"] != "pending"]
+        # Only an executed signal settles its terms. A superseded one is
+        # history: when this runs again over a store it already collapsed,
+        # it must not retire the live keeper onto its own duplicate.
+        settled = [r["id"] for r in group if r["status"] == "executed"]
         if settled:
             keeper, superseded = settled[0], pending
         elif len(pending) > 1:
