@@ -430,26 +430,36 @@ class FidelitySession:
 
         return {name: value for name, (_, value) in best.items()}
 
-    def save_ctx(self, csrf_token: str, positions_body: str) -> None:
-        """Cache the harvested CSRF token and positions body at mode 600."""
+    def _update_ctx(self, **fields: Any) -> None:
+        """Merge fields into the cached context (mode 600); never drop the others.
+
+        The positions token and the trade token are harvested separately, so
+        each save must keep what the other one wrote.
+        """
         if self._ctx_override is not None:
-            self._ctx_override = {
-                "csrf_token": csrf_token,
-                "positions_body": positions_body,
-                "harvested_at": time.time(),
-            }
-        _write_private_json(
-            self.ctx_path,
-            {
-                "csrf_token": csrf_token,
-                # Stored verbatim so the replay is byte-identical. The body
-                # cannot be minimised or synthesised: `{"accts": [...]}` alone
-                # and `{}` both return 500, and the full 10-key shape is not
-                # derivable from anything we can read — it only ever comes from
-                # an L1 interception.
-                "positions_body": positions_body,
-                "harvested_at": time.time(),
-            },
+            merged = dict(self._ctx_override)
+        else:
+            try:
+                merged = json.loads(self.ctx_path.read_text())
+            except (OSError, ValueError):
+                merged = {}
+            if not isinstance(merged, dict):
+                merged = {}
+        merged.update(fields)
+        if self._ctx_override is not None:
+            self._ctx_override = merged
+        _write_private_json(self.ctx_path, merged)
+
+    def save_ctx(self, csrf_token: str, positions_body: str) -> None:
+        """Cache the harvested positions CSRF token and request body.
+
+        The body is stored verbatim so the replay is byte-identical. It cannot
+        be minimised or synthesised: `{"accts": [...]}` alone and `{}` both
+        return 500, and the full 10-key shape only ever comes from an L1
+        interception.
+        """
+        self._update_ctx(
+            csrf_token=csrf_token, positions_body=positions_body, harvested_at=time.time()
         )
 
     def save_trade_token(self, token: str) -> None:
@@ -464,13 +474,7 @@ class FidelitySession:
         token. Verified: a token taken from a trade-ticket request returns 200
         from `getquote`, where all six other candidates returned 403.
         """
-        ctx = self.load_ctx() or {}
-        merged = dict(ctx)
-        merged["trade_csrf_token"] = token
-        merged["trade_token_harvested_at"] = time.time()
-        if self._ctx_override is not None:
-            self._ctx_override = merged
-        _write_private_json(self.ctx_path, merged)
+        self._update_ctx(trade_csrf_token=token, trade_token_harvested_at=time.time())
 
     def load_ctx(self) -> Optional[dict[str, Any]]:
         """Read the cached context, or ``None`` when it is missing/unusable."""

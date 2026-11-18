@@ -1213,3 +1213,16 @@ class TestOrderStatusConfirmation:
         assert out["decode_status"] == "OPEN"
         assert out["qty_remaining"] == 1
         assert out["side"] == "S"
+
+
+def test_a_positions_reharvest_keeps_the_trade_token(tmp_path):
+    """Two tokens are harvested separately; saving one must not drop the other
+    (it did: every positions re-harvest forced another trade-token browser run)."""
+    state = fidelity.FidelitySession(
+        cookies_path=tmp_path / "jar.pkl", ctx_path=tmp_path / "ctx.json"
+    )
+    state.save_trade_token("trade-tok")
+    state.save_ctx("positions-tok", "{}")
+    ctx = state.load_ctx()
+    assert ctx["trade_csrf_token"] == "trade-tok"
+    assert ctx["csrf_token"] == "positions-tok"
