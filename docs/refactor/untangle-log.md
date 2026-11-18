@@ -182,3 +182,6 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
 - P2 ✅ settings.py owns .env/tokens/store/state/log paths, project-root anchored. engine.store_path single field. CLI --db-path defers to SSG_DB_PATH. setup preserves unknown .env keys (set_key). Parity: only --db-path help text differs.
   - Deferred to P8: buy path's ledger write uses engine.store_path, ignoring an explicit --db-path on buy/sell (submission flow will carry the context).
   - HEADLESS readers (4, two defaults) deferred to P9 (browser brokers).
+- P3 ✅ interaction.py port. brokers→tui, brokers→cli_runtime, enforcement→cli_runtime, tui→cli_runtime edges gone. Exit-7 regression test added (fails on old code). MCP servers unattended (behaviour change, safety). GateError(Exception).
+- P4 ✅ BrokerSpec owns: rate_limit (BROKER_LIMITS gone, unknown name fails loudly), credentials + alternatives (BrokerConfig gone, Webull credential ifs gone), setup prompts (setup table gone; CELL_PHONE_LAST_FOUR dropped; SSG_ fallback dropped), authenticate hook (BROWSER_AUTH_BROKERS + TUI if-chain + private reach-ins gone), health hook (main.py Webull branch gone). WELLSFARGO_PHONE_SUFFIX no longer prompted (never read; param removed in P9).
+  - Kept per advisor: sweep BROKER_PROFILES + recap aliases stay in the RSA domain (P7), with a registry-completeness test.
