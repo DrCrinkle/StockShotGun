@@ -30,7 +30,6 @@ def test_static_main_py_proposes_before_executing():
     every caller. If a future edit removes the propose step, this test fails
     before the change can ship."""
     trade_src = (ROOT / "src" / "cli" / "trade.py").read_text(encoding="utf-8")
-    assert "get_engine" in trade_src
     assert "engine.propose_order(" in trade_src
     assert "engine.execute_order(" in trade_src
     # Propose call must appear BEFORE the buy/sell `engine.execute_order(...)`

@@ -6,12 +6,14 @@ modules never need to import from each other in a way that creates a cycle.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date
 import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import registry  # type: ignore[import-untyped]
+from brokers import registry, session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -41,6 +43,26 @@ async def get_engine() -> Any:
             _engine = ExecutionEngine.from_all_brokers()
         return _engine
 
+
+@dataclass(frozen=True)
+class Brokerage:
+    """What an order run touches outside the process: the engine, and the
+    broker sessions it must find initialized. Handlers take one so a test can
+    hand in a fake instead of patching module globals."""
+
+    engine: Any
+    init_sessions: Callable[[list[str]], Awaitable[Any]]
+
+
+async def _init_live_sessions(brokers: list[str]) -> Any:
+    # Looked up per call, not bound once, so the session manager stays the
+    # single owner of that entry point.
+    return await session_manager.initialize_selected_sessions(brokers)
+
+
+async def live_brokerage() -> Brokerage:
+    """The real engine and session manager."""
+    return Brokerage(engine=await get_engine(), init_sessions=_init_live_sessions)
 
 
 def store_path(args) -> str:

@@ -12,7 +12,6 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from brokers import session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -24,7 +23,8 @@ from cli.common import (
     _raise_parser_error,
     aggregate_execution_results,
     extract_discovery_skips,
-    get_engine,
+    Brokerage,
+    live_brokerage,
     render_execution_result,
     capture_rsa_trade,
 )
@@ -140,7 +140,7 @@ def _validate_batch_orders(file_path):
     return normalized_orders, sorted(selected_union)
 
 
-async def _run_batch_from_file(args, parser, context):
+async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | None = None):
     if args.action not in (None, "buy", "sell"):
         _raise_parser_error(
             parser,
@@ -171,9 +171,9 @@ async def _run_batch_from_file(args, parser, context):
             "messages": ["Mock mode: no live broker calls were executed"],
         }
 
-    await session_manager.initialize_selected_sessions(brokers_to_use)
-
-    engine = await get_engine()
+    brokerage = brokerage or await live_brokerage()
+    await brokerage.init_sessions(brokers_to_use)
+    engine = brokerage.engine
 
     # Pre-flight each order's brokers BEFORE proposing; drop legs that fail
     # validation and drop any order left with no executable broker, so the

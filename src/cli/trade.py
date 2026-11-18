@@ -10,7 +10,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from brokers import registry, session_manager  # type: ignore[import-untyped]
+from brokers import registry  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 from cli.account_selector import AccountSelectorError, parse_account_selectors
 from execution.engine import AccountTargetError
@@ -23,13 +23,16 @@ BROKER_FUNCTIONS = broker_functions_map()
 from cli.common import (
     _mock_batch_results,
     _raise_parser_error,
-    get_engine,
+    Brokerage,
+    live_brokerage,
     render_execution_result,
     capture_rsa_trade,
 )
 
 
-async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
+async def run_trade(
+    args, parser, context, brokerage: Brokerage | None = None
+) -> tuple[ExitCode, dict[str, Any]]:
     if not all([args.quantity, args.ticker]):
         _raise_parser_error(
             parser, "Quantity and ticker are required for buy/sell actions", context
@@ -115,9 +118,9 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             "messages": ["Mock mode: no live broker calls were executed"],
         }
 
-    await session_manager.initialize_selected_sessions(brokers_to_use)
-
-    engine = await get_engine()
+    brokerage = brokerage or await live_brokerage()
+    await brokerage.init_sessions(brokers_to_use)
+    engine = brokerage.engine
 
     # Pre-flight: validate each broker can take the order BEFORE proposing/
     # fan-out, so an infeasible leg (e.g. insufficient shares) fails fast
