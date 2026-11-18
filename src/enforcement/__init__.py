@@ -33,7 +33,6 @@ from enforcement.intent import idempotency_key, intent_hash
 from enforcement.propose_execute import (
     ProposalStore,
     propose_fanout,
-    validate_leg_for_execute,
 )
 from enforcement.types import (
     AccountStatusProvider,
@@ -72,5 +71,4 @@ __all__ = [
     "idempotency_key",
     "intent_hash",
     "propose_fanout",
-    "validate_leg_for_execute",
 ]
