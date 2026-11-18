@@ -43,7 +43,7 @@ def _fake_spec() -> BrokerMCPSpec:
     # broker (like Fennel post-ADR-0006-completion), so `fake_trade` accepts
     # the `account_id` keyword `place_at_broker` passes when the flag is set.
     # The account-blind dispatch guard (final-review C1) is covered in
-    # tests/agentic/test_broker_mcp_server.py.
+    # tests/agentic_tests/test_broker_mcp_server.py.
     return BrokerMCPSpec(
         name="FakeBroker",
         trade_fn=fake_trade,

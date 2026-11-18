@@ -46,7 +46,7 @@ def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
     # post-ADR-0006-completion) so the end-to-end sell can execute, and
     # `fake_trade` accepts the `account_id` keyword `place_at_broker` passes
     # in that case. The account-blind dispatch guard (final-review C1)
-    # is covered in tests/agentic/test_broker_mcp_server.py / test_router.py.
+    # is covered in tests/agentic_tests/test_broker_mcp_server.py / test_router.py.
     return BrokerMCPSpec(
         name=name,
         trade_fn=fake_trade,
