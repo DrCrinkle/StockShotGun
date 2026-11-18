@@ -9,6 +9,7 @@ than a migration problem. This fails it loudly at discovery instead.
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from dataclasses import replace
@@ -21,12 +22,6 @@ from execution.in_process import (
     InProcessBroker,
 )
 from harness import make_core
-
-
-def run(coro):
-    import asyncio
-
-    return asyncio.run(coro)
 
 
 async def _placeholder_trade(side, qty, ticker, price):
@@ -72,7 +67,7 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
         server = InProcessBroker(
             _spec(multi_account=False, list_accounts_fn=accounts), core=self.core
         )
-        self.assertEqual(run(server.list_accounts_at_broker()), ["primary"])
+        self.assertEqual(asyncio.run(server.list_accounts_at_broker()), ["primary"])
 
     def test_multi_account_broker_returning_only_primary_raises(self):
         async def accounts():
@@ -88,7 +83,7 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
             core=self.core,
         )
         with self.assertRaises(AccountDiscoveryError) as ctx:
-            run(server.list_accounts_at_broker())
+            asyncio.run(server.list_accounts_at_broker())
         self.assertIn("account_ids", str(ctx.exception))
         self.assertIn("Test", str(ctx.exception))
 
@@ -102,7 +97,7 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
             core=self.core,
         )
         with self.assertRaises(AccountDiscoveryError):
-            run(server.list_accounts_at_broker())
+            asyncio.run(server.list_accounts_at_broker())
 
     def test_multi_account_broker_with_real_ids_passes_through(self):
         async def accounts():
@@ -113,13 +108,12 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
                   list_accounts_fn=accounts),
             core=self.core,
         )
-        self.assertEqual(run(server.list_accounts_at_broker()), ["A1", "A2", "A3"])
+        self.assertEqual(asyncio.run(server.list_accounts_at_broker()), ["A1", "A2", "A3"])
 
 
 class _FakeBrokerServer:
-    """Minimal `BrokerPort`-shaped fake — `_discover_accounts` only ever
-    calls `list_accounts_at_broker` on it, so that's the only method that
-    needs a real implementation."""
+    """Minimal `BrokerPort`-shaped fake: proposing an order only ever calls
+    `list_accounts_at_broker` on it."""
 
     def __init__(self, name: str, *, raises: BaseException | None = None,
                  accounts: list[str] | None = None):
@@ -160,25 +154,6 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
             provider=PermissiveAccountStatusProvider(),
         )
 
-    def test_skips_the_failing_broker_and_reports_it(self):
-        error = AccountDiscoveryError(
-            "Test: spec sets multi_account=True but account discovery "
-            "returned ['primary']."
-        )
-        servers = {
-            "Good": _FakeBrokerServer("Good", accounts=["A1", "A2"]),
-            "Test": _FakeBrokerServer("Test", raises=error),
-        }
-        engine = self._engine(servers)
-        accounts, skips = run(engine._discover_accounts(["Good", "Test"]))
-        # The sibling is untouched — one broker's misconfiguration is not an
-        # estate-wide outage.
-        self.assertEqual(accounts, {"Good": ["A1", "A2"]})
-        self.assertNotIn("Test", accounts)
-        # ...and the skip is named, with the guard's own explanation.
-        self.assertEqual([b for b, _ in skips], ["Test"])
-        self.assertIn("multi_account=True", skips[0][1])
-
     def test_skip_reaches_the_operator_in_propose_order(self):
         """The skip is worthless if it stops at `_discover_accounts`. It has to
         land in the dict `propose_order` returns, which is what the CLI renders
@@ -190,7 +165,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
             ),
         }
         engine = self._engine(servers)
-        proposal = run(
+        proposal = asyncio.run(
             engine.propose_order(
                 ticker="TSLA", qty=1, side="buy", brokers=["Good", "Test"]
             )
@@ -214,10 +189,16 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
             "Good": _FakeBrokerServer("Good", accounts=["A1", "A2"]),
         }
         engine = self._engine(servers)
-        result, skips = run(engine._discover_accounts(["Flaky", "Good"]))
-        self.assertNotIn("Flaky", result)
-        self.assertEqual(result["Good"], ["A1", "A2"])
-        self.assertEqual(skips, [])
+        proposal = asyncio.run(
+            engine.propose_order(
+                ticker="TSLA", qty=1, side="buy", brokers=["Flaky", "Good"]
+            )
+        )
+        self.assertEqual(proposal["accounts_by_broker"], {"Good": ["A1", "A2"]})
+        self.assertNotIn(
+            "account_discovery_failed",
+            [s["reason"] for s in proposal["skipped_brokers"]],
+        )
 
 
 from execution.engine import (
@@ -262,7 +243,7 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
             provider=PermissiveAccountStatusProvider(),
         )
         with self.assertRaises(AccountTargetError) as ctx:
-            run(
+            asyncio.run(
                 engine.propose_order(
                     ticker="TSLA",
                     qty=1,
@@ -304,7 +285,7 @@ class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
             {"Public": _FakeBrokerServer("Public", accounts=["primary"])}
         )
         with self.assertRaises(AccountTargetError) as ctx:
-            run(
+            asyncio.run(
                 engine.propose_order(
                     ticker="KAPA",
                     qty=1,
@@ -323,7 +304,7 @@ class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
             {"Public": _FakeBrokerServer("Public", accounts=["primary"])}
         )
         with self.assertRaises(AccountTargetError) as ctx:
-            run(
+            asyncio.run(
                 engine.propose_order(
                     ticker="KAPA",
                     qty=1,

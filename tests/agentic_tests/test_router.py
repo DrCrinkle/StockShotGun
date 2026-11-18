@@ -469,12 +469,6 @@ def test_discover_accounts_dedupes_order_preserving(core: EnforcementCore):
         core=core,
         provider=PermissiveAccountStatusProvider(),
     )
-    discovered, discovery_skips = asyncio.run(
-        router._discover_accounts(["DupeBroker"])
-    )
-    assert discovered == {"DupeBroker": ["a1", "a2"]}
-    assert discovery_skips == []
-
     proposal = asyncio.run(
         router.propose_order(
             ticker="TSLA",

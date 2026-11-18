@@ -10,6 +10,7 @@ needs the button.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 
@@ -18,12 +19,6 @@ from brokers.browser_utils import (
     describe_click_blocker,
     dismiss_consent_banner,
 )
-
-
-def run(coro):
-    import asyncio
-
-    return asyncio.run(coro)
 
 
 class FakePage:
@@ -62,7 +57,7 @@ class FakeElement:
 class DescribeClickBlockerTest(unittest.TestCase):
     def test_returns_none_when_button_is_hittable(self):
         page = FakePage(evaluate_result=json.dumps({"intercepted": False}))
-        self.assertIsNone(run(describe_click_blocker(page, "form button")))
+        self.assertIsNone(asyncio.run(describe_click_blocker(page, "form button")))
 
     def test_returns_blocker_when_intercepted(self):
         # Shape observed live on login.sofi.com, 2026-08-30.
@@ -76,31 +71,31 @@ class DescribeClickBlockerTest(unittest.TestCase):
             },
         }
         page = FakePage(evaluate_result=json.dumps(payload))
-        blocker = run(describe_click_blocker(page, "form button[type=submit]"))
+        blocker = asyncio.run(describe_click_blocker(page, "form button[type=submit]"))
         self.assertIsNotNone(blocker)
         assert blocker is not None
         self.assertEqual(blocker["id"], "onetrust-policy")
 
     def test_missing_element_is_not_reported_as_blocked(self):
         page = FakePage(evaluate_result=json.dumps({"missing": True}))
-        self.assertIsNone(run(describe_click_blocker(page, "form button")))
+        self.assertIsNone(asyncio.run(describe_click_blocker(page, "form button")))
 
     def test_probe_failure_fails_open(self):
         # A broken probe must never be the reason a working login is refused.
         page = FakePage(evaluate_error=RuntimeError("CDP detached"))
-        self.assertIsNone(run(describe_click_blocker(page, "form button")))
+        self.assertIsNone(asyncio.run(describe_click_blocker(page, "form button")))
 
     def test_malformed_json_fails_open(self):
         page = FakePage(evaluate_result="not json")
-        self.assertIsNone(run(describe_click_blocker(page, "form button")))
+        self.assertIsNone(asyncio.run(describe_click_blocker(page, "form button")))
 
     def test_empty_evaluate_result_fails_open(self):
         page = FakePage(evaluate_result=None)
-        self.assertIsNone(run(describe_click_blocker(page, "form button")))
+        self.assertIsNone(asyncio.run(describe_click_blocker(page, "form button")))
 
     def test_intercepted_without_blocker_detail_still_reports(self):
         page = FakePage(evaluate_result=json.dumps({"intercepted": True}))
-        self.assertEqual(run(describe_click_blocker(page, "form button")), {})
+        self.assertEqual(asyncio.run(describe_click_blocker(page, "form button")), {})
 
 
 class DismissConsentBannerTest(unittest.TestCase):
@@ -108,7 +103,7 @@ class DismissConsentBannerTest(unittest.TestCase):
         button = FakeElement()
         page = FakePage(elements={"#onetrust-reject-all-handler": button})
         self.assertEqual(
-            run(dismiss_consent_banner(page)), "#onetrust-reject-all-handler"
+            asyncio.run(dismiss_consent_banner(page)), "#onetrust-reject-all-handler"
         )
         self.assertEqual(button.clicks, 1)
 
@@ -121,13 +116,13 @@ class DismissConsentBannerTest(unittest.TestCase):
         button = FakeElement()
         page = FakePage(elements={"#onetrust-accept-btn-handler": button})
         self.assertEqual(
-            run(dismiss_consent_banner(page)), "#onetrust-accept-btn-handler"
+            asyncio.run(dismiss_consent_banner(page)), "#onetrust-accept-btn-handler"
         )
         self.assertEqual(button.clicks, 1)
 
     def test_returns_none_when_no_banner_present(self):
         page = FakePage(elements={})
-        self.assertIsNone(run(dismiss_consent_banner(page)))
+        self.assertIsNone(asyncio.run(dismiss_consent_banner(page)))
 
     def test_click_failure_falls_through_rather_than_raising(self):
         broken = FakeElement(click_error=RuntimeError("detached node"))
@@ -139,14 +134,14 @@ class DismissConsentBannerTest(unittest.TestCase):
             }
         )
         self.assertEqual(
-            run(dismiss_consent_banner(page)), "#onetrust-accept-btn-handler"
+            asyncio.run(dismiss_consent_banner(page)), "#onetrust-accept-btn-handler"
         )
         self.assertEqual(working.clicks, 1)
 
     def test_no_banner_is_not_an_error_for_callers(self):
         # The happy path on a warm jar: banner already consented away.
         page = FakePage(elements={})
-        self.assertIsNone(run(dismiss_consent_banner(page, timeout=0)))
+        self.assertIsNone(asyncio.run(dismiss_consent_banner(page, timeout=0)))
 
 
 if __name__ == "__main__":
@@ -176,20 +171,20 @@ class AwaitTwofaInputTest(unittest.TestCase):
             ],
             elements={"input[id=code]": element},
         )
-        self.assertIs(run(self.fn(page, timeout=3)), element)
+        self.assertIs(asyncio.run(self.fn(page, timeout=3)), element)
 
     def test_returns_none_when_login_completed_without_mfa(self):
         # A remembered device skips OTP entirely; that is not a failure.
         page = ScriptedPage(
             [{"present": False, "url": "https://www.sofi.com/wealth/app/overview"}]
         )
-        self.assertIsNone(run(self.fn(page, timeout=3)))
+        self.assertIsNone(asyncio.run(self.fn(page, timeout=3)))
 
     def test_returns_none_when_field_never_appears(self):
         page = ScriptedPage(
             [{"present": False, "url": "https://login.sofi.com/u/id-challenge"}]
         )
-        self.assertIsNone(run(self.fn(page, timeout=1)))
+        self.assertIsNone(asyncio.run(self.fn(page, timeout=1)))
 
     def test_probe_errors_do_not_abort_the_wait(self):
         element = FakeElement()
@@ -200,14 +195,14 @@ class AwaitTwofaInputTest(unittest.TestCase):
             ],
             elements={"input[id=code]": element},
         )
-        self.assertIs(run(self.fn(page, timeout=3)), element)
+        self.assertIs(asyncio.run(self.fn(page, timeout=3)), element)
 
     def test_missing_handle_after_probe_says_present_is_not_fatal(self):
         page = ScriptedPage(
             [{"present": True, "url": "https://login.sofi.com/u/mfa-otp-challenge"}],
             elements={},
         )
-        self.assertIsNone(run(self.fn(page, timeout=2)))
+        self.assertIsNone(asyncio.run(self.fn(page, timeout=2)))
 
 
 class ScriptedPage:
@@ -259,13 +254,13 @@ class TwofaAuthenticatedSignalTest(unittest.TestCase):
             ],
             elements={"input[id=code]": element},
         )
-        self.assertIs(run(self.fn(page, timeout=3)), element)
+        self.assertIs(asyncio.run(self.fn(page, timeout=3)), element)
 
     def test_real_app_url_off_the_login_host_is_authenticated(self):
         page = ScriptedPage(
             [{"present": False, "url": "https://www.sofi.com/wealth/app/overview"}]
         )
-        self.assertIsNone(run(self.fn(page, timeout=3)))
+        self.assertIsNone(asyncio.run(self.fn(page, timeout=3)))
 
 
 class FalsyElementTest(unittest.TestCase):
@@ -288,7 +283,7 @@ class FalsyElementTest(unittest.TestCase):
             [{"present": True, "url": "https://login.sofi.com/u/mfa-otp-challenge"}],
             elements={"input[id=code]": element},
         )
-        result = run(_await_twofa_input(page, timeout=2))
+        result = asyncio.run(_await_twofa_input(page, timeout=2))
         self.assertIs(result, element)
         self.assertIsNotNone(result)
         self.assertFalse(bool(result))

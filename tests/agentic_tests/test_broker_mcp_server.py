@@ -10,6 +10,7 @@ import pytest
 from execution.in_process import BrokerMCPSpec, InProcessBroker, build_broker_mcp_spec
 from brokers import registry
 from enforcement import (
+    CircuitOpen,
     BrokerAccount,
     EnforcementCore,
     LiveOrderRequiresConfirmation,
@@ -284,7 +285,9 @@ def test_registry_built_specs_are_account_scoped_exactly_when_the_trade_fn_takes
             assert spec.account_scoped_trade, broker_name
 
 
-def test_broker_sdk_failure_records_circuit_state(core: EnforcementCore):
+def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
+    core = make_core(tmp_path, threshold=1)
+
     async def boom(side, qty, ticker, price, account_id=None):
         raise RuntimeError("simulated SDK explosion")
 
@@ -321,8 +324,8 @@ def test_broker_sdk_failure_records_circuit_state(core: EnforcementCore):
     )
     assert not result.ok
     assert result.reason == "broker_sdk_failure"
-    state = core.breaker._states[spec.name]  # noqa: SLF001 — test introspection
-    assert state.consecutive_errors == 1
+    with pytest.raises(CircuitOpen):
+        core.breaker.check(spec.name)
 
 
 # --------------------------------------------------------------------------
