@@ -201,6 +201,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
 
 from execution.engine import (
     AccountTargetError,
+    UnknownAccountError,
     filter_accounts_by_selection,
 )
 
@@ -347,15 +348,58 @@ class FilterAccountsBySelectionTest(unittest.TestCase):
         self.assertIn("nope", message)
         self.assertIn("A1", message)
 
+    def test_unknown_accounts_are_named_per_broker_on_their_own_error(self):
+        """An account discovery did not list is its own error, carrying every
+        such account at every broker: a caller can tell "the broker no longer
+        lists it" from every other refusal, and give up only those."""
+        with self.assertRaises(UnknownAccountError) as ctx:
+            filter_accounts_by_selection(
+                self.DISCOVERED, {"SoFi": ["A1", "gone"], "Fennel": ["F9"]}
+            )
+        self.assertEqual(ctx.exception.unknown, {"SoFi": ["gone"], "Fennel": ["F9"]})
+        self.assertIn("gone", str(ctx.exception))
+        self.assertIn("F9", str(ctx.exception))
+
     def test_unknown_broker_is_rejected(self):
         with self.assertRaises(AccountTargetError) as ctx:
             filter_accounts_by_selection(self.DISCOVERED, {"Schwab": ["S1"]})
+        self.assertNotIsInstance(ctx.exception, UnknownAccountError)
         self.assertIn("Schwab", str(ctx.exception))
 
     def test_selecting_every_account_is_the_same_as_selecting_none(self):
         self.assertEqual(
             filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["A1", "A2", "A3"]}),
             self.DISCOVERED,
+        )
+
+
+class ProposeOrderDropsTheSelectionOfASkippedBrokerTest(unittest.TestCase):
+    """A broker that sat out account discovery is reported as a discovery
+    skip, like any other; its `--account` selection does not turn that into a
+    refusal of the whole order."""
+
+    def test_a_selected_broker_that_failed_discovery_is_skipped_not_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        flaky = _FakeBrokerServer("Flaky", raises=RuntimeError("network blip"))
+        flaky.account_scoped_trade = True
+        engine = ExecutionEngine(
+            broker_servers={"Flaky": flaky, "Good": _FakeBrokerServer("Good", accounts=["A1"])},
+            core=make_core(Path(tmp.name)),
+            provider=PermissiveAccountStatusProvider(),
+        )
+        proposal = asyncio.run(
+            engine.propose_order(
+                ticker="TSLA",
+                qty=1,
+                side="buy",
+                brokers=["Flaky", "Good"],
+                accounts={"Flaky": ["X1"]},
+            )
+        )
+        self.assertEqual(proposal["accounts_by_broker"], {"Good": ["A1"]})
+        self.assertEqual(
+            [s["broker"] for s in proposal["skipped_brokers"]], ["Flaky"]
         )
 
 

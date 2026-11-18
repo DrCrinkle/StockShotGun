@@ -316,6 +316,105 @@ def test_account_without_broker_targets_only_the_named_broker():
     assert propose[0]["accounts"] == {"Fennel": ["acct0001"]}
 
 
+def test_an_account_at_a_broker_that_fails_preflight_does_not_refuse_the_order(tmp_path):
+    """`--account Robinhood:R1` with Robinhood dropped at pre-flight: the
+    selection goes with it, so Public is still bought and Robinhood is
+    reported skipped (it was refused as INVALID_ARGS, nothing placed)."""
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import InProcessBroker
+    from harness import fake_broker
+
+    placed = []
+
+    async def trade(side, qty, ticker, price, account_id=None):
+        placed.append(account_id)
+        return True
+
+    async def holdings(ticker=None):
+        return {}
+
+    async def accounts():
+        return ["R1", "R2"]
+
+    async def refuses(action, quantity, ticker, price):
+        return False, "quote unavailable"
+
+    core = make_core(tmp_path)
+    robinhood = fake_broker(
+        "Robinhood",
+        trade_fn=trade,
+        holdings_fn=holdings,
+        list_accounts_fn=accounts,
+        multi_account=True,
+        account_scoped_trade=True,
+    )
+    public = fake_broker("Public", trade_fn=trade, holdings_fn=holdings)
+    engine = ExecutionEngine(
+        broker_servers={b.spec.name: InProcessBroker(b, core=core) for b in (robinhood, public)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+        validators={"Robinhood": refuses},
+    )
+
+    async def init_sessions(brokers):
+        return None
+
+    code, data = asyncio.run(
+        run_trade(
+            _args(ticker="KAPA", broker=["Robinhood", "Public"], account=["Robinhood:R1"]),
+            None,
+            _ctx(),
+            Brokerage(engine=engine, init_sessions=init_sessions),
+        )
+    )
+
+    assert code == ExitCode.SUCCESS
+    assert placed == [None]
+    assert data["validation_skipped"] == [{"broker": "Robinhood", "reason": "quote unavailable"}]
+
+
+def test_the_flow_still_refuses_a_selection_naming_a_broker_outside_the_order(tmp_path):
+    """Only a broker dropped at pre-flight loses its selection. One the order
+    never had is a mistake, refused before anything is minted, and not as an
+    account the broker stopped listing."""
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider, UnknownAccountError
+    from execution.in_process import InProcessBroker
+    from harness import fake_broker
+    from orders.submission import Order, OrderRefused, propose_orders
+
+    async def trade(side, qty, ticker, price):
+        raise AssertionError("nothing may be placed")
+
+    async def holdings(ticker=None):
+        return {}
+
+    async def init_sessions(brokers):
+        return None
+
+    core = make_core(tmp_path)
+    public = fake_broker("Public", trade_fn=trade, holdings_fn=holdings)
+    engine = ExecutionEngine(
+        broker_servers={"Public": InProcessBroker(public, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+    order = Order(
+        action="buy", quantity=1, ticker="KAPA", price=None, brokers=("Public",),
+        accounts={"Robinhood": ["R1"]},
+    )
+    with pytest.raises(OrderRefused) as refused:
+        asyncio.run(
+            propose_orders(
+                [order], engine=engine, init_sessions=init_sessions, dry_run=True,
+                emit=lambda line: None,
+            )
+        )
+
+    assert isinstance(refused.value.cause, AccountTargetError)
+    assert not isinstance(refused.value.cause, UnknownAccountError)
+    assert "not in this order's broker set" in str(refused.value.cause)
+
+
 def test_account_naming_a_broker_outside_broker_flag_is_rejected():
     """Both flags given and disagreeing is an error, not a silent union or drop."""
     engine = FakeEngine()

@@ -48,7 +48,7 @@ from cli.common import (
     store_path,
     submit,
 )
-from execution.engine import AccountTargetError
+from execution.engine import UnknownAccountError
 from orders.submission import Emit, Order, OrderOutcome, OrderRefused
 from rsa_domain.dates import in_year
 
@@ -115,6 +115,13 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]
     states: list[TargetState] = []
     legs_by_broker: dict[str, list[Any]] = {}
     for leg in outcome.legs:
+        if _account_scoped(leg.broker) and is_blind(leg.account_id):
+            # Discovery never gives a scoped broker the blind placeholder
+            # (AccountDiscoveryError), so there is no account to record.
+            raise RuntimeError(
+                f"{leg.broker} is account-scoped but a leg came back for account "
+                f"{leg.account_id!r}; not recorded"
+            )
         legs_by_broker.setdefault(leg.broker, []).append(leg)
     for broker, legs in legs_by_broker.items():
         if broker not in run.sent:
@@ -125,11 +132,6 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]
             continue
         placed = run.placed_now.setdefault(broker, set())
         for leg in legs:
-            if is_blind(leg.account_id):
-                # Only a stand-in engine names no account at a scoped broker.
-                if leg.ok:
-                    placed.add("")
-                continue
             if leg.ok:
                 placed.add(leg.account_id)
             states.append((broker, leg.account_id, "placed" if leg.ok else "failed", None))
@@ -251,24 +253,23 @@ def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int) -> list[Order]
 def _release_unlisted_accounts(
     rsa: RsaService,
     order: Order,
+    unlisted: UnknownAccountError,
     orders: list[Order],
     order_runs: list[_SourceRun],
     now: datetime,
     say: Emit,
 ) -> None:
     """A retry named accounts the broker no longer lists, and the engine
-    refused the order before anything executed. Release the accounts that
-    order named, so the next run neither stops on them again nor buys in an
-    account that already placed. Releasing may give up an account that is
-    still listed alongside the missing one: never placing beats a run that
-    can never proceed."""
+    refused the order before anything executed. Release exactly those
+    accounts, so the next run does not stop on them again; the order's other
+    accounts stay owed."""
     index = next((i for i, o in enumerate(orders) if o is order), None)
-    if index is None or not order.accounts:
+    if index is None:
         return
     run = order_runs[index]
     released = [
         (broker, account_id, "released", "no longer listed at the broker")
-        for broker, account_ids in order.accounts.items()
+        for broker, account_ids in unlisted.unknown.items()
         for account_id in account_ids
     ]
     rsa.set_target_states(run.kind, run.source_id, released, now)
@@ -449,9 +450,11 @@ async def _automate(
         if (
             not rehearsal
             and isinstance(refused, OrderRefused)
-            and isinstance(refused.cause, AccountTargetError)
+            and isinstance(refused.cause, UnknownAccountError)
         ):
-            _release_unlisted_accounts(rsa, refused.order, orders, order_runs, now, messages)
+            _release_unlisted_accounts(
+                rsa, refused.order, refused.cause, orders, order_runs, now, messages
+            )
         raise
     validation_skipped = [s.as_dict() for s in submission.validation_skipped]
     # Skips are counted, not listed in the per-order statuses.

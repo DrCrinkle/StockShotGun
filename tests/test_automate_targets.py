@@ -165,42 +165,118 @@ def test_a_buy_at_a_scoped_broker_is_retried_only_in_the_account_that_failed(tmp
     assert data["executed_buy_signals"] == [1]
 
 
-def _real_robinhood(tmp_path, accounts, trade_ok):
-    """A real ExecutionEngine over one account-scoped Robinhood whose
-    account list and per-account trade outcome the test sets."""
+def test_a_recap_that_edits_only_a_buy_lines_notes_buys_once(tmp_path):
+    db = str(tmp_path / "s.sqlite3")
+    first = FakeEngine()
+    _run(tmp_path, db, first, broker=("Public",), recap="-UPCOMING BUYS-\nKAPA - 1:10 - round 1\n")
+    second = FakeEngine()
+    _, data = _run(
+        tmp_path,
+        db,
+        second,
+        broker=("Public",),
+        recap="-UPCOMING BUYS-\nKAPA - 1:10 - round 1 - confirmed in 8-K\n",
+    )
+
+    assert _proposed(first) == [("buy", 1, ["Public"], None)]
+    assert _proposed(second) == []
+    assert data["ingestion"]["new_buy_signals"] == 0
+    assert _statuses(db, "buy_signals") == {1: "executed"}
+
+
+def test_a_leg_with_no_account_at_a_scoped_broker_fails_loudly(tmp_path):
+    """The engine never gives an account-scoped broker the blind placeholder,
+    so such a leg is a broken engine: refused, never read as a placement."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    engine = FakeEngine(executions=[_execution("p1", "buy", [("Robinhood", "primary", True)])])
+    with pytest.raises(RuntimeError, match="account-scoped"):
+        _run(tmp_path, db, engine, broker=("Robinhood",))
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _account_states(db, "buy") == {}
+
+
+def _real_estate(
+    tmp_path,
+    accounts,
+    trade_ok=lambda account: True,
+    *,
+    public=None,
+    preflight_fails=(),
+    discovery_fails=False,
+    holdings=None,
+):
+    """A real ExecutionEngine over an account-scoped Robinhood listing
+    `accounts` and, when `public` is given, an account-blind Public whose
+    trade returns it. `trade_ok(account)` is Robinhood's per-account outcome;
+    a broker in `preflight_fails` refuses its pre-flight check; with
+    `discovery_fails` Robinhood's account list raises. `holdings` maps a
+    broker to what its holdings read returns. Returns the engine and the
+    (broker, account) of every order placed, Public's as (Public, None)."""
     from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
     from execution.in_process import InProcessBroker
     from harness import fake_broker, make_core
 
-    placed: list[str] = []
+    placed: list[tuple[str, str | None]] = []
+    held = holdings or {}
 
-    async def trade(side, qty, ticker, price, account_id=None):
+    async def rh_trade(side, qty, ticker, price, account_id=None):
         if trade_ok(account_id):
-            placed.append(account_id)
+            placed.append(("Robinhood", account_id))
             return True
         return False
 
-    async def holdings(ticker=None):
-        return {}
+    async def rh_holdings(ticker=None):
+        return held.get("Robinhood", {})
 
-    async def list_accounts():
+    async def rh_accounts():
+        if discovery_fails:
+            raise RuntimeError("token refresh in flight")
         return list(accounts)
 
+    async def public_trade(side, qty, ticker, price):
+        if public:
+            placed.append(("Public", None))
+        return bool(public)
+
+    async def public_holdings(ticker=None):
+        return held.get("Public", {})
+
+    async def refuses(action, quantity, ticker, price):
+        return False, "quote unavailable"
+
     core = make_core(tmp_path)
-    spec = fake_broker(
-        "Robinhood",
-        trade_fn=trade,
-        holdings_fn=holdings,
-        list_accounts_fn=list_accounts,
-        multi_account=True,
-        account_scoped_trade=True,
-    )
+    brokers = [
+        fake_broker(
+            "Robinhood",
+            trade_fn=rh_trade,
+            holdings_fn=rh_holdings,
+            list_accounts_fn=rh_accounts,
+            multi_account=True,
+            account_scoped_trade=True,
+        )
+    ]
+    if public is not None:
+        brokers.append(fake_broker("Public", trade_fn=public_trade, holdings_fn=public_holdings))
     engine = ExecutionEngine(
-        broker_servers={"Robinhood": InProcessBroker(spec, core=core)},
+        broker_servers={b.spec.name: InProcessBroker(b, core=core) for b in brokers},
         core=core,
         provider=PermissiveAccountStatusProvider(),
+        validators={name: refuses for name in preflight_fails},
     )
     return engine, placed
+
+
+def _account_states(db, kind):
+    return {
+        r["account_id"]: r["state"]
+        for r in rows(
+            db,
+            "SELECT account_id, state FROM automation_targets"
+            " WHERE kind = ? AND account_id != '' ORDER BY account_id",
+            kind,
+        )
+    }
 
 
 def test_an_owed_account_the_broker_no_longer_lists_is_released_not_retried_forever(tmp_path):
@@ -208,22 +284,111 @@ def test_an_owed_account_the_broker_no_longer_lists_is_released_not_retried_fore
 
     db = str(tmp_path / "s.sqlite3")
     _seed_buy(db)
-    first, placed = _real_robinhood(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
+    first, placed = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
     _run(tmp_path, db, first, broker=("Robinhood",))
-    assert placed == ["R1"]
+    assert placed == [("Robinhood", "R1")]
 
     # R2 is gone: naming it is refused before anything executes.
-    second, placed = _real_robinhood(tmp_path / "e2", ["R1"], lambda a: True)
+    second, placed = _real_estate(tmp_path / "e2", ["R1"])
     with pytest.raises(CliRuntimeError) as refused:
         _run(tmp_path, db, second, broker=("Robinhood",))
     assert refused.value.exit_code == ExitCode.INVALID_ARGS
     assert placed == []
 
     # The next run neither wedges on R2 nor buys again in R1.
-    third, placed = _real_robinhood(tmp_path / "e3", ["R1"], lambda a: True)
+    third, placed = _real_estate(tmp_path / "e3", ["R1"])
     _, data = _run(tmp_path, db, third, broker=("Robinhood",))
     assert placed == []
     assert data["executed_buy_signals"] == [1]
+
+
+def test_only_the_accounts_the_broker_no_longer_lists_are_released(tmp_path):
+    from cli_runtime import CliRuntimeError
+
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    first, _ = _real_estate(tmp_path / "e1", ["R1", "R2", "R3"], lambda a: a == "R1")
+    _run(tmp_path, db, first, broker=("Robinhood",))
+
+    second, placed = _real_estate(tmp_path / "e2", ["R1", "R3"])
+    with pytest.raises(CliRuntimeError):
+        _run(tmp_path, db, second, broker=("Robinhood",))
+    assert placed == []
+    assert _account_states(db, "buy") == {"R1": "placed", "R2": "released", "R3": "failed"}
+
+    # R3 is still listed and still owed: the next run buys it there and only there.
+    third, placed = _real_estate(tmp_path / "e3", ["R1", "R3"])
+    _, data = _run(tmp_path, db, third, broker=("Robinhood",))
+    assert placed == [("Robinhood", "R3")]
+    assert data["executed_buy_signals"] == [1]
+
+
+def test_a_scoped_broker_failing_preflight_on_a_retry_stays_owed_in_its_failed_account(tmp_path):
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    both = ("Robinhood", "Public")
+    first, placed = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1", public=False)
+    _run(tmp_path, db, first, broker=both)
+    assert placed == [("Robinhood", "R1")]
+
+    # Robinhood fails pre-flight: Public is still bought, and R2 is not given up.
+    second, placed = _real_estate(
+        tmp_path / "e2", ["R1", "R2"], public=True, preflight_fails={"Robinhood"}
+    )
+    _, data = _run(tmp_path, db, second, broker=both)
+    assert placed == [("Public", None)]
+    assert data["executed_buy_signals"] == []
+    assert _account_states(db, "buy") == {"R1": "placed", "R2": "failed"}
+
+    third, placed = _real_estate(tmp_path / "e3", ["R1", "R2"], public=True)
+    _, data = _run(tmp_path, db, third, broker=both)
+    assert placed == [("Robinhood", "R2")]
+    assert data["executed_buy_signals"] == [1]
+
+
+def test_a_failed_account_discovery_on_a_buy_retry_releases_nothing(tmp_path):
+    from cli_runtime import CliRuntimeError
+
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    first, _ = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
+    _run(tmp_path, db, first, broker=("Robinhood",))
+
+    # The order's only broker sat out discovery, so it has no target and is
+    # refused; R2 is still listed and must not be given up.
+    second, placed = _real_estate(tmp_path / "e2", ["R1", "R2"], discovery_fails=True)
+    with pytest.raises(CliRuntimeError):
+        _run(tmp_path, db, second, broker=("Robinhood",))
+    assert placed == []
+    assert _account_states(db, "buy") == {"R1": "placed", "R2": "failed"}
+
+    third, placed = _real_estate(tmp_path / "e3", ["R1", "R2"])
+    _, data = _run(tmp_path, db, third, broker=("Robinhood",))
+    assert placed == [("Robinhood", "R2")]
+    assert data["executed_buy_signals"] == [1]
+
+
+def test_a_failed_account_discovery_on_a_sell_releases_nothing(tmp_path):
+    from cli_runtime import CliRuntimeError
+
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Public", "Robinhood"]')
+    held = {
+        "Robinhood": {"R1": [{"symbol": "KAPA", "quantity": 5}]},
+        "Public": {"a1": [{"symbol": "KAPA", "quantity": 3}]},
+    }
+    first, placed = _real_estate(
+        tmp_path / "e1", ["R1"], public=True, discovery_fails=True, holdings=held
+    )
+    with pytest.raises(CliRuntimeError):
+        _run(tmp_path, db, first)
+    assert placed == []
+    assert _account_states(db, "sell") == {}
+
+    second, placed = _real_estate(tmp_path / "e2", ["R1"], public=True, holdings=held)
+    _, data = _run(tmp_path, db, second)
+    assert sorted(placed, key=str) == [("Public", None), ("Robinhood", "R1")]
+    assert data["executed_sell_triggers"] == [1]
 
 
 def test_an_unconfigured_broker_is_never_owed(tmp_path):

@@ -71,6 +71,24 @@ class AccountTargetError(ValueError):
     """
 
 
+class UnknownAccountError(AccountTargetError):
+    """The selection named accounts discovery did not list at a broker that
+    is in the order and was discovered: the broker no longer lists them (or
+    never did). `unknown` maps each such broker to those accounts. Every
+    other `AccountTargetError` is a selection that could never be honored
+    (a broker outside the order, a blind broker)."""
+
+    def __init__(self, unknown: dict[str, list[str]], discovered: dict[str, list[str]]) -> None:
+        self.unknown = unknown
+        super().__init__(
+            "; ".join(
+                f"--account named {', '.join(accounts)} at {broker}, which has "
+                f"{', '.join(discovered[broker]) or 'no discovered accounts'}."
+                for broker, accounts in unknown.items()
+            )
+        )
+
+
 def filter_accounts_by_selection(
     accounts_by_broker: dict[str, list[str]],
     selection: dict[str, list[str]] | None,
@@ -85,26 +103,26 @@ def filter_accounts_by_selection(
     if not selection:
         return accounts_by_broker
 
-    filtered: dict[str, list[str]] = {}
-    for broker, discovered in accounts_by_broker.items():
-        wanted = selection.get(broker)
-        if wanted is None:
-            filtered[broker] = discovered
-            continue
-        unknown = [a for a in wanted if a not in discovered]
-        if unknown:
-            raise AccountTargetError(
-                f"--account named {', '.join(unknown)} at {broker}, which has "
-                f"{', '.join(discovered) or 'no discovered accounts'}."
-            )
-        filtered[broker] = [a for a in discovered if a in wanted]
-
     unknown_brokers = [b for b in selection if b not in accounts_by_broker]
     if unknown_brokers:
         raise AccountTargetError(
             f"--account named broker(s) {', '.join(unknown_brokers)}, which are "
             f"not in this order's broker set ({', '.join(accounts_by_broker) or 'none'})."
         )
+
+    filtered: dict[str, list[str]] = {}
+    unknown: dict[str, list[str]] = {}
+    for broker, discovered in accounts_by_broker.items():
+        wanted = selection.get(broker)
+        if wanted is None:
+            filtered[broker] = discovered
+            continue
+        missing = [a for a in wanted if a not in discovered]
+        if missing:
+            unknown[broker] = missing
+        filtered[broker] = [a for a in discovered if a in wanted]
+    if unknown:
+        raise UnknownAccountError(unknown, accounts_by_broker)
     return filtered
 
 
@@ -438,6 +456,11 @@ class ExecutionEngine:
             {n for n in names if self.broker_servers[n].account_scoped_trade},
             known_brokers=set(names),
         )
+        # A broker that sat out discovery is a skip like any other: its
+        # selection goes with it rather than refusing the whole order.
+        sat_out = {broker for broker, _ in discovery_skips}
+        if accounts:
+            accounts = {b: ids for b, ids in accounts.items() if b not in sat_out} or None
         accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
         intent = self._build_intent(
             ticker=ticker,

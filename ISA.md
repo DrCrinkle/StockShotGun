@@ -306,6 +306,9 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
   - Safety: a ticker has at most one pending sell trigger. A changed stock-back line supersedes the pending one (kept, `superseded`) and inherits what it sold; existing stores are collapsed on open and a unique index holds the rule. Two pending triggers had each sold the full holdings.
   - ISC-15 spirit: `automate --dry-run` / `--mock-brokers` run against a throwaway copy of the store, so a rehearsal no longer ingests the recap into the real one or marks anything.
   - `health` JSON entries lose `session_initialized` (it was False on every live run and forced True under `--mock-brokers`).
+- **2026-11-18 — Untangle round 6 (after a sixth independent audit).** Fixes touching criteria here:
+  - Safety: one buy signal per set of terms (ticker, date, ratio, round). A recap that edited only a line's notes added a second pending signal, and `automate` bought the same split again. The notes edit now updates the pending signal; terms that already executed add nothing; promoting a calendar signal whose terms exist is refused. Existing stores are collapsed on open (oldest pending kept, targets carried; a pending duplicate of an executed signal superseded by it) and a partial unique index holds the rule. Executed rows are untouched.
+  - ISC-18 / ADR 0007: a broker dropped at pre-flight or account discovery takes its `--account` selection with it, so the order goes on to the other brokers and the dropped one is reported skipped. It refused the whole order as INVALID_ARGS, and `automate` read that refusal as "account no longer listed" and gave up accounts the broker still listed. An account discovery did not list is now its own error (`UnknownAccountError`), and `automate` releases only those accounts.
 
 ## Changelog
 
