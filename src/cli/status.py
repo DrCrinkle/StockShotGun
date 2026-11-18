@@ -1,39 +1,41 @@
 """`status` command handler — read-only aggregate snapshot of RSA state for
-the Pulse dashboard to poll.
+the Pulse dashboard to poll (`RsaService.status`).
 
 Follows the shared handler contract: (args, parser, context) in,
 (ExitCode, data-dict) out. JSON envelope emission happens in main().
 """
 
-import sqlite3
 from datetime import datetime
 from typing import Any
 
-from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from cli_runtime import ExitCode  # type: ignore[import-untyped]
-from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
 from cli.common import store_path
+from rsa_domain.ledger import LedgerPosition, LedgerTrade  # type: ignore[import-untyped]
+from rsa_domain.service import RsaService  # type: ignore[import-untyped]
 
 
-def _position_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+# The `status` envelope's keys (pinned by tests/test_cli_status.py; the
+# dashboard reads them). The MCP `get_rsa_trade` tool names the same fields
+# differently and renders its own.
+def _position_to_dict(position: LedgerPosition) -> dict[str, Any]:
     return {
-        "broker": row["broker"],
-        "account_id": row["account_id"],
-        "pre_split_qty": row["pre_split_qty"],
-        "status": row["status"],
-        "observed_qty": row["observed_qty"],
-        "sold_at": row["sold_at"],
+        "broker": position.broker,
+        "account_id": position.account_id,
+        "pre_split_qty": position.pre_split_qty,
+        "status": position.status,
+        "observed_qty": position.observed_qty,
+        "sold_at": position.sold_at,
     }
 
 
-def _trade_to_dict(row: sqlite3.Row, positions: list[dict[str, Any]]) -> dict[str, Any]:
+def _trade_to_dict(trade: LedgerTrade) -> dict[str, Any]:
     return {
-        "id": row["id"],
-        "ticker": row["ticker"],
-        "split_ratio": row["split_ratio"],
-        "expected_split_date": row["expected_split_date"],
-        "created_at": row["created_at"],
-        "positions": positions,
+        "id": trade.id,
+        "ticker": trade.ticker,
+        "split_ratio": trade.split_ratio,
+        "expected_split_date": trade.expected_split_date,
+        "created_at": trade.created_at,
+        "positions": [_position_to_dict(p) for p in trade.positions],
     }
 
 
@@ -66,34 +68,16 @@ async def _run_status(
     args, parser, context, now: datetime | None = None
 ) -> tuple[ExitCode, dict[str, Any]]:
     now = now or datetime.now()
-    rsa_store = RsaStore(store_path(args))
-    recap_store = AutomationRecapStore(store_path(args))
-    try:
-        trade_rows = rsa_store.list_trades()
+    status = RsaService(store_path(args)).status()
+    result: dict[str, Any] = {
+        "generated_at": now.isoformat(),
+        "trades": [_trade_to_dict(trade) for trade in status.trades],
+        "calendar_signals": status.calendar_signals,
+        "buy_signals": status.buy_signals,
+        "pending_sell_triggers": status.pending_sell_triggers,
+    }
 
-        trades = [
-            # one list_positions query per trade — fine at RSA scale (handful of open trades)
-            _trade_to_dict(
-                trade_row,
-                [_position_to_dict(p) for p in rsa_store.list_positions(trade_row["id"])],
-            )
-            for trade_row in trade_rows
-        ]
+    if context.output_format != "json":
+        _print_status(result)
 
-        counts = recap_store.status_counts()
-
-        result: dict[str, Any] = {
-            "generated_at": now.isoformat(),
-            "trades": trades,
-            "calendar_signals": counts["calendar_signals"],
-            "buy_signals": counts["buy_signals"],
-            "pending_sell_triggers": counts["pending_sell_triggers"],
-        }
-
-        if context.output_format != "json":
-            _print_status(result)
-
-        return ExitCode.SUCCESS, result
-    finally:
-        rsa_store.close()
-        recap_store.close()
+    return ExitCode.SUCCESS, result

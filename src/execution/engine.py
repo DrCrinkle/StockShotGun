@@ -252,40 +252,32 @@ class ExecutionEngine:
         """Return the rsa_trades row + all rsa_positions rows + current
         sweep_state per position. The agent reads this to know what to
         sweep / sell against. Read-only, no enforcement gate needed."""
-        store = self._open_rsa_store()
-        try:
-            trade_row = store.get_trade(trade_id)
-            if trade_row is None:
-                return {"ok": False, "reason": "trade_not_found", "trade_id": trade_id}
-            positions = store.list_positions(trade_id)
-            return {
-                "ok": True,
-                "trade_id": int(trade_row["id"]),
-                "ticker": trade_row["ticker"],
-                "split_ratio": trade_row["split_ratio"],
-                "expected_split_date": trade_row["expected_split_date"],
-                "notes": trade_row["notes"],
-                "created_at": trade_row["created_at"],
-                "positions": [
-                    {
-                        "position_id": int(p["id"]),
-                        "broker": p["broker"],
-                        "account_id": p["account_id"],
-                        "pre_split_qty": int(p["pre_split_qty"]),
-                        "sweep_status": p["status"] if "status" in p.keys() else None,
-                        "observed_qty": p["observed_qty"] if "observed_qty" in p.keys() else None,
-                        "expected_post_qty": (
-                            p["expected_post_qty"]
-                            if "expected_post_qty" in p.keys() else None
-                        ),
-                        "last_checked": p["last_checked"] if "last_checked" in p.keys() else None,
-                        "sold_at": p["sold_at"] if "sold_at" in p.keys() else None,
-                    }
-                    for p in positions
-                ],
-            }
-        finally:
-            store.close()
+        trade = self._rsa().trade(trade_id)
+        if trade is None:
+            return {"ok": False, "reason": "trade_not_found", "trade_id": trade_id}
+        return {
+            "ok": True,
+            "trade_id": trade.id,
+            "ticker": trade.ticker,
+            "split_ratio": trade.split_ratio,
+            "expected_split_date": trade.expected_split_date,
+            "notes": trade.notes,
+            "created_at": trade.created_at,
+            "positions": [
+                {
+                    "position_id": p.id,
+                    "broker": p.broker,
+                    "account_id": p.account_id,
+                    "pre_split_qty": p.pre_split_qty,
+                    "sweep_status": p.status,
+                    "observed_qty": p.observed_qty,
+                    "expected_post_qty": p.expected_post_qty,
+                    "last_checked": p.last_checked,
+                    "sold_at": p.sold_at,
+                }
+                for p in trade.positions
+            ],
+        }
 
     @logged_tool(tool="router.run_sweep")
     async def run_sweep(

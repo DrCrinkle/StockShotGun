@@ -19,6 +19,7 @@ from datetime import date, datetime
 from typing import Any
 
 from rsa_domain.dates import split_date_iso
+from rsa_domain.ledger import LedgerTrade, RsaStore
 from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_recap
 from rsa_domain.signals import edgar, finra, nasdaq
 from rsa_domain.signals.edgar import SplitFiling
@@ -32,6 +33,14 @@ class SplitTerms:
     ratio: str
     expected_split_date: str | None  # ISO
     signal_id: int | None  # a buy_signals id, never a calendar_signals id
+
+
+@dataclass(frozen=True)
+class RsaStatus:
+    trades: list[LedgerTrade]  # newest first
+    calendar_signals: dict[str, int]  # count per status
+    buy_signals: dict[str, int]
+    pending_sell_triggers: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,34 @@ class RsaService:
             yield store
         finally:
             store.close()
+
+    @contextmanager
+    def _ledger(self) -> Iterator[RsaStore]:
+        store = RsaStore(self.store_path)
+        try:
+            yield store
+        finally:
+            store.close()
+
+    # --- the ledger ---------------------------------------------------------
+
+    def trade(self, trade_id: int) -> LedgerTrade | None:
+        with self._ledger() as ledger:
+            return ledger.load_trade(trade_id)
+
+    def status(self) -> RsaStatus:
+        """Everything the Pulse dashboard polls: every trade with its
+        positions' latest sweep state, and the signal queues' counts."""
+        with self._ledger() as ledger:
+            trades = ledger.load_trades()
+        with self._signals() as store:
+            counts = store.status_counts()
+        return RsaStatus(
+            trades=trades,
+            calendar_signals=counts["calendar_signals"],
+            buy_signals=counts["buy_signals"],
+            pending_sell_triggers=counts["pending_sell_triggers"],
+        )
 
     def split_terms(self, ticker: str, today: date) -> SplitTerms | None:
         """The split ratio and date a staged signal already knows for
