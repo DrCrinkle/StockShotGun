@@ -19,7 +19,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import cli.automate as automate_mod
 from cli.automate import _run_automate_from_recap
 from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
@@ -268,14 +267,7 @@ def test_automate_marks_every_signal_on_full_success(recap_file, db):
 # --------------------------------------------------------------------------
 # Sells and account-discovery skips on the unattended path.
 # --------------------------------------------------------------------------
-@pytest.fixture
-def public_holds_three(monkeypatch):
-    async def holdings(ticker=None):
-        return {"acct-1": [{"symbol": ticker or "KAPA", "quantity": 3}]}
-
-    monkeypatch.setattr(
-        automate_mod, "BROKER_FUNCTIONS", {"Public": {"holdings": holdings}}
-    )
+PUBLIC_HOLDS_THREE = {"Public": {"acct-1": [{"symbol": "KAPA", "quantity": 3}]}}
 
 
 def _discovery_proposal(broker="Fennel"):
@@ -292,22 +284,57 @@ def _discovery_proposal(broker="Fennel"):
     }
 
 
-def test_automate_sells_the_held_quantity_and_marks_the_trigger(
-    recap_file, db, public_holds_three
-):
+def test_automate_sells_the_held_quantity_and_marks_the_trigger(recap_file, db):
     _seed_sell(db, "KAPA")
-    engine = FakeEngine()
+    engine = FakeEngine(holdings=PUBLIC_HOLDS_THREE)
     exit_code, data = _automate(recap_file, db, engine)
 
     assert engine.calls_to("propose_order")[0]["qty"] == 3
     assert engine.calls_to("propose_order")[0]["side"] == "sell"
     assert exit_code == ExitCode.SUCCESS
     assert data["executed_sell_triggers"] == [1]
+    assert _statuses(db, "pending_sell_triggers") == {1: "executed"}
 
 
-def test_automate_surfaces_discovery_skip_on_a_sell_leg(recap_file, db, public_holds_three):
+def test_automate_dry_run_sells_the_held_quantity_not_the_default(recap_file, db):
+    """A rehearsal must exercise the live path: it used to sell
+    `--default-qty` and never read holdings."""
     _seed_sell(db, "KAPA")
-    engine = FakeEngine(proposals=[_discovery_proposal()])
+    engine = FakeEngine(holdings=PUBLIC_HOLDS_THREE)
+    _automate(recap_file, db, engine, _ctx(dry_run=True), default_qty=1)
+
+    assert engine.calls_to("get_holdings") == [{"ticker": "KAPA", "brokers": ["Public"]}]
+    assert engine.calls_to("propose_order")[0]["qty"] == 3
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+def test_automate_sells_nothing_where_holdings_cannot_be_read(recap_file, db):
+    _seed_sell(db, "KAPA")
+    engine = FakeEngine()  # no holdings scripted: the read fails
+    exit_code, data = _automate(recap_file, db, engine)
+
+    assert engine.calls_to("propose_order") == []
+    assert data["generated_orders"] == 0
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+def test_automate_buy_is_written_to_the_rsa_ledger(recap_file, db):
+    """Automate buys never reached the ledger, so the sweep could not see
+    them. The ratio comes from the buy signal that triggered the order."""
+    from rsa_domain.service import RsaService
+
+    _seed_buys(db, "TSLA")
+    engine = FakeEngine(holdings={"Public": {"acct-1": [{"symbol": "TSLA", "quantity": 1}]}})
+    _automate(recap_file, db, engine)
+
+    trade = RsaService(db).trade(1)
+    assert trade is not None
+    assert (trade.ticker, trade.split_ratio, trade.signal_id) == ("TSLA", "1:10", 1)
+
+
+def test_automate_surfaces_discovery_skip_on_a_sell_leg(recap_file, db):
+    _seed_sell(db, "KAPA")
+    engine = FakeEngine(proposals=[_discovery_proposal()], holdings=PUBLIC_HOLDS_THREE)
     exit_code, data = _automate(recap_file, db, engine)
 
     assert exit_code == ExitCode.SUCCESS
