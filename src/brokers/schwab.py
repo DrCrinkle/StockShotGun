@@ -135,8 +135,7 @@ async def schwabGetHoldings(c, ticker=None):
 
     accounts_response = await asyncio.to_thread(c.get_account_numbers)
     if accounts_response.status_code != 200:
-        print(f"Error getting Schwab accounts: {accounts_response.text}")
-        return None
+        raise RuntimeError(f"Error getting Schwab accounts: {accounts_response.text}")
 
     accounts = accounts_response.json()
     holdings_data = {}
@@ -188,7 +187,7 @@ async def schwabGetHoldings(c, ticker=None):
 
         holdings_data[account_number] = formatted_positions
 
-    return holdings_data if holdings_data else None
+    return holdings_data
 
 
 async def get_schwab_session():

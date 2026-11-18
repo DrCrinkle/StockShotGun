@@ -31,7 +31,7 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from agentic._base import build_fastmcp_server
-from execution.engine import BrokerServerAccountStatusProvider, ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     AuditLog,
@@ -225,7 +225,7 @@ def test_runtime_broker_holdings_does_not_leak_into_router(core: EnforcementCore
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     out = asyncio.run(router.get_holdings(ticker="TSLA"))
     # The router currently passes raw broker holdings through. Confirm: any
@@ -240,7 +240,7 @@ def test_runtime_router_propose_response_has_no_credentials(core: EnforcementCor
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     out = asyncio.run(
         router.propose_order(
@@ -260,7 +260,7 @@ def test_runtime_router_execute_response_has_no_credentials(core: EnforcementCor
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     proposal = asyncio.run(
         router.propose_order(
@@ -287,7 +287,7 @@ def test_runtime_fastmcp_tools_registered_have_no_credentials_in_descriptions(
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     router_app = build_router_fastmcp_server(router)
     broker_app = build_fastmcp_server(

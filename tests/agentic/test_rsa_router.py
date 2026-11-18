@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -38,9 +38,14 @@ def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
         return True
 
     async def fake_holdings(ticker=None):
-        if ticker is None:
-            return qty_map
-        return {ticker: qty_map.get(ticker, 0.0)}
+        # The shape every real broker returns: {account_id: [position, ...]}.
+        return {
+            "acc1": [
+                {"symbol": sym, "quantity": qty}
+                for sym, qty in qty_map.items()
+                if ticker is None or sym == ticker
+            ]
+        }
 
     return BrokerMCPSpec(name=name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
@@ -84,7 +89,7 @@ def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngi
     return ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
 
@@ -173,7 +178,7 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
     r = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     out = asyncio.run(r.run_sweep(trade_id))
@@ -217,7 +222,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
     router = ExecutionEngine(
         broker_servers={},  # NO brokers registered
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     out = asyncio.run(router.run_sweep(trade_id))
@@ -242,7 +247,7 @@ def test_fastmcp_router_registers_rsa_tools():
     r = ExecutionEngine(
         broker_servers={},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     app = build_router_fastmcp_server(r)

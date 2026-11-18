@@ -701,8 +701,7 @@ async def sofiGetHoldings(session, ticker=None):
     try:
         cookies = await _sofi_get_cookies(session)
         if not cookies:
-            print("Failed to authenticate with SoFi")
-            return None
+            raise RuntimeError("Failed to authenticate with SoFi")
 
         # Get account information (cookies must be dict[str, str] for curl_cffi)
         cookies_str: dict[str, str] = {k: v for k, v in cookies.items() if v is not None}
@@ -715,8 +714,7 @@ async def sofiGetHoldings(session, ticker=None):
         )
 
         if accounts_response.status_code != 200:
-            print(f"Failed to fetch SoFi account information (status {accounts_response.status_code})")
-            return None
+            raise RuntimeError(f"Failed to fetch SoFi account information (status {accounts_response.status_code})")
 
         accounts_data = accounts_response.json()
         holdings_data = {}
@@ -769,12 +767,10 @@ async def sofiGetHoldings(session, ticker=None):
             if formatted_positions:
                 holdings_data[account_number] = formatted_positions
 
-        return holdings_data if holdings_data else None
+        return holdings_data
 
     except Exception as e:
-        print(f"Error getting SoFi holdings: {e}")
-        traceback.print_exc()
-        return None
+        raise RuntimeError(f"Error getting SoFi holdings: {e}") from e
 
 
 async def get_sofi_session():

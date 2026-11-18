@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -34,7 +34,7 @@ def engine(tmp_path: Path) -> ExecutionEngine:
     return ExecutionEngine(
         broker_servers={},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(tmp_path / "automation.sqlite3"),
     )
 

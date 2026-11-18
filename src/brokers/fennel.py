@@ -180,12 +180,10 @@ async def fennelGetHoldings(fennel_session, ticker=None):
 
             holdings_data[account_id] = formatted_positions
 
-        return holdings_data if holdings_data else None
+        return holdings_data
 
     except Exception as e:
-        print(f"Error getting Fennel holdings: {str(e)}")
-        traceback.print_exc()
-        return None
+        raise RuntimeError(f"Error getting Fennel holdings: {e}") from e
 
 
 async def get_fennel_session():

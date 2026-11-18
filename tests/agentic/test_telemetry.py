@@ -16,7 +16,7 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.telemetry import configure_telemetry_log, reset_telemetry_log
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import (
     AuditLog,
     EnforcementCore,
@@ -63,7 +63,7 @@ def router(core: EnforcementCore) -> ExecutionEngine:
     return ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
 
 

@@ -19,7 +19,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
@@ -37,7 +37,7 @@ def engine(tmp_path: Path) -> ExecutionEngine:
     return ExecutionEngine(
         broker_servers={},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(tmp_path / "automation.sqlite3"),
     )
 

@@ -25,7 +25,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 from rsa_store import RsaStore  # type: ignore[import-untyped]
@@ -44,7 +44,7 @@ def router_and_db(tmp_path: Path) -> tuple[ExecutionEngine, Path]:
     router = ExecutionEngine(
         broker_servers={},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     return router, db_path

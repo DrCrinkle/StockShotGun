@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     AuditLog,
@@ -37,9 +37,14 @@ def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
         return True
 
     async def fake_holdings(ticker=None):
-        if ticker is None:
-            return qty_map
-        return {ticker: qty_map.get(ticker, 0.0)}
+        # The shape every real broker returns: {account_id: [position, ...]}.
+        return {
+            "acc1": [
+                {"symbol": sym, "quantity": qty}
+                for sym, qty in qty_map.items()
+                if ticker is None or sym == ticker
+            ]
+        }
 
     # account_scoped_trade=True: the RSA fixtures record positions under the
     # real account id "acc1", and sell_arrived mints legs from those ids —
@@ -88,7 +93,7 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     return db_path, trade_id, router
@@ -168,7 +173,7 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
     router = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     out = asyncio.run(router.sell_arrived(trade_id))
@@ -211,7 +216,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path=str(db_path),
     )
     out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
@@ -259,7 +264,7 @@ def test_fastmcp_router_registers_sell_arrived():
     r = ExecutionEngine(
         broker_servers={},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
         store_path="/tmp/_sa_rsa.sqlite",
     )
     app = build_router_fastmcp_server(r)

@@ -8,7 +8,7 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from brokers.registry import enabled_names
-from execution.engine import BrokerServerAccountStatusProvider, ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from execution.in_process import _default_single_account
 from enforcement import (
@@ -72,7 +72,7 @@ def fake_router(core: EnforcementCore) -> tuple[ExecutionEngine, list[Any]]:
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     return router, log
 
@@ -344,7 +344,7 @@ def test_router_fans_out_per_account_for_multi_account_broker(core: EnforcementC
     router = ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     proposal = asyncio.run(
         router.propose_order(
@@ -396,7 +396,7 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
     router = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     proposal = asyncio.run(
         router.propose_order(
@@ -445,7 +445,7 @@ def test_multi_account_fan_out_with_blind_trade_fn_fails_per_leg(
     router = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     proposal = asyncio.run(
         router.propose_order(
@@ -480,7 +480,7 @@ def test_discover_accounts_dedupes_order_preserving(core: EnforcementCore):
     router = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     )
     discovered, discovery_skips = asyncio.run(
         router._discover_accounts(["DupeBroker"])
@@ -569,29 +569,6 @@ def test_execute_order_exception_leg_keeps_full_leg_shape(
     assert leg["account_id"] == "primary"
     assert leg["reason"] == "exception"
     assert "transport blew up" in leg["detail"]
-
-
-def test_broker_server_provider_reads_observed_qty(core: EnforcementCore):
-    """Real provider returns broker-reported observed_qty (vs Null defaulting to 0)."""
-    log: list[Any] = []
-
-    async def held_trade(side, qty, ticker, price):
-        log.append(("trade",))
-        return True
-
-    async def held_holdings(ticker=None):
-        return {"TSLA": 42.0}
-
-    spec = BrokerMCPSpec(
-        name="HoldsTsla",
-        trade_fn=held_trade,
-        holdings_fn=held_holdings,
-    )
-    servers = {spec.name: InProcessBroker(spec, core=core)}
-    provider = BrokerServerAccountStatusProvider(servers)
-    asyncio.run(provider.prefetch_for("TSLA", ["HoldsTsla"]))
-    assert provider.get_observed_qty("HoldsTsla", "primary", "TSLA") == 42.0
-    assert provider.get_observed_qty("HoldsTsla", "primary", "AAPL") == 0.0
 
 
 def test_default_single_account_helper_returns_primary():

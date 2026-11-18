@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -44,7 +44,7 @@ def _make_core(tmp_path: Path) -> EnforcementCore:
 def _router(core: EnforcementCore, log: list[Any]) -> ExecutionEngine:
     specs = [_fake_broker("FakeA", log), _fake_broker("FakeB", log)]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    return ExecutionEngine(broker_servers=servers, core=core, provider=NullAccountStatusProvider())
+    return ExecutionEngine(broker_servers=servers, core=core, provider=PermissiveAccountStatusProvider())
 
 
 def test_execute_works_on_fresh_router_with_no_in_memory_state(tmp_path: Path):

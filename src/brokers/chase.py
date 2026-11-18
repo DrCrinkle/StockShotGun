@@ -737,8 +737,7 @@ class ChaseClient:
             account_ids = await self._get_account_ids()
 
             if not account_ids:
-                broker_event("No Chase accounts found", level="warning", logger=logger)
-                return None
+                raise RuntimeError("No Chase accounts found")
 
             broker_event(f"Fetching holdings for {len(account_ids)} account(s)", logger=logger)
 
@@ -759,15 +758,9 @@ class ChaseClient:
                     )
 
         except Exception as e:
-            broker_event(
-                f"Error getting holdings: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
+            raise RuntimeError(f"Error getting Chase holdings: {e}") from e
 
-        return all_holdings if all_holdings else None
+        return all_holdings
 
     async def trade(self, side, qty, ticker, price):
         """Execute a trade on Chase using the direct API flow.
@@ -1003,28 +996,8 @@ class ChaseClient:
 
 
 async def chaseGetHoldings(session, ticker=None):
-    """Get holdings from all Chase accounts."""
-
-    client = session.get("client")
-    if not client:
-        broker_event(
-            "Chase client not initialized",
-            level="error",
-            logger=logger,
-        )
-        return None
-
-    try:
-        return await client.get_holdings(ticker)
-    except Exception as e:
-        broker_event(
-            f"Error getting Chase holdings: {e}",
-            level="error",
-            logger=logger,
-            exc=e,
-        )
-        traceback.print_exc()
-        return None
+    """Holdings from every account; raises when they cannot be read."""
+    return await session["client"].get_holdings(ticker)
 
 
 async def chaseTrade(session, side, qty, ticker, price):

@@ -4,7 +4,6 @@ import settings
 import interaction
 import asyncio
 import os
-import traceback
 from firstrade import account as ft_account, order, symbols
 from brokers.base import retry_operation
 
@@ -196,12 +195,10 @@ async def firstradeGetHoldings(ft_ss, ticker=None):
             if formatted_positions:
                 holdings_data[account_number] = formatted_positions
 
-        return holdings_data if holdings_data else None
+        return holdings_data
 
     except Exception as e:
-        print(f"Error getting Firstrade holdings: {str(e)}")
-        traceback.print_exc()
-        return None
+        raise RuntimeError(f"Error getting Firstrade holdings: {e}") from e
 
 
 async def get_firstrade_session():

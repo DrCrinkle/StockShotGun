@@ -704,8 +704,7 @@ async def webullGetHoldings(session, ticker=None):
 
     entries = _session_profiles(session)
     if not entries:
-        print("No Webull accounts found.")
-        return None
+        raise RuntimeError("No Webull accounts found.")
     multi_profile = len(entries) > 1
 
     holdings_data = {}
@@ -803,7 +802,7 @@ async def webullTrade(session, side, qty, ticker, price):
     entries = _session_profiles(session)
     if not any(entry.get("account_ids") for entry in entries):
         print("No Webull accounts found.")
-        return None
+        return False
 
     multi_profile = len(entries) > 1
     success_count = 0

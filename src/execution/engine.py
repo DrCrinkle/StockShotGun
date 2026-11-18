@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import settings
+from brokers import holdings as holdings_reader
 from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -37,10 +38,10 @@ if TYPE_CHECKING:
 DEFAULT_PLACEHOLDER_ACCOUNT_ID = "primary"
 
 
-class NullAccountStatusProvider:
-    """Stand-in returning permissive defaults — used by tests + as the inner
-    fallback inside `BrokerServerAccountStatusProvider` for fields that
-    individual brokers don't expose.
+class PermissiveAccountStatusProvider:
+    """No broker reports settled cash, day-trade counts or a reconciliation
+    quantity to the gate yet, so those checks pass. Swap in a real provider per
+    broker as each exposes them.
     """
 
     def get_settled_cash(self, broker: str, account_id: str) -> float:
@@ -51,60 +52,6 @@ class NullAccountStatusProvider:
 
     def get_observed_qty(self, broker: str, account_id: str, ticker: str) -> float:
         return 0.0
-
-
-class BrokerServerAccountStatusProvider:
-    """Real-ish provider that reads `observed_qty` through each broker server's
-    `get_holdings_at_broker(ticker)` call. `settled_cash` and `day_trades` are
-    still permissive defaults — broker SDKs vary and full wiring is broker-
-    specific (Robinhood `account_info`, Tradier `/accounts/{id}/balances`,
-    etc.); individual broker modules can override the corresponding lookups
-    in a v0.3 enrichment pass without changing the provider Protocol.
-
-    The provider methods are synchronous (the `AccountStatusProvider` Protocol
-    requires sync), so this class caches the broker holdings result inside an
-    in-memory map populated by an async pre-fetch step (`prefetch_for(...)`)
-    that the router calls before invoking `gate_order`.
-    """
-
-    def __init__(self, broker_servers: dict[str, BrokerPort]):
-        self._broker_servers = broker_servers
-        self._observed: dict[tuple[str, str, str], float] = {}
-
-    async def prefetch_for(self, ticker: str, brokers: list[str]) -> None:
-        """Populate the observed_qty cache for one ticker across selected brokers.
-
-        The router calls this BEFORE `gate_order` so the synchronous
-        `get_observed_qty` callback inside the gate can return real numbers.
-        Cache lives for the lifetime of the request — re-prefetch each call.
-        """
-        async def _fetch(name: str) -> tuple[str, Any]:
-            srv = self._broker_servers[name]
-            return name, await srv.get_holdings_at_broker(ticker)
-
-        results = await asyncio.gather(
-            *(_fetch(n) for n in brokers if n in self._broker_servers),
-            return_exceptions=True,
-        )
-        for entry in results:
-            if isinstance(entry, Exception):
-                continue
-            name, holdings = entry
-            qty = _coerce_qty(holdings, ticker)
-            # We do not yet know which account_id this qty came from; the
-            # account_id keyed here is the broker's own enumeration. For
-            # single-account brokers this is "primary". Multi-account brokers
-            # need richer per-account holdings shapes — flagged for v0.3.
-            self._observed[(name, "primary", ticker.upper())] = qty
-
-    def get_settled_cash(self, broker: str, account_id: str) -> float:
-        return 10_000_000.0
-
-    def get_day_trades_in_window(self, broker: str, account_id: str) -> int:
-        return 0
-
-    def get_observed_qty(self, broker: str, account_id: str, ticker: str) -> float:
-        return float(self._observed.get((broker, account_id, ticker.upper()), 0.0))
 
 
 _CREDENTIAL_KEY_STEMS = (
@@ -142,33 +89,6 @@ def sanitize_holdings(payload: Any) -> Any:
     return payload
 
 
-def _coerce_qty(holdings: Any, ticker: str) -> float:
-    """Best-effort extraction of a numeric qty for `ticker` from the variable
-    shapes broker `get_holdings()` functions return. Returns 0.0 on miss.
-
-    Broker SDKs return everything from `{"TSLA": 10}` to nested dicts to lists.
-    This helper accepts the common shapes; broker modules can refine by
-    supplying a more specific `holdings_fn` if needed.
-    """
-    if holdings is None:
-        return 0.0
-    key = ticker.upper()
-    if isinstance(holdings, dict):
-        if key in holdings:
-            val = holdings[key]
-            if isinstance(val, (int, float)):
-                return float(val)
-            if isinstance(val, dict) and "qty" in val:
-                v = val["qty"]
-                if isinstance(v, (int, float)):
-                    return float(v)
-        # Walk one level for nested dicts keyed by account
-        for sub in holdings.values():
-            if isinstance(sub, dict) and key in sub:
-                v = sub[key]
-                if isinstance(v, (int, float)):
-                    return float(v)
-    return 0.0
 
 
 BLIND_ACCOUNT_IDS = {"", "primary"}
@@ -254,56 +174,6 @@ def reject_untargetable_brokers(
         )
 
 
-def _accounts_holding(holdings: Any, ticker: str) -> dict[str, float]:
-    """Per-account quantities for `ticker`, keyed by account id.
-
-    Complements `_coerce_qty`, which walks one level and returns the FIRST
-    matching account. That is why an account-blind broker holding 1 share in
-    each of 3 accounts swept as `observed=1` against `pre_split_qty=1`: it
-    looked perfectly healthy while two accounts were never tracked or sold.
-
-    Accepts the same variable shapes broker `get_holdings()` functions return:
-    a flat `{"TSLA": 10}` (reported under "primary"), a dict keyed by account,
-    and per-account lists of position dicts.
-    """
-    key = ticker.upper()
-    found: dict[str, float] = {}
-    if not isinstance(holdings, dict):
-        return found
-
-    def _qty(value: Any) -> float | None:
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, dict):
-            for field in ("qty", "quantity", "shares"):
-                if isinstance(value.get(field), (int, float)):
-                    return float(value[field])
-        return None
-
-    # Flat, non-account-keyed payload.
-    direct = _qty(holdings.get(key))
-    if direct is not None:
-        found["primary"] = direct
-        return found
-
-    for account_id, positions in holdings.items():
-        if str(account_id).startswith("_"):  # e.g. the "_error" sentinel
-            continue
-        if isinstance(positions, dict):
-            q = _qty(positions.get(key))
-            if q is not None:
-                found[str(account_id)] = q
-        elif isinstance(positions, list):
-            for entry in positions:
-                if not isinstance(entry, dict):
-                    continue
-                symbol = entry.get("symbol") or entry.get("ticker")
-                if isinstance(symbol, str) and symbol.upper() == key:
-                    q = _qty(entry) or _qty(entry.get("qty"))
-                    if q is not None:
-                        found[str(account_id)] = q
-                        break
-    return found
 
 
 def load_all_broker_specs() -> dict[str, BrokerMCPSpec]:
@@ -350,10 +220,7 @@ class ExecutionEngine:
         return cls(
             broker_servers=servers,
             core=c,
-            # Default to BrokerServerAccountStatusProvider so observed_qty
-            # is real (read through the broker server); settled_cash + PDT
-            # remain permissive defaults until per-broker enrichment lands.
-            provider=provider or BrokerServerAccountStatusProvider(servers),
+            provider=provider or PermissiveAccountStatusProvider(),
         )
 
     def _resolve_brokers(self, brokers: list[str] | str | None) -> list[str]:
@@ -489,7 +356,12 @@ class ExecutionEngine:
             if isinstance(broker_holdings, dict) and broker_holdings.get("_error"):
                 error = broker_holdings["_error"]
             else:
-                observed_qty = _coerce_qty(broker_holdings, ticker)
+                held = holdings_reader.quantity_by_account(broker_holdings, ticker)
+                observed_qty = (
+                    sum(held.values())
+                    if account_id in BLIND_ACCOUNT_IDS
+                    else held.get(account_id, 0.0)
+                )
 
             initial_status = classify_holding(
                 observed_qty, pre_split_qty, expected_post
@@ -1011,7 +883,7 @@ class ExecutionEngine:
                 expanded.append(leg)
                 continue
 
-            accounts = _accounts_holding(holdings, ticker)
+            accounts = holdings_reader.quantity_by_account(holdings, ticker)
             real = {a: q for a, q in accounts.items() if a.lower() not in BLIND_ACCOUNT_IDS}
             if len(real) < 2:
                 if not real:
@@ -1444,8 +1316,6 @@ class ExecutionEngine:
             known_brokers=set(names),
         )
         accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
-        if isinstance(self.provider, BrokerServerAccountStatusProvider):
-            await self.provider.prefetch_for(ticker, list(accounts_by_broker.keys()))
         intent = self._build_intent(
             ticker=ticker,
             side=side,
@@ -1693,8 +1563,7 @@ class ExecutionEngine:
 
 __all__ = [
     "DEFAULT_PLACEHOLDER_ACCOUNT_ID",
-    "NullAccountStatusProvider",
-    "BrokerServerAccountStatusProvider",
+    "PermissiveAccountStatusProvider",
     "sanitize_holdings",
     "load_all_broker_specs",
     "ExecutionEngine",

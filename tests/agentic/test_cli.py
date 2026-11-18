@@ -19,7 +19,7 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from agentic.cli import run as cli_run
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -51,7 +51,7 @@ def router(tmp_path: Path) -> tuple[ExecutionEngine, list[Any]]:
     return ExecutionEngine(
         broker_servers=servers,
         core=core,
-        provider=NullAccountStatusProvider(),
+        provider=PermissiveAccountStatusProvider(),
     ), log
 
 

@@ -114,8 +114,7 @@ async def tradierGetHoldings(session, ticker=None):
     account_ids = session.get("account_ids", [])
 
     if not account_ids:
-        print("No Tradier accounts found.")
-        return None
+        raise RuntimeError("No Tradier accounts found.")
 
     headers = {
         "Authorization": f"Bearer {token}",

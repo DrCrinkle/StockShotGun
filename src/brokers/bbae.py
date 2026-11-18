@@ -212,9 +212,7 @@ async def _get_broker_holdings(broker_api, broker_name, ticker=None):
         return holdings_data
 
     except Exception as e:
-        print(f"Error retrieving {broker_name} holdings: {e}")
-        traceback.print_exc()
-        return None
+        raise RuntimeError(f"Error retrieving {broker_name} holdings: {e}") from e
 
 
 async def get_bbae_session():

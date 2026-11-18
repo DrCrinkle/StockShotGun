@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from enforcement import AuditLog, EnforcementCore, ProposalStore  # noqa: E402
 from enforcement.circuit_breaker import CircuitBreaker  # noqa: E402
-from execution.engine import ExecutionEngine, NullAccountStatusProvider  # noqa: E402
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider  # noqa: E402
 from execution.in_process import (  # noqa: E402
     AccountDiscoveryError,
     BrokerMCPSpec,
@@ -169,7 +169,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
         return ExecutionEngine(
             broker_servers=servers,  # type: ignore[arg-type]
             core=self.core,
-            provider=NullAccountStatusProvider(),
+            provider=PermissiveAccountStatusProvider(),
         )
 
     def test_skips_the_failing_broker_and_reports_it(self):
@@ -275,7 +275,7 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
         engine = ExecutionEngine(
             broker_servers=servers,  # type: ignore[arg-type]
             core=self.core,
-            provider=NullAccountStatusProvider(),
+            provider=PermissiveAccountStatusProvider(),
         )
         with self.assertRaises(AccountTargetError) as ctx:
             run(
@@ -316,7 +316,7 @@ class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
         return ExecutionEngine(
             broker_servers=servers,  # type: ignore[arg-type]
             core=self.core,
-            provider=NullAccountStatusProvider(),
+            provider=PermissiveAccountStatusProvider(),
         )
 
     def test_broker_outside_the_order_reports_unknown_not_migration_pending(self):

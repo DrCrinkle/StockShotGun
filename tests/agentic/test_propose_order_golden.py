@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from execution.engine import ExecutionEngine, NullAccountStatusProvider
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import AuditLog, BrokerAccount, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 
@@ -72,7 +72,7 @@ def engine(tmp_path: Path) -> ExecutionEngine:
         _fake_spec("Robinhood", ["taxable", "ira"]),
     ]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    return ExecutionEngine(broker_servers=servers, core=core, provider=NullAccountStatusProvider())
+    return ExecutionEngine(broker_servers=servers, core=core, provider=PermissiveAccountStatusProvider())
 
 
 @pytest.fixture

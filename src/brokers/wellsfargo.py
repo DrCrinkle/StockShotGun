@@ -639,8 +639,7 @@ class WellsFargoClient:
                 )
 
                 if any(marker in page_content_lower for marker in cloudflare_markers):
-                    broker_event(f"Error page detected for {account_name}", level="warning", logger=logger)
-                    continue
+                    raise RuntimeError(f"Error page detected for {account_name}")
 
                 # Reuse previously fetched HTML
                 html = page_content
@@ -670,16 +669,9 @@ class WellsFargoClient:
                     )
 
             except Exception as e:
-                broker_event(
-                    f"Error getting holdings for {account_name}: {e}",
-                    level="error",
-                    logger=logger,
-                    exc=e,
-                )
+                raise RuntimeError(f"Error getting holdings for {account_name}: {e}") from e
 
-                continue
-
-        return all_holdings if all_holdings else None
+        return all_holdings
 
     async def trade(self, side, qty, ticker, price):
         """Execute a trade on Wells Fargo Advisors.
@@ -1132,28 +1124,8 @@ class WellsFargoClient:
 
 
 async def wellsfargoGetHoldings(session, ticker=None):
-    """Get holdings from all Wells Fargo accounts."""
-
-    client = session.get("client")
-    if not client:
-        broker_event(
-            "Wells Fargo client not initialized",
-            level="error",
-            logger=logger,
-        )
-        return None
-
-    try:
-        return await client.get_holdings(ticker)
-    except Exception as e:
-        broker_event(
-            f"Error getting Wells Fargo holdings: {e}",
-            level="error",
-            logger=logger,
-            exc=e,
-        )
-
-        return None
+    """Holdings from every account; raises when they cannot be read."""
+    return await session["client"].get_holdings(ticker)
 
 
 async def wellsfargoTrade(session, side, qty, ticker, price):

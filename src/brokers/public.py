@@ -3,7 +3,6 @@
 import settings
 import os
 import json
-import traceback
 import time
 import uuid
 from brokers.base import http_client, retry_operation, format_qty
@@ -158,7 +157,7 @@ async def publicTrade(session, side, qty, ticker, price):
     access_token = await _refresh_token_if_needed(session)
     if not access_token:
         print("Failed to refresh Public access token")
-        return None
+        return False
 
     # Update session with potentially refreshed token
     session["access_token"] = access_token
@@ -166,7 +165,7 @@ async def publicTrade(session, side, qty, ticker, price):
 
     if not account_ids:
         print("No Public accounts found")
-        return None
+        return False
 
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -255,16 +254,14 @@ async def publicGetHoldings(session, ticker=None):
     # Refresh token if needed before fetching holdings
     access_token = await _refresh_token_if_needed(session)
     if not access_token:
-        print("Failed to refresh Public access token")
-        return None
+        raise RuntimeError("Failed to refresh Public access token")
 
     # Update session with potentially refreshed token
     session["access_token"] = access_token
     account_ids = session["account_ids"]
 
     if not account_ids:
-        print("No Public accounts found")
-        return None
+        raise RuntimeError("No Public accounts found")
 
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -329,12 +326,10 @@ async def publicGetHoldings(session, ticker=None):
 
             holdings_data[account_id] = formatted_positions
 
-        return holdings_data if holdings_data else None
+        return holdings_data
 
     except Exception as e:
-        print(f"Error getting Public holdings: {str(e)}")
-        traceback.print_exc()
-        return None
+        raise RuntimeError(f"Error getting Public holdings: {e}") from e
 
 
 async def get_public_session():
