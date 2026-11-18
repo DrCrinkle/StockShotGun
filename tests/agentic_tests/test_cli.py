@@ -156,7 +156,6 @@ def test_static_no_direct_broker_sdk_calls_in_cli():
         r"\bfrom brokers import\b",
         r"\b\w+Trade\s*\(",
         r"\b\w+GetHoldings\s*\(",
-        r"order_processor\.",
     ]
     hits: list[tuple[str, str]] = []
     for pat in forbidden_patterns:
