@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker, build_broker_mcp_spec
+from execution.in_process import ResolvedBroker, InProcessBroker, resolve_broker
 from brokers import registry
 from enforcement import (
     CircuitOpen,
@@ -18,7 +18,7 @@ from enforcement import (
     OrderSide,
     idempotency_key,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 
 class FakeProvider:
@@ -37,7 +37,7 @@ def core(tmp_path: Path) -> EnforcementCore:
     return make_core(tmp_path)
 
 
-def _fake_spec(name: str = "FakeBroker") -> tuple[BrokerMCPSpec, list[Any]]:
+def _fake_spec(name: str = "FakeBroker") -> tuple[ResolvedBroker, list[Any]]:
     """Build a spec whose trade_fn records calls instead of hitting an SDK.
 
     `account_scoped_trade=True` because these tests place legs at a REAL
@@ -60,12 +60,8 @@ def _fake_spec(name: str = "FakeBroker") -> tuple[BrokerMCPSpec, list[Any]]:
         calls.append(("holdings", ticker))
         return {ticker or "ALL": 0.0}
 
-    spec = BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-        validate_fn=None,
-        account_scoped_trade=True,
+    spec = fake_broker(
+        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped_trade=True
     )
     return spec, calls
 
@@ -155,9 +151,9 @@ def test_health_check_returns_broker_metadata(core: EnforcementCore):
 # placed account-blind — for internally-fanning fns (Fennel) blind placement
 # multiplies orders (N legs x N-account internal loop).
 # --------------------------------------------------------------------------
-def _account_blind_spec(name: str = "BlindBroker") -> tuple[BrokerMCPSpec, list[Any]]:
-    """Like `_fake_spec` but WITHOUT `account_scoped_trade` — the shape every
-    real broker spec has today (build_broker_mcp_spec never sets the flag)."""
+def _account_blind_spec(name: str = "BlindBroker") -> tuple[ResolvedBroker, list[Any]]:
+    """Like `_fake_spec` but WITHOUT `account_scoped_trade` — the shape of
+    every account-blind registry broker."""
     calls: list[Any] = []
 
     async def fake_trade(side: str, qty: float, ticker: str, price: float | None) -> Any:
@@ -167,7 +163,7 @@ def _account_blind_spec(name: str = "BlindBroker") -> tuple[BrokerMCPSpec, list[
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 0.0}
 
-    spec = BrokerMCPSpec(name=name, trade_fn=fake_trade, holdings_fn=fake_holdings)
+    spec = fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
     return spec, calls
 
 
@@ -255,16 +251,16 @@ def test_account_blind_spec_still_places_primary_leg(core: EnforcementCore):
     assert calls and calls[0][0] == "trade"
 
 
-def test_registry_built_specs_are_account_scoped_exactly_when_the_trade_fn_takes_an_account():
-    """`build_broker_mcp_spec` marks a broker account-scoped exactly when its
-    resolved trade fn accepts the `account_id` kwarg. Flipping the flag for a
+def test_registry_specs_are_account_scoped_exactly_when_the_trade_fn_takes_an_account():
+    """A registry broker is marked account-scoped exactly when its resolved
+    trade fn accepts the `account_id` kwarg. Flipping the flag for a
     fn without the kwarg is a TypeError at dispatch; leaving it off for a fn
     that has it routes every account through the blind path; and
     multi_account without account_scoped_trade places N**2 live orders."""
-    for broker_name in registry.all_names():
-        spec = build_broker_mcp_spec(registry.get(broker_name))
+    for spec in registry.BROKERS.values():
+        broker_name = spec.name
         accepts_account_id = "account_id" in inspect.signature(
-            spec.trade_fn
+            resolve_broker(spec).trade_fn
         ).parameters
         assert spec.account_scoped_trade is accepts_account_id, (
             f"{broker_name}: account_scoped_trade={spec.account_scoped_trade} but its "
@@ -283,8 +279,8 @@ def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
     async def empty_holdings(ticker=None):
         return {}
 
-    spec = BrokerMCPSpec(
-        name="FlakyBroker",
+    spec = fake_broker(
+        "FlakyBroker",
         trade_fn=boom,
         holdings_fn=empty_holdings,
         # Places at "acc1" — see _fake_spec's note on account_scoped_trade.
@@ -325,7 +321,7 @@ def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
 # stays in the success path because the CLAUDE.md broker template returns
 # None on success.
 # --------------------------------------------------------------------------
-def _returning_spec(value: Any, name: str = "ReturnBroker") -> BrokerMCPSpec:
+def _returning_spec(value: Any, name: str = "ReturnBroker") -> ResolvedBroker:
     async def fake_trade(
         side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
     ) -> Any:
@@ -334,16 +330,12 @@ def _returning_spec(value: Any, name: str = "ReturnBroker") -> BrokerMCPSpec:
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {}
 
-    return BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-        validate_fn=None,
-        account_scoped_trade=True,
+    return fake_broker(
+        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped_trade=True
     )
 
 
-def _place_live(core: EnforcementCore, spec: BrokerMCPSpec) -> Any:
+def _place_live(core: EnforcementCore, spec: ResolvedBroker) -> Any:
     server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",

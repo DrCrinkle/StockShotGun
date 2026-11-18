@@ -13,14 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import ResolvedBroker, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
 from rsa_domain.ledger import RsaStore
-from harness import holdings_spec, make_core, rsa_router
+from harness import fake_broker, holdings_spec, make_core, rsa_router
 
 
-def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
+def _holdings_spec(name: str, qty_map: dict[str, float]) -> ResolvedBroker:
     # The RSA fixtures record positions under the real account id "acc1" and
     # sell_arrived mints legs from those ids, so the end-to-end sell needs an
     # account-scoped broker. The account-blind dispatch guard is covered in
@@ -189,7 +189,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     assert fake_b_proposal["qty"] == 2.0
 
 
-def _engine(tmp_path: Path, db_path: Path, specs: list[BrokerMCPSpec]) -> ExecutionEngine:
+def _engine(tmp_path: Path, db_path: Path, specs: list[ResolvedBroker]) -> ExecutionEngine:
     core = make_core(tmp_path)
     return rsa_router(
         broker_servers={s.name: InProcessBroker(s, core=core) for s in specs},
@@ -253,7 +253,9 @@ def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path)
     async def no_session(ticker=None):
         return None
 
-    spec = BrokerMCPSpec(name="FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session)
+    spec = fake_broker(
+        "FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session
+    )
     out = asyncio.run(_engine(tmp_path, db_path, [spec]).run_sweep(trade_id, dry_run=False))
 
     [classification] = out["classifications"]

@@ -6,14 +6,14 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import ResolvedBroker, InProcessBroker
 from brokers.registry import enabled_names
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     EnforcementCore,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 EXPECTED_ROUTER_TOOLS = {
     "list_brokers",
@@ -35,7 +35,7 @@ EXPECTED_ROUTER_TOOLS = {
 }
 
 
-def _fake_broker(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
+def _fake_broker(name: str, trade_log: list[Any]) -> ResolvedBroker:
     async def fake_trade(side: str, qty: float, ticker: str, price: float | None) -> Any:
         trade_log.append((name, side, qty, ticker, price))
         return True
@@ -43,11 +43,7 @@ def _fake_broker(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 100.0}
 
-    return BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-    )
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
 @pytest.fixture
@@ -236,11 +232,11 @@ def test_router_partial_failure_isolates_legs(fake_router, core: EnforcementCore
         trade_log.append(("FakeB-boom",))
         raise RuntimeError("FakeB SDK explosion")
 
-    router.broker_servers["FakeB"].spec = BrokerMCPSpec(
-        name="FakeB",
+    router.broker_servers["FakeB"].broker = fake_broker(
+        "FakeB",
         trade_fn=boom,
-        holdings_fn=router.broker_servers["FakeB"].spec.holdings_fn,
-        list_accounts_fn=router.broker_servers["FakeB"].spec.list_accounts_fn,
+        holdings_fn=router.broker_servers["FakeB"].broker.holdings_fn,
+        list_accounts_fn=router.broker_servers["FakeB"].broker.list_accounts_fn,
     )
 
     proposal = asyncio.run(
@@ -292,7 +288,7 @@ def _multi_account_spec(
     log: list[Any],
     *,
     account_scoped_trade: bool = True,
-) -> BrokerMCPSpec:
+) -> ResolvedBroker:
     """Simulates an account-scoped multi-account broker (default, like Fennel
     post-ADR-0006-completion): `account_scoped_trade=True` lets its
     real-account-id legs place, and `fake_trade` accepts the `account_id`
@@ -309,8 +305,8 @@ def _multi_account_spec(
     async def fake_list():
         return accounts
 
-    return BrokerMCPSpec(
-        name=name,
+    return fake_broker(
+        name,
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         list_accounts_fn=fake_list,

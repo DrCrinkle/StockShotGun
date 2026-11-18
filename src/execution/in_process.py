@@ -1,7 +1,7 @@
 """In-process broker runtime.
 
-Each broker is described by a `BrokerMCPSpec` (built from the registry's pure-data
-`BrokerSpec`). `InProcessBroker` wraps the broker's registry-resolved trade and
+Each broker is a `ResolvedBroker`: the registry's pure-data `BrokerSpec` plus
+its resolved functions. `InProcessBroker` wraps the broker's trade and
 holdings functions (which already carry the session lookup and the broker's
 one rate-limit slot, `brokers.registry`) with: (a) enforcement-leg validation
 (intent-binding + token check), (b) per-broker circuit-breaker success/failure
@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from brokers import registry
+from brokers.registry import HoldingsFn, TradeFn, ValidateFn
 from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
 from enforcement import (
     BrokerAccount,
@@ -36,13 +37,6 @@ from execution.ports import PlaceResult
 from execution.redaction import strip_credentials
 from execution.telemetry import logged_tool
 
-# Blind shape: (side, qty, ticker, price), the contract every trade fn satisfies.
-# Account-scoped trade fns (spec.account_scoped_trade=True) ADDITIONALLY accept
-# an `account_id: str` keyword; `place_at_broker` passes it only when the flag
-# is set, so this alias undersells their real signature.
-TradeFn = Callable[[str, float, str, float | None], Awaitable[Any]]
-HoldingsFn = Callable[[str | None], Awaitable[Any]]
-ValidateFn = Callable[[str, float, str, float | None], Awaitable[Any]]
 ListAccountsFn = Callable[[], Awaitable[list[str]]]
 
 
@@ -85,8 +79,8 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
 
 
 def make_session_accounts_fn(broker_name: str) -> ListAccountsFn:
-    """Build a `list_accounts_fn` closure bound to a broker name. Use in a
-    broker SPEC: `list_accounts_fn=make_session_accounts_fn("Fennel")`.
+    """Build a `list_accounts_fn` closure bound to a broker name;
+    `resolve_broker` gives one to every `multi_account` broker.
 
     The closure reads the broker's session (logging in once if needed)
     at every call, so account changes between sessions (e.g., a new IRA
@@ -100,42 +94,29 @@ def make_session_accounts_fn(broker_name: str) -> ListAccountsFn:
 
 
 @dataclass(frozen=True)
-class BrokerMCPSpec:
-    """Per-broker runtime configuration.
+class ResolvedBroker:
+    """One broker ready to call: its registry `BrokerSpec`, the one place its
+    name and flags live, plus the functions resolved from that spec."""
 
-    Built from the registry's pure-data `BrokerSpec` via `build_broker_mcp_spec`
-    — resolving the function refs imports only that broker's module.
-    """
-
-    name: str
+    spec: registry.BrokerSpec
+    # Account-scoped trade fns (spec.account_scoped_trade) also accept an
+    # `account_id` keyword, which `TradeFn` does not express.
     trade_fn: TradeFn
     holdings_fn: HoldingsFn
     validate_fn: ValidateFn | None = None
     list_accounts_fn: ListAccountsFn = _default_single_account
-    requires_mfa: bool = False
-    supports_fractional: bool = False
-    # Mirrors the registry's BrokerSpec flags (see brokers/registry.py for the
-    # contract). When account_scoped_trade is False, place_at_broker refuses a
-    # leg carrying a real account id rather than dispatch it account-blind.
-    account_scoped_trade: bool = False
-    multi_account: bool = False
-    rate_limit: float = 10.0
-    notes: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
 
 
-def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
-    """Build the runtime ``BrokerMCPSpec`` from a pure-data registry ``BrokerSpec``.
-
-    Resolving the function refs imports the broker module — so building one
-    spec imports only that broker, not all thirteen. The registry's
-    ``multi_account`` flag maps to the session-manager-backed account discovery
-    closure; everyone else fans out a single blind leg.
-
-    ``account_scoped_trade``, ``multi_account`` and ``rate_limit`` thread straight
-    through from the registry spec.
-    """
-    return BrokerMCPSpec(
-        name=spec.name,
+def resolve_broker(spec: registry.BrokerSpec) -> ResolvedBroker:
+    """Resolve a registry `BrokerSpec`'s functions, importing only that
+    broker's module. A `multi_account` broker discovers its accounts from its
+    session; every other broker fans out one blind leg."""
+    return ResolvedBroker(
+        spec=spec,
         trade_fn=registry.resolve_trade(spec.name),
         holdings_fn=registry.resolve_holdings(spec.name),
         validate_fn=registry.resolve_validate(spec.name),
@@ -144,12 +125,6 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
             if spec.multi_account
             else _default_single_account
         ),
-        account_scoped_trade=spec.account_scoped_trade,
-        multi_account=spec.multi_account,
-        rate_limit=spec.rate_limit,
-        requires_mfa=spec.requires_mfa,
-        supports_fractional=spec.supports_fractional,
-        notes=spec.notes,
     )
 
 
@@ -159,13 +134,17 @@ class InProcessBroker:
     The FastMCP/stdio transport that exposes it as MCP tools lives in
     `agentic/_base.py`."""
 
-    def __init__(self, spec: BrokerMCPSpec, core: EnforcementCore | None = None):
-        self.spec = spec
+    def __init__(self, broker: ResolvedBroker, core: EnforcementCore | None = None):
+        self.broker = broker
         self.core = core or EnforcementCore.from_default_paths()
 
     @property
+    def name(self) -> str:
+        return self.broker.name
+
+    @property
     def account_scoped_trade(self) -> bool:
-        return self.spec.account_scoped_trade
+        return self.broker.spec.account_scoped_trade
 
     @logged_tool(tool="health_check")
     async def health_check(self) -> dict[str, Any]:
@@ -173,34 +152,34 @@ class InProcessBroker:
 
         Read-only. The engine calls this when populating `list_brokers()`.
         """
-        breaker_open = self.core.breaker.is_open(self.spec.name)
+        breaker_open = self.core.breaker.is_open(self.name)
         return {
-            "broker": self.spec.name,
+            "broker": self.name,
             "ok": not breaker_open,
             "breaker_open": breaker_open,
-            "requires_mfa": self.spec.requires_mfa,
-            "supports_fractional": self.spec.supports_fractional,
-            "notes": self.spec.notes,
+            "requires_mfa": self.broker.spec.requires_mfa,
+            "supports_fractional": self.broker.spec.supports_fractional,
+            "notes": self.broker.spec.notes,
         }
 
     @logged_tool(tool="get_holdings_at_broker")
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
         # ISC-16: every holdings read, whichever surface asked, leaves with
         # credential-shaped keys scrubbed from the broker SDK payload.
-        return strip_credentials(await self.spec.holdings_fn(ticker))
+        return strip_credentials(await self.broker.holdings_fn(ticker))
 
     @logged_tool(tool="list_accounts_at_broker")
     async def list_accounts_at_broker(self) -> list[str]:
         """Return the account_ids this broker exposes for fan-out.
 
-        Single-account brokers return the blind placeholder (the default). Multi-account
-        brokers override by supplying a `list_accounts_fn` in their SPEC, and
-        must yield real ids — see AccountDiscoveryError.
+        Single-account brokers return the blind placeholder (the default).
+        Multi-account brokers read theirs from the session and must yield real
+        ids — see AccountDiscoveryError.
         """
-        accounts = await self.spec.list_accounts_fn()
-        if self.spec.multi_account and all(is_blind(a) for a in accounts):
+        accounts = await self.broker.list_accounts_fn()
+        if self.broker.spec.multi_account and all(is_blind(a) for a in accounts):
             raise AccountDiscoveryError(
-                f"{self.spec.name}: spec sets multi_account=True but account "
+                f"{self.name}: spec sets multi_account=True but account "
                 f"discovery returned {accounts!r}. Its session initializer must "
                 "populate real session['account_ids'] before the flags flip."
             )
@@ -239,16 +218,16 @@ class InProcessBroker:
         # account PER LEG — N accounts x N legs = N^2 live orders. Fail the leg
         # loudly instead. Applies to dry-run legs too so rehearsals predict
         # live behavior.
-        if not is_blind(account_id) and not self.spec.account_scoped_trade:
+        if not is_blind(account_id) and not self.broker.spec.account_scoped_trade:
             return PlaceResult(
                 ok=False,
-                broker=self.spec.name,
+                broker=self.name,
                 account_id=account_id,
                 idempotency_key="",
                 dry_run=dry_run,
                 reason="account_scoped_dispatch_unsupported",
                 detail=(
-                    f"{self.spec.name}'s trade fn is account-blind (no account "
+                    f"{self.name}'s trade fn is account-blind (no account "
                     f"parameter); refusing to place leg for account "
                     f"{account_id!r} — it would dispatch to the broker's "
                     f"default/all accounts, not this one"
@@ -258,11 +237,11 @@ class InProcessBroker:
             ticker=ticker,
             side=OrderSide(side),
             qty=qty,
-            targets=(BrokerAccount(self.spec.name, account_id),),
+            targets=(BrokerAccount(self.name, account_id),),
             price=price,
             dry_run=dry_run,
         )
-        leg = BrokerAccount(self.spec.name, account_id)
+        leg = BrokerAccount(self.name, account_id)
         try:
             decision, _consumed = self.core.gate_execute_leg(
                 leg_token=confirmation_token,
@@ -272,7 +251,7 @@ class InProcessBroker:
         except GateError as e:
             return PlaceResult(
                 ok=False,
-                broker=self.spec.name,
+                broker=self.name,
                 account_id=account_id,
                 idempotency_key="",
                 dry_run=dry_run,
@@ -292,7 +271,7 @@ class InProcessBroker:
             )
             return PlaceResult(
                 ok=True,
-                broker=self.spec.name,
+                broker=self.name,
                 account_id=account_id,
                 idempotency_key=idem,
                 dry_run=True,
@@ -302,15 +281,15 @@ class InProcessBroker:
         try:
             # Pass this leg's account_id ONLY when the spec declares its trade
             # fn accepts it; account-blind trade fns are never called with it.
-            if self.spec.account_scoped_trade:
+            if self.broker.spec.account_scoped_trade:
                 # `TradeFn` is typed as the blind 4-arg shape; account-scoped
                 # fns accept `account_id` by convention, and this is the one
                 # call site that relies on it, gated on the spec flag.
-                trade_result = await self.spec.trade_fn(  # type: ignore[call-arg]
+                trade_result = await self.broker.trade_fn(  # type: ignore[call-arg]
                     side, qty, ticker, price, account_id=account_id
                 )
             else:
-                trade_result = await self.spec.trade_fn(side, qty, ticker, price)
+                trade_result = await self.broker.trade_fn(side, qty, ticker, price)
         except Exception as e:  # SDK exceptions vary widely — surface as a leg-failure
             self.core.record_leg_outcome(
                 token=confirmation_token,
@@ -323,7 +302,7 @@ class InProcessBroker:
             )
             return PlaceResult(
                 ok=False,
-                broker=self.spec.name,
+                broker=self.name,
                 account_id=account_id,
                 idempotency_key=idem,
                 dry_run=False,
@@ -348,13 +327,13 @@ class InProcessBroker:
             )
             return PlaceResult(
                 ok=False,
-                broker=self.spec.name,
+                broker=self.name,
                 account_id=account_id,
                 idempotency_key=idem,
                 dry_run=False,
                 reason="broker_reported_failure",
                 detail=(
-                    f"{self.spec.name} trade fn returned "
+                    f"{self.name} trade fn returned "
                     f"{trade_result if trade_result in (False, None) else type(trade_result).__name__}"
                     " (order not placed)"
                 ),
@@ -370,7 +349,7 @@ class InProcessBroker:
         )
         return PlaceResult(
             ok=True,
-            broker=self.spec.name,
+            broker=self.name,
             account_id=account_id,
             idempotency_key=idem,
             dry_run=False,

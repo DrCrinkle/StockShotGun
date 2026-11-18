@@ -12,16 +12,15 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from execution.in_process import (
     AccountDiscoveryError,
-    BrokerMCPSpec,
+    ResolvedBroker,
     InProcessBroker,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 
 async def _placeholder_trade(side, qty, ticker, price):
@@ -32,19 +31,15 @@ async def _placeholder_holdings(ticker=None):
     raise NotImplementedError("not exercised by these tests")
 
 
-def _spec(**overrides) -> BrokerMCPSpec:
-    """A minimal BrokerMCPSpec for the two flags under test.
-
-    `BrokerMCPSpec` (src/execution/in_process.py) is the runtime spec
-    `InProcessBroker` consumes — distinct from the registry's pure-data
-    `BrokerSpec`. Its only mandatory fields are `name`, `trade_fn`,
-    `holdings_fn`; everything else, including `multi_account` and
-    `list_accounts_fn`, defaults.
-    """
-    base = BrokerMCPSpec(
-        name="Test", trade_fn=_placeholder_trade, holdings_fn=_placeholder_holdings
+def _spec(name: str = "Test", **overrides) -> ResolvedBroker:
+    """A broker whose trade and holdings are never exercised; `overrides`
+    sets the flags under test and `list_accounts_fn`."""
+    return fake_broker(
+        name,
+        trade_fn=_placeholder_trade,
+        holdings_fn=_placeholder_holdings,
+        **overrides,
     )
-    return replace(base, **overrides)
 
 
 class AccountDiscoveryGuardTest(unittest.TestCase):
@@ -212,11 +207,11 @@ from execution.engine import (
 
 class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
     """`reject_untargetable_brokers`'s set of account-scoped broker names comes
-    from `BrokerPort.account_scoped_trade`, never `.spec`:
-    `SubprocessBrokerProxy` has no `.spec`, so a reach-through would raise
+    from `BrokerPort.account_scoped_trade`, never `.broker`:
+    `SubprocessBrokerProxy` has no `.broker`, so a reach-through would raise
     `AttributeError` under subprocess wiring instead of the intended
     `AccountTargetError`. `_FakeBrokerServer` below is deliberately
-    `.spec`-less, the shape a `SubprocessBrokerProxy` presents."""
+    `.broker`-less, the shape a `SubprocessBrokerProxy` presents."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

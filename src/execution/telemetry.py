@@ -188,7 +188,7 @@ def logged_tool(
                 record = {
                     "ts": datetime.now(UTC).isoformat(),
                     "tool": tool,
-                    "broker": getattr(getattr(args[0], "spec", None), "name", None)
+                    "broker": getattr(getattr(args[0], "broker", None), "name", None)
                     if args
                     else None,
                     "args": {"positional": pos_dump, "kwargs": kw_dump},

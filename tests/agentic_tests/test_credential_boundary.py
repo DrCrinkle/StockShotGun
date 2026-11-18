@@ -29,14 +29,14 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import ResolvedBroker, InProcessBroker
 from agentic._base import build_fastmcp_server
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     EnforcementCore,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENTIC_DIR = ROOT / "src" / "agentic"
@@ -147,7 +147,7 @@ def test_static_no_raw_sql_in_agentic_source():
     )
 
 
-def _credential_leaking_spec(name: str) -> BrokerMCPSpec:
+def _credential_leaking_spec(name: str) -> ResolvedBroker:
     """A SPEC whose async functions return credential-shaped payloads. The
     tests confirm the agentic layer never PROPAGATES these into MCP-tool
     responses — the response shapes must come from the agentic boundary, not
@@ -171,9 +171,7 @@ def _credential_leaking_spec(name: str) -> BrokerMCPSpec:
             "refresh_token": "FAKE_REFRESH",
         }
 
-    return BrokerMCPSpec(
-        name=name, trade_fn=fake_trade, holdings_fn=fake_holdings
-    )
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
 def _serialize(obj: Any) -> str:

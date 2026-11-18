@@ -14,25 +14,23 @@ from typing import Any, Iterator
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import ResolvedBroker, InProcessBroker
 from execution.telemetry import configure_telemetry_log, reset_telemetry_log
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import (
     EnforcementCore,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 
-def _fake_spec(name: str) -> BrokerMCPSpec:
+def _fake_spec(name: str) -> ResolvedBroker:
     async def fake_trade(side, qty, ticker, price):
         return True
 
     async def fake_holdings(ticker=None):
         return {ticker or "ALL": 0.0}
 
-    return BrokerMCPSpec(
-        name=name, trade_fn=fake_trade, holdings_fn=fake_holdings
-    )
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
 @pytest.fixture

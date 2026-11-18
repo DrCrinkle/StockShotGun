@@ -15,7 +15,7 @@ from brokers import registry
 from brokers.session_manager import session_manager
 from execution.in_process import (
     InProcessBroker,
-    build_broker_mcp_spec,
+    resolve_broker,
     make_session_accounts_fn,
     session_manager_accounts,
 )
@@ -76,7 +76,7 @@ def test_make_session_accounts_fn_rereads_the_session_on_every_call(sessions):
 def _discovered_accounts(broker: str, tmp_path) -> list[str]:
     spec = registry.get(broker)
     assert spec is not None
-    server = InProcessBroker(build_broker_mcp_spec(spec), core=make_core(tmp_path))
+    server = InProcessBroker(resolve_broker(spec), core=make_core(tmp_path))
     return asyncio.run(server.list_accounts_at_broker())
 
 

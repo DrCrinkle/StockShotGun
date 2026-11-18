@@ -17,13 +17,13 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import ResolvedBroker, InProcessBroker
 from agentic.cli import run as cli_run
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from harness import make_core
+from harness import fake_broker, make_core
 
 
-def _fake_spec(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
+def _fake_spec(name: str, trade_log: list[Any]) -> ResolvedBroker:
     async def fake_trade(side, qty, ticker, price):
         trade_log.append((name, side, qty, ticker, price))
         return True
@@ -31,9 +31,7 @@ def _fake_spec(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
     async def fake_holdings(ticker=None):
         return {ticker or "ALL": 0.0}
 
-    return BrokerMCPSpec(
-        name=name, trade_fn=fake_trade, holdings_fn=fake_holdings
-    )
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
 @pytest.fixture

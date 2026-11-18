@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-from execution.in_process import build_broker_mcp_spec
+from execution.in_process import resolve_broker
 from agentic._base import run_stdio
 from brokers import registry
 
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"known brokers: {known}", file=sys.stderr)
         return 2
 
-    run_stdio(build_broker_mcp_spec(spec))
+    run_stdio(resolve_broker(spec))
     return 0
 
 

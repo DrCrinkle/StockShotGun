@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec
+from execution.in_process import ResolvedBroker
 from agentic._base import build_fastmcp_server
 from enforcement import (
     BrokerAccount,
@@ -15,7 +15,7 @@ from enforcement import (
     OrderIntent,
     OrderSide,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 EXPECTED_TOOLS = {
     "place_at_broker",
@@ -25,7 +25,7 @@ EXPECTED_TOOLS = {
 }
 
 
-def _fake_spec() -> BrokerMCPSpec:
+def _fake_spec() -> ResolvedBroker:
     async def fake_trade(
         side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
     ) -> Any:
@@ -40,8 +40,8 @@ def _fake_spec() -> BrokerMCPSpec:
     # the `account_id` keyword `place_at_broker` passes when the flag is set.
     # The account-blind dispatch guard (final-review C1) is covered in
     # tests/agentic_tests/test_broker_mcp_server.py.
-    return BrokerMCPSpec(
-        name="FakeBroker",
+    return fake_broker(
+        "FakeBroker",
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         account_scoped_trade=True,
