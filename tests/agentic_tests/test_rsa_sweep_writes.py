@@ -17,7 +17,7 @@ from execution.in_process import ResolvedBroker, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
 from rsa_domain.ledger import RsaStore
-from harness import fake_broker, holdings_spec, make_core, rsa_router
+from harness import fake_broker, holdings_spec, make_core, rsa_router, seed_trade
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> ResolvedBroker:
@@ -31,19 +31,13 @@ def _holdings_spec(name: str, qty_map: dict[str, float]) -> ResolvedBroker:
 @pytest.fixture
 def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
     db_path = tmp_path / "automation.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(
-        ticker="TSLA",
-        split_ratio="1:25",
+    trade_id, _ = seed_trade(
+        db_path,
+        "TSLA",
+        "1:25",
+        [("FakeA", "acc1", 100), ("FakeB", "acc1", 100)],
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
-    store.add_position(
-        trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=100
-    )
-    store.add_position(
-        trade_id=trade_id, broker="FakeB", account_id="acc1", pre_split_qty=100
-    )
-    store.close()
 
     core = make_core(tmp_path)
     # Both brokers report 4 shares post-split (1:25 of 100) → both ARRIVED
@@ -117,12 +111,7 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
     tmp_path: Path
 ):
     db_path = tmp_path / "nothing.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(ticker="WAIT", split_ratio="1:25")
-    store.add_position(
-        trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=100
-    )
-    store.close()
+    trade_id, _ = seed_trade(db_path, "WAIT", "1:25", [("FakeA", "acc1", 100)])
 
     core = make_core(tmp_path)
     # FakeA still holds pre-split qty → AWAITING_SPLIT, not arrived
@@ -144,19 +133,13 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     """v0.4 — different observed quantities across arrived legs now produce
     one proposal per qty group, not a wholesale rejection."""
     db_path = tmp_path / "het.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(
-        ticker="HET",
-        split_ratio="1:25",
+    trade_id, _ = seed_trade(
+        db_path,
+        "HET",
+        "1:25",
+        [("FakeA", "acc1", 100), ("FakeB", "acc1", 50)],
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
-    store.add_position(
-        trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=100
-    )
-    store.add_position(
-        trade_id=trade_id, broker="FakeB", account_id="acc1", pre_split_qty=50
-    )
-    store.close()
 
     core = make_core(tmp_path)
     # FakeA: 4 shares (100/25), FakeB: 2 shares (50/25) — both arrived, diff qtys
@@ -207,10 +190,7 @@ def test_sell_arrived_reports_but_does_not_propose_a_temporary_symbol_share(
     freeze list matches the exact ticker, so a sell under `AREBD` would slip
     past a freeze on `AREB`. It is reported as not proposed instead."""
     db_path = tmp_path / "d.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(ticker="AREB", split_ratio="1:25")
-    store.add_position(trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=25)
-    store.close()
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("FakeA", "acc1", 25)])
     router = _engine(tmp_path, db_path, [_holdings_spec("FakeA", {"AREBD": 1.0})])
 
     sweep = asyncio.run(router.run_sweep(trade_id))
@@ -245,10 +225,7 @@ def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path)
     """No session is not "processing": nothing was read, so nothing is
     recorded and the summary counts it as skipped."""
     db_path = tmp_path / "s.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(ticker="AREB", split_ratio="1:25")
-    store.add_position(trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=25)
-    store.close()
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("FakeA", "acc1", 25)])
 
     async def no_session(ticker=None):
         return None

@@ -1,16 +1,10 @@
-"""record_rsa_trade — closes the agent trade-capture gap (spec Task 1 of
+"""record_rsa_trade — the MCP router's ledger write for a buy an agent made
+through `propose_order`/`execute_order` (spec Task 1 of
 specs/rsa-agent-operator-plan.md).
 
 `run_sweep` and `sell_arrived` key off `rsa_trades`/`rsa_positions` rows.
-Nothing in this repo's production code creates those rows today (confirmed:
-`cli/trade.py`, `cli/batch.py`, `cli/automate.py` never call
-`RsaStore.create_trade`/`add_position` — only tests exercise the store
-directly; the legacy `sweep --from-trade` CLI only *reads* an existing trade
-via `load_trade_for_sweep`). `record_rsa_trade` is therefore the first
-production writer of these tables — for buys made through
-`propose_order`/`execute_order` (agent or otherwise) — using the exact row
-shape `RsaStore.create_trade`/`add_position` define and
-`load_trade_for_sweep`/`run_sweep` already consume.
+This tool and the order-submission flow's `record_buy` both write them
+through `RsaService.record_trade`.
 """
 
 from __future__ import annotations
@@ -96,7 +90,7 @@ def test_happy_path_creates_trade_and_positions(router_and_db):
 
     store = RsaStore(str(db_path))
     trade_row = store.get_trade(out["trade_id"])
-    positions = store.get_raw_positions(out["trade_id"])
+    positions = store.list_positions(out["trade_id"])
     store.close()
 
     assert trade_row["ticker"] == "AREB"
@@ -168,7 +162,7 @@ def test_failed_legs_excluded_from_positions(router_and_db):
     assert out["position_count"] == 2
 
     store = RsaStore(str(db_path))
-    positions = store.get_raw_positions(out["trade_id"])
+    positions = store.list_positions(out["trade_id"])
     store.close()
     brokers = {p["broker"] for p in positions}
     assert brokers == {"Fennel", "Public"}
@@ -231,7 +225,7 @@ def test_second_buy_after_first_trade_fully_sold_is_not_a_duplicate(
     assert first["ok"] is True
 
     store = RsaStore(str(db_path))
-    positions = store.get_raw_positions(first["trade_id"])
+    positions = store.list_positions(first["trade_id"])
     # A position needs a sweep_state row before it can be marked sold
     # (mark_sold only UPDATEs an existing row) — mirrors the real
     # run_sweep -> sell_arrived -> mark_sold lifecycle.
@@ -321,7 +315,7 @@ def test_whole_number_float_qty_is_accepted(router_and_db):
 
     assert out["ok"] is True
     store = RsaStore(str(db_path))
-    positions = store.get_raw_positions(out["trade_id"])
+    positions = store.list_positions(out["trade_id"])
     store.close()
     assert positions[0]["pre_split_qty"] == 2
 
@@ -341,7 +335,7 @@ def test_partially_sold_same_key_trade_is_still_a_duplicate(router_and_db):
     assert first["ok"] is True
 
     store = RsaStore(str(db_path))
-    positions = store.get_raw_positions(first["trade_id"])
+    positions = store.list_positions(first["trade_id"])
     # Sell only ONE of the two positions — the trade is partially sold,
     # not fully sold, so it must remain OPEN for duplicate-blocking purposes.
     store.record_sweep(

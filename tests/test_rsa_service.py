@@ -8,6 +8,7 @@ from datetime import date, datetime
 
 import pytest
 
+from harness import seed_trade
 from rsa_domain.ledger import RsaStore
 from rsa_domain.service import InvalidSplitRatio, RsaService, SignalSource
 from rsa_domain.signals import nasdaq
@@ -59,11 +60,7 @@ TODAY = date(2026, 7, 1)
 
 
 def _ledger(db_path, ratio="1:25", expected="2026-06-01", positions=()):
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade("AREB", ratio, expected_split_date=expected)
-    ids = [store.add_position(trade_id, broker, account, qty) for broker, account, qty in positions]
-    store.close()
-    return trade_id, ids
+    return seed_trade(db_path, "AREB", ratio, list(positions), expected_split_date=expected)
 
 
 def _reader(holdings_by_broker, calls=None):

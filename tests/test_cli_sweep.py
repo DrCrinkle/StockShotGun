@@ -16,6 +16,7 @@ import pytest
 
 import cli.sweep as sweep_mod
 from cli_runtime import CliRuntimeError, ExitCode
+from harness import seed_trade
 from rsa_domain.ledger import RsaStore
 from rsa_domain.sweep import BrokerNotRegistered
 
@@ -167,10 +168,9 @@ def test_invalid_ratio_is_rejected(tmp_path, brokers):
 
 def test_from_trade_sweeps_the_ledger_and_records_what_it_saw(tmp_path, brokers):
     db_path = tmp_path / "db.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade("AREB", "1:25", expected_split_date="2026-01-01")
-    position_id = store.add_position(trade_id, "Fennel", "A1", 3)
-    store.close()
+    trade_id, (position_id,) = seed_trade(
+        db_path, "AREB", "1:25", [("Fennel", "A1", 3)], expected_split_date="2026-01-01"
+    )
 
     exit_code, data = _sweep(
         _args(db_path, ticker=None, ratio=None, pre_qty=1, broker=None, from_trade=trade_id)
@@ -198,11 +198,13 @@ def test_from_trade_sweeps_every_position_as_the_ledger_records_it(tmp_path, bro
     # matched it and silently recorded nothing. Different pre-split quantities
     # are swept per position (they used to be refused).
     db_path = tmp_path / "db.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade("AREB", "1:25", expected_split_date="2026-01-01")
-    blind = store.add_position(trade_id, "Fennel", "primary", 3)
-    skipped = store.add_position(trade_id, "Tradier", "T1", 5)
-    store.close()
+    trade_id, (blind, skipped) = seed_trade(
+        db_path,
+        "AREB",
+        "1:25",
+        [("Fennel", "primary", 3), ("Tradier", "T1", 5)],
+        expected_split_date="2026-01-01",
+    )
 
     exit_code, data = _sweep(
         _args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id)
@@ -222,10 +224,7 @@ def test_from_trade_sweeps_every_position_as_the_ledger_records_it(tmp_path, bro
 
 def test_a_mock_from_trade_sweep_records_nothing(tmp_path):
     db_path = tmp_path / "db.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade("AREB", "1:25")
-    store.add_position(trade_id, "Fennel", "primary", 3)
-    store.close()
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("Fennel", "primary", 3)])
 
     exit_code, data = _sweep(
         _args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id), mock=True
@@ -259,9 +258,7 @@ def test_a_broker_the_reader_cannot_read_is_reported_under_its_own_name(tmp_path
 
 def test_from_trade_with_no_positions_is_invalid_args(tmp_path, brokers):
     db_path = tmp_path / "db.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade("AREB", "1:25")
-    store.close()
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [])
     with pytest.raises(CliRuntimeError) as excinfo:
         _sweep(_args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id))
     assert excinfo.value.exit_code == ExitCode.INVALID_ARGS

@@ -17,28 +17,21 @@ import pytest
 from execution.in_process import InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
-from rsa_domain.ledger import RsaStore
-from harness import holdings_spec, make_core, rsa_router
+from harness import holdings_spec, make_core, rsa_router, seed_trade
 
 
 @pytest.fixture
 def rsa_db(tmp_path: Path) -> tuple[Path, int, list[int]]:
     """Seed an RsaStore with a TSLA 1:25 trade across 2 brokers, 100 shares each."""
     db_path = tmp_path / "automation.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(
-        ticker="TSLA",
-        split_ratio="1:25",
+    trade_id, position_ids = seed_trade(
+        db_path,
+        "TSLA",
+        "1:25",
+        [("FakeA", "acc1", 100), ("FakeB", "acc1", 100)],
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
-    pos_a = store.add_position(
-        trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=100
-    )
-    pos_b = store.add_position(
-        trade_id=trade_id, broker="FakeB", account_id="acc1", pre_split_qty=100
-    )
-    store.close()
-    return db_path, trade_id, [pos_a, pos_b]
+    return db_path, trade_id, position_ids
 
 
 @pytest.fixture
@@ -122,17 +115,14 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
     upgrades to SHARE_ARRIVED.
     """
     db_path = tmp_path / "amb.sqlite3"
-    store = RsaStore(str(db_path))
     # 1:1 split → expected_post == pre_split → observed==pre==expected → AMBIGUOUS
-    trade_id = store.create_trade(
-        ticker="AMB",
-        split_ratio="1:1",
+    trade_id, _ = seed_trade(
+        db_path,
+        "AMB",
+        "1:1",
+        [("FakeA", "acc1", 10)],
         expected_split_date=(date.today() - timedelta(days=365)).isoformat(),
     )
-    store.add_position(
-        trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=10
-    )
-    store.close()
 
     core = make_core(tmp_path)
     spec = holdings_spec("FakeA", {"AMB": 10.0})
@@ -167,12 +157,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
     must surface as an error in classifications, not blow up the sweep."""
     db_path, _, _ = rsa_db
     # Add a stranded position for a non-registered broker
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(ticker="GME", split_ratio="1:10")
-    store.add_position(
-        trade_id=trade_id, broker="GhostBroker", account_id="x", pre_split_qty=50
-    )
-    store.close()
+    trade_id, _ = seed_trade(db_path, "GME", "1:10", [("GhostBroker", "x", 50)])
 
     core = make_core(tmp_path)
     router = rsa_router(

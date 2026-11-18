@@ -24,6 +24,7 @@ from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from enforcement import GateError
+from harness import rows
 from execution.ports import ExecutionResult, PlaceResult
 from rsa_domain.recap import AutomationRecapStore
 
@@ -396,9 +397,7 @@ def test_automate_stores_every_recap_tier(tmp_path, db):
         "new_research": 1,
         "new_tba": 1,
     }
-    store = AutomationRecapStore(db)
-    assert [r["ticker"] for r in store.get_active_research_signals()] == ["ABCD"]
-    assert [(r["ticker"], r["ratio"]) for r in store.get_active_tba_candidates()] == [
-        ("ENZN", "1:100")
-    ]
-    store.close()
+    research = rows(db, "SELECT ticker FROM research_signals WHERE status = 'active'")
+    tba = rows(db, "SELECT ticker, ratio FROM tba_candidates WHERE status = 'active'")
+    assert [r["ticker"] for r in research] == ["ABCD"]
+    assert [(r["ticker"], r["ratio"]) for r in tba] == [("ENZN", "1:100")]
