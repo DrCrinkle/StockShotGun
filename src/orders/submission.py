@@ -21,7 +21,7 @@ from typing import Any
 
 from brokers.accounts import is_blind
 from enforcement import GateError
-from execution.engine import AccountTargetError
+from execution.engine import AccountTargetError, NoBrokerDiscovered
 from execution.ports import ExecutionResult, PlaceResult
 from orders.rsa_reader import ledger_reader
 from rsa_domain.service import RsaService, TradeRefused
@@ -394,8 +394,9 @@ async def propose_orders(
 ) -> list[OrderOutcome]:
     """The first half of the flow: initialize every broker's session, run
     each broker's pre-flight check, and propose every order that has a broker
-    left. Nothing executes; an outcome whose `proposal` is None was dropped
-    at pre-flight.
+    left. Nothing executes; an outcome whose `proposal` is None was dropped:
+    every broker failed pre-flight (`validation_skipped`) or sat out account
+    discovery (`discovery_skipped`).
 
     Raises `OrderRefused` when the gate refuses any order.
     """
@@ -446,9 +447,14 @@ async def propose_orders(
                 dry_run=dry_run,
                 accounts=accounts or None,
             )
+        except NoBrokerDiscovered as nothing_left:
+            # Dropped like an order every broker failed pre-flight on: the
+            # run's other orders still execute.
+            outcome.discovery_skipped = [Skip(b, d) for b, d in nothing_left.skips]
         except (GateError, AccountTargetError) as refused:
             raise OrderRefused(order, refused) from refused
-        outcome.discovery_skipped = _discovery_skips(outcome.proposal)
+        else:
+            outcome.discovery_skipped = _discovery_skips(outcome.proposal)
         for skip in outcome.discovery_skipped:
             say(f"[discovery] ⚠ {skip.broker} skipped for {order.label}: {skip.reason}")
     return outcomes

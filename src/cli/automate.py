@@ -465,6 +465,7 @@ async def _automate(
             generated_orders=len(orders),
             results=results,
             validation_skipped=validation_skipped,
+            discovery_skipped=[s.as_dict() for s in submission.discovery_skipped],
         )
     return exit_code, envelope(
         dry_run=submission.dry_run,

@@ -373,6 +373,36 @@ class FilterAccountsBySelectionTest(unittest.TestCase):
         )
 
 
+class ProposeOrderWithNoBrokerDiscoveredTest(unittest.TestCase):
+    """Every broker sat out discovery: a gate refusal of its own, carrying
+    each broker's reason, so the submission flow can drop the order and any
+    other caller still reads it as a refusal."""
+
+    def test_every_broker_failing_discovery_raises_no_broker_discovered(self):
+        from enforcement import GateError
+        from execution.engine import NoBrokerDiscovered
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        engine = ExecutionEngine(
+            broker_servers={
+                "Flaky": _FakeBrokerServer("Flaky", raises=RuntimeError("network blip")),
+                "Test": _FakeBrokerServer("Test", raises=AccountDiscoveryError("no ids")),
+            },
+            core=make_core(Path(tmp.name)),
+            provider=PermissiveAccountStatusProvider(),
+        )
+        with self.assertRaises(NoBrokerDiscovered) as ctx:
+            asyncio.run(
+                engine.propose_order(ticker="TSLA", qty=1, side="buy", brokers=["Flaky", "Test"])
+            )
+        self.assertIsInstance(ctx.exception, GateError)
+        self.assertEqual(ctx.exception.reason, "account_discovery_failed")
+        self.assertEqual(
+            ctx.exception.skips, [("Flaky", "RuntimeError: network blip"), ("Test", "no ids")]
+        )
+
+
 class ProposeOrderDropsTheSelectionOfASkippedBrokerTest(unittest.TestCase):
     """A broker that sat out account discovery is reported as a discovery
     skip, like any other; its `--account` selection does not turn that into a

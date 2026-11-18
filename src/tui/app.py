@@ -290,7 +290,7 @@ def run_tui():
             )
             if not submission.proposed:
                 response_box.add_response(
-                    "All brokers failed pre-flight validation; nothing to execute",
+                    "All brokers failed pre-flight validation or account discovery; nothing to execute",
                     force_redraw=True,
                 )
             else:

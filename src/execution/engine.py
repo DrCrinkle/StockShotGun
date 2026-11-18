@@ -71,6 +71,23 @@ class AccountTargetError(ValueError):
     """
 
 
+class NoBrokerDiscovered(GateError):
+    """Every broker in the order sat out account discovery, so there is no
+    target to propose to. `skips` is each broker's `(broker, detail)`, as
+    `propose` reports discovery skips. A refusal like any gate refusal to a
+    caller that does not tell it apart; the order-submission flow drops the
+    order instead, so one broker's failed discovery cannot stop a run."""
+
+    reason = "account_discovery_failed"
+
+    def __init__(self, skips: list[tuple[str, str]]) -> None:
+        self.skips = skips
+        super().__init__(
+            "every broker sat out account discovery: "
+            + "; ".join(f"{broker}: {detail}" for broker, detail in skips)
+        )
+
+
 class UnknownAccountError(AccountTargetError):
     """The selection named accounts discovery did not list at a broker that
     is in the order and was discovered: the broker no longer lists them (or
@@ -451,6 +468,8 @@ class ExecutionEngine:
         itself a logged tool (the router's `sell_arrived`)."""
         names = self._resolve_brokers(brokers)
         accounts_by_broker, discovery_skips = await self._discover_accounts(names)
+        if names and not accounts_by_broker:
+            raise NoBrokerDiscovered(discovery_skips)
         reject_untargetable_brokers(
             accounts,
             {n for n in names if self.broker_servers[n].account_scoped_trade},

@@ -199,12 +199,14 @@ async def _cmd_propose(engine: ExecutionEngine, args: argparse.Namespace) -> Res
     )
     skipped = [s.as_dict() for s in outcome.validation_skipped]
     if outcome.proposal is None:
+        undiscovered = [s.as_dict() for s in outcome.discovery_skipped]
         return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(
             {
                 "ok": False,
-                "reason": "preflight_failed",
-                "error": "every broker failed pre-flight; nothing was proposed",
+                "reason": "account_discovery_failed" if undiscovered else "preflight_failed",
+                "error": "every broker failed pre-flight or account discovery; nothing was proposed",
                 "validation_skipped": skipped,
+                "discovery_skipped": undiscovered,
             }
         )
     return int(ExitCode.SUCCESS), progress.attach(
