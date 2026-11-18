@@ -282,7 +282,7 @@
     <span class="ref"><code>in_process.py ResolvedBroker.trade_fn</code> → <code>registry.py _broker_call</code> → <code>brokers/&lt;name&gt;.py</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Record outcome &amp; aggregate.</b> Each leg writes an <code>execute</code> audit entry (ticker, side, qty, idempotency key, USD amount, result) and updates the circuit breaker. Once every order has executed, each placed buy is written to the RSA ledger (<code>record_buy</code> → <code>RsaService.record_trade</code>) under split terms read before the first order ran. <code>render_execution_result</code> / <code>aggregate_execution_results</code> shape the per-leg results into <code>{successful, failed, skipped}</code> → mapped to an <code>ExitCode</code> (SUCCESS / PARTIAL_BROKER_FAILURE / FULL_BROKER_FAILURE). A rejection (propose-time <code>GateError</code> or execute-time <code>rejected=True</code>) renders as zeros, never a false success.
+    <b>Record outcome &amp; aggregate.</b> Each leg writes an <code>execute</code> audit entry (ticker, side, qty, idempotency key, USD amount, result) and updates the circuit breaker. Once every order has executed, each placed buy is written to the RSA ledger (<code>record_buy</code> → <code>RsaService.record_trade</code>) under split terms read before the first order ran. <code>render_execution_result</code> / <code>Submission.results</code> shape the per-leg results into <code>{successful, failed, skipped}</code> → mapped to an <code>ExitCode</code> (SUCCESS / PARTIAL_BROKER_FAILURE / FULL_BROKER_FAILURE). A propose-time <code>GateError</code> fails the run before anything executes; an execute-time rejection renders as failed at every broker it was proposed to, never as zero counts (which read as success).
     <span class="ref"><code>EnforcementCore.record_leg_outcome</code> → <code>orders/submission.py record_buy</code> → <code>cli_runtime.py compute_trade_exit_code</code></span>
   </div></div>
 </div>
@@ -503,7 +503,7 @@ FastMCP    ┘     [real accounts + dry_run for EVERYONE]
 
 imports: agentic/ ─► execution/ ─► enforcement/  (never reverse, test-locked)
 cli_bridge.py: deleted
-render_execution_result() / aggregate_execution_results() (orders/submission.py)
+render_execution_result() / Submission.results() (orders/submission.py)
   replace the old {successful, failed, skipped} reshape by hand</pre>
     </div>
   </div>

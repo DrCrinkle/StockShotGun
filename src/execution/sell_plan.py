@@ -59,6 +59,22 @@ class SellPlan:
         self.groups.setdefault(qty, {}).setdefault(broker, []).append(account_id)
 
 
+def scoped_sell_legs(held: Mapping[str, float]) -> dict[float, list[str]]:
+    """The sell legs at an account-scoped broker: each account sells what it
+    holds, in its own account. Accounts holding the same quantity share one
+    entry, because one proposal carries one quantity. An account holding
+    nothing gets no leg.
+
+    The one place holdings become per-account sell legs: `plan_sell` uses it
+    for `sell_arrived`, and `automate` for its sell triggers.
+    """
+    legs: dict[float, list[str]] = {}
+    for account_id, qty in held.items():
+        if qty > 0:
+            legs.setdefault(qty, []).append(account_id)
+    return legs
+
+
 def plan_sell(
     ticker: str,
     positions: Sequence[SweptPosition],
@@ -90,12 +106,16 @@ def plan_sell(
             continue
 
         if account_scoped(broker):
+            held: dict[str, float] = {}
             for p in sellable:
                 if is_blind(p.account_id):
                     # Its quantity is every account's, and no account is named.
                     plan.refused.append(Refusal(p, BLIND_POSITION_ON_SCOPED_BROKER))
                 else:
-                    plan._add(float(p.observed_qty or 0), broker, p.account_id)
+                    held[p.account_id] = float(p.observed_qty or 0)
+            for qty, account_ids in scoped_sell_legs(held).items():
+                for account_id in account_ids:
+                    plan._add(qty, broker, account_id)
             continue
 
         if len(sellable) != len(at_broker):

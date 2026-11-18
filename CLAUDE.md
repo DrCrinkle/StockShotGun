@@ -57,7 +57,7 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 - Full history and rationale: `docs/adr/0006-execution-engine-as-core.md` (Accepted)
 
 **src/orders/** - The order-submission flow and its engine singleton
-- `submission.py` - `submit_orders` (= `propose_orders` + `execute_proposed`), `execute_stored_proposal`, `Order`, `Submission`, `OrderRefused`, the typed-result renderers (`render_execution_result`, `tally`) and the RSA ledger write for placed buys
+- `submission.py` - `submit_orders` (= `propose_orders` + `execute_proposed`), `execute_stored_proposal`, `Order`, `Submission`, `OrderRefused`, the typed-result renderers (`render_execution_result`, `Submission.results`, the one way an order run is counted) and the RSA ledger write for placed buys
 - `shared_engine.py` - `get_engine()`, built on first use, and the live session hooks `init_live_sessions` / `shutdown_sessions`
 - `rsa_reader.py` - `ledger_reader`, the RSA domain's holdings reader over an engine
 
@@ -81,7 +81,7 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 2. **Engine-as-Core, Adapters at the Edge (ADR 0006)**: CLI, TUI, and the agentic/MCP router are all thin clients of the same `ExecutionEngine` (`src/execution/engine.py`) — one propose path, one execute path, one result type. This provides:
    - Real per-account fan-out for every caller, not just agents
    - `--dry-run` as a full-pipeline rehearsal: `propose_order(dry_run=True)` + `execute_order(dry_run=True)` exercises limits, freeze list, reconciliation, and token minting with no orders placed — not a credentials-only readiness check
-   - One submission flow and one result type for every surface (`src/orders/submission.py`), rendered to the legacy counts via `render_execution_result` / `tally`
+   - One submission flow and one result type for every surface (`src/orders/submission.py`), rendered to the legacy counts via `render_execution_result` / `Submission.results`
    - Enforcement gates (limits, freeze, circuit breaker, audit) run once, in `src/enforcement/`, for every surface
    - See `docs/adr/0006-execution-engine-as-core.md` for the full before/after and migration history
 

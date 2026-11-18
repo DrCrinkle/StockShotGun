@@ -37,8 +37,27 @@ def test_cli_and_tui_show_the_same_account_and_value(capsys):
 
     print_holdings(holdings)
     cli_text = capsys.readouterr().out
-    tui_text = HoldingsView(holdings, "Webull").get_current_holdings_text()
+    tui_text = HoldingsView({"Webull": holdings}).get_current_holdings_text()
 
     for text in (cli_text, tui_text):
         assert "ACCT1 (Profile: main)" in text
         assert "$4.50" in text
+
+
+def test_tui_pages_through_every_broker_and_account():
+    view = HoldingsView(
+        {
+            "Webull": {"A1": [PRICE_ONLY], "A2": []},
+            "Public": {},
+        }
+    )
+    pages = []
+    for _ in range(3):
+        pages.append(view.get_current_holdings_text().splitlines()[0])
+        view.next_account()
+
+    assert pages == [
+        "Webull Holdings - Account A1 (1/3):",
+        "Webull Holdings - Account A2 (2/3):",
+        "Public Holdings - no accounts (3/3):",
+    ]

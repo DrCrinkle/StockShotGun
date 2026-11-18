@@ -401,3 +401,122 @@ def test_automate_stores_every_recap_tier(tmp_path, db):
     tba = rows(db, "SELECT ticker, ratio FROM tba_candidates WHERE status = 'active'")
     assert [r["ticker"] for r in research] == ["ABCD"]
     assert [(r["ticker"], r["ratio"]) for r in tba] == [("ENZN", "1:100")]
+
+
+# --- sell sizing at an account-scoped broker -------------------------------
+# Robinhood and Fennel place one order per named account. A sell sized to the
+# broker total and sent with no account went to every account, each leg
+# carrying the total: an oversell, and a sell from accounts holding none.
+
+
+def _robinhood_holds(**by_account):
+    return {
+        "Robinhood": {
+            account: [{"symbol": "KAPA", "quantity": qty}] for account, qty in by_account.items()
+        }
+    }
+
+
+def _sell_proposals(engine):
+    return [(p["qty"], p["accounts"]) for p in engine.calls_to("propose_order")]
+
+
+def test_scoped_broker_sells_only_the_account_holding_shares(recap_file, db):
+    _seed_sell(db, "KAPA", '["Robinhood"]')
+    engine = FakeEngine(holdings=_robinhood_holds(R1=1, R2=0))
+    exit_code, data = _automate(recap_file, db, engine, broker=None)
+
+    assert _sell_proposals(engine) == [(1, {"Robinhood": ["R1"]})]
+    assert exit_code == ExitCode.SUCCESS
+    assert data["executed_sell_triggers"] == [1]
+
+
+def test_scoped_broker_sells_each_account_its_own_quantity(recap_file, db):
+    _seed_sell(db, "KAPA", '["Robinhood"]')
+    engine = FakeEngine(holdings=_robinhood_holds(R1=3, R2=2))
+    _automate(recap_file, db, engine, broker=None)
+
+    assert _sell_proposals(engine) == [(3, {"Robinhood": ["R1"]}), (2, {"Robinhood": ["R2"]})]
+
+
+def test_scoped_broker_sells_whole_shares_per_account(recap_file, db):
+    # Half a share in each of two accounts is no whole share anywhere.
+    _seed_sell(db, "KAPA", '["Robinhood"]')
+    engine = FakeEngine(holdings=_robinhood_holds(R1=0.5, R2=1.5))
+    _automate(recap_file, db, engine, broker=None)
+
+    assert _sell_proposals(engine) == [(1, {"Robinhood": ["R2"]})]
+
+
+def test_blind_broker_still_sells_its_total_in_one_blind_order(recap_file, db):
+    _seed_sell(db, "KAPA")
+    engine = FakeEngine(
+        holdings={
+            "Public": {
+                "a1": [{"symbol": "KAPA", "quantity": 3}],
+                "a2": [{"symbol": "KAPA", "quantity": 2}],
+            }
+        }
+    )
+    _automate(recap_file, db, engine)
+
+    assert _sell_proposals(engine) == [(5, None)]
+
+
+def test_trigger_stays_pending_until_every_scoped_account_sold(recap_file, db):
+    _seed_sell(db, "KAPA", '["Robinhood"]')
+    engine = FakeEngine(
+        holdings=_robinhood_holds(R1=3, R2=2),
+        executions=[
+            _legs("p1", "KAPA", "sell", [("Robinhood", "R1", True)]),
+            _legs("p2", "KAPA", "sell", [("Robinhood", "R2", False)]),
+        ],
+    )
+    exit_code, data = _automate(recap_file, db, engine, broker=None)
+
+    assert exit_code == ExitCode.PARTIAL_BROKER_FAILURE
+    assert data["executed_sell_triggers"] == []
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+def test_scoped_sell_through_the_real_engine_places_once_per_holding_account(
+    recap_file, db, tmp_path
+):
+    """Holdings account ids must be ids the engine's account discovery
+    accepts, or the real engine refuses the order at propose."""
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import InProcessBroker
+    from harness import fake_broker, make_core
+
+    placed: list[tuple[str, float]] = []
+
+    async def trade(side, qty, ticker, price, account_id=None):
+        placed.append((account_id, qty))
+        return True
+
+    async def holdings(ticker=None):
+        return {"R1": [{"symbol": "KAPA", "quantity": 1}], "R2": []}
+
+    async def accounts():
+        return ["R1", "R2"]
+
+    core = make_core(tmp_path)
+    robinhood = fake_broker(
+        "Robinhood",
+        trade_fn=trade,
+        holdings_fn=holdings,
+        list_accounts_fn=accounts,
+        multi_account=True,
+        account_scoped_trade=True,
+    )
+    engine = ExecutionEngine(
+        broker_servers={"Robinhood": InProcessBroker(robinhood, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+    _seed_sell(db, "KAPA", '["Robinhood"]')
+    exit_code, data = _automate(recap_file, db, engine, broker=None)
+
+    assert placed == [("R1", 1)]
+    assert exit_code == ExitCode.SUCCESS
+    assert data["executed_sell_triggers"] == [1]

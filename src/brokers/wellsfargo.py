@@ -98,6 +98,65 @@ def _shows_overview(url: str, title: str) -> bool:
     )
 
 
+def _cell_text(cell) -> str:
+    """A holdings-table cell's first line, where the page puts its value."""
+    first = cell.css_first("div:first-child")
+    return (first or cell).text(strip=True)
+
+
+def _dollars(text: str) -> float | None:
+    try:
+        return float(text.replace("$", "").replace(",", ""))
+    except ValueError:
+        return None
+
+
+def parse_holdings_table(html: str) -> list[dict]:
+    """The positions in a Wells Fargo holdings page.
+
+    A row naming a symbol is a position. Its quantity is what the sweep
+    reads, so a row whose quantity cannot be read raises: dropping it would
+    read a held position as none held. The price is display only and reads
+    as None when unreadable."""
+    holdings = []
+    for row in HTMLParser(html).css("tbody > tr.level1"):
+        symbol_elem = row.css_first("a.navlink.quickquote")
+        if not symbol_elem:
+            continue
+        # The link text carries a ",popup" suffix.
+        symbol = symbol_elem.text(strip=True).split(",")[0].strip()
+        if not symbol or symbol.lower() == "popup":
+            continue
+
+        name_elem = row.css_first('td[role="rowheader"] .data-content > div:last-child')
+        name = name_elem.text(strip=True) if name_elem else "N/A"
+
+        # Quantity is the second numeric cell, price the third.
+        data_cells = row.css("td.datanumeric")
+        quantity_text = _cell_text(data_cells[1]) if len(data_cells) > 1 else ""
+        try:
+            quantity = float(quantity_text.replace(",", ""))
+        except ValueError as e:
+            raise RuntimeError(
+                f"Wells Fargo position {symbol}: unreadable quantity {quantity_text!r}"
+            ) from e
+        if quantity <= 0:
+            continue
+
+        price = _dollars(_cell_text(data_cells[2])) if len(data_cells) > 2 else None
+        holdings.append(
+            {
+                "symbol": symbol,
+                "name": name,
+                "quantity": quantity,
+                "price": price,
+                "cost_basis": None,
+                "current_value": quantity * price if price is not None else None,
+            }
+        )
+    return holdings
+
+
 class WellsFargoClient(BrowserBrokerClient):
     """Wells Fargo Advisors client with browser automation."""
 
@@ -433,70 +492,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 }
             ]
 
-    async def _parse_holdings_table(self, html):
-        """Parse Wells Fargo holdings table HTML using exact selectors."""
-        tree = HTMLParser(html)
-        holdings = []
-
-        rows = tree.css("tbody > tr.level1")
-
-        for row in rows:
-            try:
-                # Symbol: a.navlink.quickquote (remove ",popup" suffix as per reference)
-                symbol_elem = row.css_first("a.navlink.quickquote")
-                if not symbol_elem:
-                    continue
-
-                symbol_text = symbol_elem.text(strip=True)
-                symbol = symbol_text.split(",")[0].strip()
-
-                if not symbol or symbol.lower() == "popup":
-                    # Skip empty helper rows
-                    continue
-
-                # Name: td[role="rowheader"] .data-content > div:last-child
-                name_elem = row.css_first(
-                    'td[role="rowheader"] .data-content > div:last-child'
-                )
-                name = name_elem.text(strip=True) if name_elem else "N/A"
-
-                data_cells = row.css("td.datanumeric")
-                if len(data_cells) < 3:
-                    continue
-
-                # Quantity is index [1], price is index [2]
-                quantity_cell = data_cells[1]
-                quantity_div = quantity_cell.css_first("div:first-child")
-                quantity_text = (
-                    quantity_div.text(strip=True) if quantity_div else "0"
-                )
-                quantity = float(quantity_text.replace(",", ""))
-
-                price_cell = data_cells[2]
-                price_div = price_cell.css_first("div:first-child")
-                price_text = price_div.text(strip=True) if price_div else "0"
-                price = float(price_text.replace("$", "").replace(",", ""))
-
-                current_value = quantity * price
-                cost_basis = None
-
-                if quantity > 0:
-                    holdings.append(
-                        {
-                            "symbol": symbol,
-                            "name": name,
-                            "quantity": quantity,
-                            "price": price,
-                            "cost_basis": cost_basis,
-                            "current_value": current_value,
-                        }
-                    )
-
-            except (ValueError, IndexError, AttributeError) as e:
-                logger.debug("Error parsing holdings row: %s", e)
-                continue
-
-        return holdings
 
     async def _goto_holdings(self, account_index, x_param):
         """Navigate to holdings page for the specified account."""
@@ -569,7 +564,7 @@ class WellsFargoClient(BrowserBrokerClient):
 
                 html = page_content
 
-                holdings = await self._parse_holdings_table(html)
+                holdings = parse_holdings_table(html)
 
                 if ticker:
                     holdings = [

@@ -31,5 +31,14 @@ async def init_live_sessions(brokers: list[str]) -> Any:
 
 
 async def shutdown_sessions() -> None:
-    """Close every broker session, inside the loop that opened them."""
-    await session_manager.shutdown()
+    """Close every broker session, inside the loop that opened them, and
+    forget them, so nothing later reuses a closed client.
+
+    The shared HTTP client binds its connection pool to the loop that first
+    used it; closing it from another loop (a second `asyncio.run`) can raise
+    "Event loop is closed" and leak connections. Every surface (CLI, agent
+    CLI, TUI) awaits this in its own loop before that loop ends."""
+    try:
+        await session_manager.shutdown()
+    finally:
+        session_manager.cleanup()

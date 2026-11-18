@@ -1,33 +1,37 @@
-"""Holdings view for displaying broker account positions."""
+"""Holdings view: one page per account, across every broker read."""
+
+from typing import Any
 
 from brokers.holdings import account_display, position_display
 
 
 class HoldingsView:
-    """View for navigating and displaying holdings across multiple accounts."""
+    """Pages through `{broker: {account_id: [position, ...]}}` one account
+    at a time. A broker that holds nothing still gets a page, so it is never
+    missing from what the operator sees."""
 
-    def __init__(self, holdings_data, broker_name):
-        self.holdings_data = holdings_data
-        self.broker_name = broker_name
-        self.account_ids = list(holdings_data.keys())
+    def __init__(self, holdings_by_broker: dict[str, Any]):
+        self.pages: list[tuple[str, str | None, list[Any]]] = []
+        for broker, holdings in holdings_by_broker.items():
+            if not holdings:
+                self.pages.append((broker, None, []))
+                continue
+            for account_id, positions in holdings.items():
+                self.pages.append((broker, account_id, positions))
         self.current_index = 0
 
-    def get_current_account(self):
-        return self.account_ids[self.current_index]
-
     def next_account(self):
-        self.current_index = (self.current_index + 1) % len(self.account_ids)
+        self.current_index = (self.current_index + 1) % len(self.pages)
 
     def prev_account(self):
-        self.current_index = (self.current_index - 1) % len(self.account_ids)
+        self.current_index = (self.current_index - 1) % len(self.pages)
 
     def get_current_holdings_text(self):
-        account_id = self.get_current_account()
-        positions = self.holdings_data[account_id]
-
+        broker, account_id, positions = self.pages[self.current_index]
+        where = "no accounts" if account_id is None else f"Account {account_display(account_id)}"
         text = (
-            f"{self.broker_name} Holdings - Account {account_display(account_id)} "
-            f"({self.current_index + 1}/{len(self.account_ids)}):\n\n"
+            f"{broker} Holdings - {where} "
+            f"({self.current_index + 1}/{len(self.pages)}):\n\n"
         )
         if not positions:
             return text + "No positions\n"

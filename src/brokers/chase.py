@@ -50,7 +50,49 @@ def _chase_status_is_terminal(status_code) -> bool:
 
 
 # Trade UI entry point (still used to establish authenticated fetch context)
-TRADE_ENTRY_URL = "https://secure.chase.com/web/auth/dashboard#/dashboard/oi-trade/equity/entry"
+def _amount(pos: dict, field: str) -> float | None:
+    """A `{field: {"baseValueAmount": n}}` dollar amount, rounded to cents;
+    None when it is absent or unreadable."""
+    try:
+        return round(float(pos[field]["baseValueAmount"]), 2)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def parse_position(pos: dict) -> dict | None:
+    """One positions-API row as a holdings position; None for a row naming
+    no security or holding no shares.
+
+    The quantity is what the sweep reads, so a row whose quantity cannot be
+    read raises: dropping it would read a held position as none held. The
+    dollar fields are display only and read as None when unreadable."""
+    sec_detail = pos.get("securityIdDetail") or {}
+    symbol = sec_detail.get("symbolSecurityIdentifier") or sec_detail.get(
+        "snapQuoteOptionSymbolCode", ""
+    )
+    if not symbol:
+        return None
+    try:
+        quantity = float(pos["tradedUnitQuantity"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise RuntimeError(
+            f"Chase position {symbol}: unreadable quantity "
+            f"{pos.get('tradedUnitQuantity')!r}"
+        ) from e
+    if quantity <= 0:
+        return None
+    cost_basis = _amount(pos, "tradedCost")
+    return {
+        "symbol": symbol,
+        "quantity": quantity,
+        "price": _amount(pos, "marketPrice"),
+        "cost_basis": cost_basis or None,
+        "current_value": _amount(pos, "marketValue"),
+        "unrealized_gl": _amount(pos, "unrealizedGainLoss"),
+    }
+
+
+TRADE_ENTRY_URL ="https://secure.chase.com/web/auth/dashboard#/dashboard/oi-trade/equity/entry"
 logger = logging.getLogger(__name__)
 
 
@@ -596,32 +638,9 @@ class ChaseClient(BrowserBrokerClient):
                 raise RuntimeError(f"Positions API failed for {account_id}: {error_msg}")
 
             for pos in api_response.get("positions", []):
-                try:
-                    sec_detail = pos.get("securityIdDetail", {})
-                    symbol = sec_detail.get("symbolSecurityIdentifier") or sec_detail.get("snapQuoteOptionSymbolCode", "")
-                    if not symbol:
-                        continue
-
-                    quantity = float(pos.get("tradedUnitQuantity", 0))
-                    if quantity <= 0:
-                        continue
-
-                    market_value = float(pos.get("marketValue", {}).get("baseValueAmount", 0))
-                    price = float(pos.get("marketPrice", {}).get("baseValueAmount", 0))
-                    cost_basis = float(pos.get("tradedCost", {}).get("baseValueAmount", 0))
-                    unrealized_gl = float(pos.get("unrealizedGainLoss", {}).get("baseValueAmount", 0))
-
-                    holdings.append({
-                        "symbol": symbol,
-                        "quantity": quantity,
-                        "price": round(price, 2),
-                        "cost_basis": round(cost_basis, 2) if cost_basis else None,
-                        "current_value": round(market_value, 2),
-                        "unrealized_gl": round(unrealized_gl, 2),
-                    })
-                except (ValueError, TypeError, AttributeError) as e:
-                    logger.debug("Error parsing position: %s", e)
-                    continue
+                position = parse_position(pos)
+                if position is not None:
+                    holdings.append(position)
 
             cash_summary = api_response.get("cashSweepPositionSummary", {})
             for pos in cash_summary.get("positions", []):

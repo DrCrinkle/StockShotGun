@@ -28,6 +28,7 @@ from rsa_domain.sweep import (
 )
 
 from cli.common import (
+    Brokerage,
     raise_parser_error,
     brokerage_for,
     check_brokers,
@@ -93,18 +94,17 @@ def _print_sweep_results(
 
 
 async def _holdings_reader(
-    brokers: list[str], context, live: HoldingsReader | None
+    brokers: list[str], context, brokerage: Brokerage | None
 ) -> HoldingsReader:
-    """`live` (a test's), else the command's engine's holdings reader once
-    the brokers' sessions are up (the mock engine's under `--mock-brokers`)."""
-    if live is not None and not context.mock_brokers:
-        return live
-    brokerage = await brokerage_for(context)
+    """The brokerage's holdings reader once the brokers' sessions are up.
+    Built only once the arguments are checked, so a bad one never resolves
+    a broker module."""
+    brokerage = brokerage or await brokerage_for(context)
     await brokerage.init_sessions(brokers)
     return ledger_reader(brokerage.engine)
 
 
-async def _sweep_trade(args, parser, context, live: HoldingsReader | None) -> dict[str, Any]:
+async def _sweep_trade(args, parser, context, brokerage: Brokerage | None) -> dict[str, Any]:
     """`--from-trade`: the ledger trade's positions, recorded unless mocked."""
     rsa = RsaService(store_path(args))
     trade = rsa.trade(args.from_trade)
@@ -120,7 +120,7 @@ async def _sweep_trade(args, parser, context, live: HoldingsReader | None) -> di
     try:
         sweep = await rsa.sweep_trade(
             trade.id,
-            await _holdings_reader(brokers, context, live),
+            await _holdings_reader(brokers, context, brokerage),
             today=date.today(),
             now=datetime.now(),
             # A mock read is not an observation; never record it.
@@ -142,7 +142,7 @@ async def _sweep_trade(args, parser, context, live: HoldingsReader | None) -> di
     }
 
 
-async def _sweep_ticker(args, parser, context, live: HoldingsReader | None) -> dict[str, Any]:
+async def _sweep_ticker(args, parser, context, brokerage: Brokerage | None) -> dict[str, Any]:
     """`TICKER --ratio N:D`: every account at the chosen brokers."""
     try:
         ratio = parse_ratio(args.ratio)
@@ -159,12 +159,12 @@ async def _sweep_ticker(args, parser, context, live: HoldingsReader | None) -> d
         "pre_split_qty": args.pre_qty,
         "selected_brokers": brokers,
         "results": await sweep_ticker(
-            ticker, ratio, args.pre_qty, brokers, await _holdings_reader(brokers, context, live)
+            ticker, ratio, args.pre_qty, brokers, await _holdings_reader(brokers, context, brokerage)
         ),
     }
 
 
-async def run_sweep(args, parser, context, read_holdings: HoldingsReader | None = None):
+async def run_sweep(args, parser, context, brokerage: Brokerage | None = None):
     if args.from_trade is not None:
         if args.ticker is not None or args.ratio is not None:
             raise_parser_error(
@@ -172,7 +172,7 @@ async def run_sweep(args, parser, context, read_holdings: HoldingsReader | None 
                 "--from-trade cannot be combined with positional ticker or --ratio",
                 context,
             )
-        swept = await _sweep_trade(args, parser, context, read_holdings)
+        swept = await _sweep_trade(args, parser, context, brokerage)
     elif args.ticker is None or args.ratio is None:
         raise_parser_error(
             parser,
@@ -180,7 +180,7 @@ async def run_sweep(args, parser, context, read_holdings: HoldingsReader | None 
             context,
         )
     else:
-        swept = await _sweep_ticker(args, parser, context, read_holdings)
+        swept = await _sweep_ticker(args, parser, context, brokerage)
 
     results: list[SweepResult] = swept["results"]
     if context.output_format != "json":
