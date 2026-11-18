@@ -123,19 +123,12 @@ async def run_trade(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     # fan-out, so an infeasible leg (e.g. insufficient shares) fails fast
     # instead of being discovered mid-execution. Brokers that fail are
     # dropped and reported as skipped; only survivors are proposed/executed.
-    validate_functions = {
-        broker_name: BROKER_FUNCTIONS[broker_name]["validate"]
-        for broker_name in brokers_to_use
-        if broker_name in BROKER_FUNCTIONS
-        and "validate" in BROKER_FUNCTIONS.get(broker_name, {})
-    }
     validated, validation_skipped = await engine.validate_targets(
         selected_brokers=brokers_to_use,
         action=args.action,
         quantity=args.quantity,
         ticker=args.ticker,
         price=args.price,
-        validate_functions=validate_functions,
         progress_fn=None if context.output_format == "json" else print,
     )
     if not validated:

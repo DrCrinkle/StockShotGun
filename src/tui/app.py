@@ -447,12 +447,6 @@ def run_tui():
                 broker_statuses[broker] = "queued"
         update_broker_status_text()
 
-        # Broker validate fns for pre-flight (trade fns are dispatched by the Router).
-        validate_functions = {
-            broker: config["validate"]
-            for broker, config in BROKER_CONFIG.items()
-            if "validate" in config
-        }
         last_submitted_orders = [
             {
                 **order,
@@ -500,7 +494,6 @@ def run_tui():
                     quantity=order["quantity"],
                     ticker=order["ticker"],
                     price=order.get("price"),
-                    validate_functions=validate_functions,
                 )
                 for broker, reason in skipped:
                     broker_statuses[broker] = "skipped"
@@ -606,12 +599,6 @@ def run_tui():
             broker_statuses[broker] = "queued"
         update_broker_status_text()
 
-        validate_functions = {
-            broker: config["validate"]
-            for broker, config in BROKER_CONFIG.items()
-            if "validate" in config
-        }
-
         try:
             # Re-initialize sessions for the retried brokers (same
             # final-review I2 rationale as submit_all_orders): a broker that
@@ -639,7 +626,6 @@ def run_tui():
                     quantity=order["quantity"],
                     ticker=order["ticker"],
                     price=order.get("price"),
-                    validate_functions=validate_functions,
                 )
                 for broker, reason in skipped:
                     broker_statuses[broker] = "skipped"

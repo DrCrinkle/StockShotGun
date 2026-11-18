@@ -17,6 +17,7 @@ from execution.in_process import (
     AccountDiscoveryError,
     InProcessBroker,
     BrokerMCPSpec,
+    ValidateFn,
     build_broker_mcp_spec,
 )
 from execution.ports import BrokerPort
@@ -165,6 +166,9 @@ class ExecutionEngine:
     signal_sources: list["SignalSource"] | None = None
     # None = search SEC EDGAR full-text search.
     edgar_fetcher: "EdgarFetch | None" = None
+    # Each broker's pre-flight check (`validate_targets`); a broker without
+    # one passes pre-flight.
+    validators: dict[str, ValidateFn] = field(default_factory=dict)
 
     @classmethod
     def from_all_brokers(
@@ -179,6 +183,11 @@ class ExecutionEngine:
             broker_servers=servers,
             core=c,
             provider=provider or PermissiveAccountStatusProvider(),
+            validators={
+                name: spec.validate_fn
+                for name, spec in specs.items()
+                if spec.validate_fn is not None
+            },
         )
 
     def _resolve_brokers(self, brokers: list[str] | str | None) -> list[str]:
@@ -714,7 +723,6 @@ class ExecutionEngine:
         quantity: float,
         ticker: str,
         price: float | None,
-        validate_functions: dict[str, Any],
         timeout: float = 15.0,
         progress_fn: Any = None,
     ) -> tuple[list[str], list[tuple[str, str]]]:
@@ -733,16 +741,17 @@ class ExecutionEngine:
           - validate fn raises          -> skipped (broker, first-line message, <=100 chars)
           - validate fn times out       -> skipped (broker, "Validation timed out")
 
-        `validate_functions` maps broker name -> async fn(action, qty, ticker, price).
-        Returns (validated, skipped); both preserve `selected_brokers` order.
-        `skipped` is a list of (broker, reason) tuples.
+        The validate fns are this engine's own (`validators`, resolved from the
+        same specs as its broker servers). Returns (validated, skipped); both
+        preserve `selected_brokers` order. `skipped` is a list of
+        (broker, reason) tuples.
         """
         validated_set: set[str] = set()
         skipped_map: dict[str, str] = {}
 
-        to_validate: dict[str, Any] = {}
+        to_validate: dict[str, ValidateFn] = {}
         for broker in selected_brokers:
-            fn = validate_functions.get(broker)
+            fn = self.validators.get(broker)
             if fn is None:
                 validated_set.add(broker)
             else:

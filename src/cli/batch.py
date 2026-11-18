@@ -182,18 +182,12 @@ async def _run_batch_from_file(args, parser, context):
     executable_orders = []
     for order in orders:
         order_brokers = list(order.get("selected_brokers", []))
-        validate_functions = {
-            b: BROKER_FUNCTIONS[b]["validate"]
-            for b in order_brokers
-            if b in BROKER_FUNCTIONS and "validate" in BROKER_FUNCTIONS.get(b, {})
-        }
         validated, skipped = await engine.validate_targets(
             selected_brokers=order_brokers,
             action=order["action"],
             quantity=order["quantity"],
             ticker=order["ticker"],
             price=order.get("price"),
-            validate_functions=validate_functions,
             progress_fn=None if context.output_format == "json" else print,
         )
         validation_skipped.extend(skipped)
