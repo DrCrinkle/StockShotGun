@@ -211,11 +211,13 @@ class EnforcementCore:
         usd_amount: float | None = None,
     ) -> None:
         normalized = intent.normalized()
-        is_success = result == "ok"
-        if is_success:
-            self.breaker.record_success(leg.broker)
-        else:
-            self.breaker.record_failure(leg.broker, reason or "unknown")
+        # The breaker counts what brokers did; a dry-run leg contacted none,
+        # so it neither clears nor extends a broker's error streak.
+        if not normalized.dry_run:
+            if result == "ok":
+                self.breaker.record_success(leg.broker)
+            else:
+                self.breaker.record_failure(leg.broker, reason or "unknown")
         self.audit.append(
             AuditEntry(
                 ts="",
