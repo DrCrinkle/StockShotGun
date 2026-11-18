@@ -160,7 +160,8 @@ SIGNALS_SCHEMA = """
             -- pending_sell_triggers id). A row with account_id '' is a broker
             -- the source needs: 'owed', 'done' or 'released' (given up because
             -- the broker is no longer configured). A row with an account id is
-            -- one account at an account-scoped broker: 'placed' or 'failed'.
+            -- one account at an account-scoped broker: 'placed', 'failed', or
+            -- 'released' (the broker no longer lists it).
             CREATE TABLE IF NOT EXISTS automation_targets (
                 kind TEXT NOT NULL,
                 source_id INTEGER NOT NULL,
@@ -174,6 +175,9 @@ SIGNALS_SCHEMA = """
             """
 
 
+_ONE_PENDING_SELL_PER_TICKER = "ux_pending_sell_triggers_one_per_ticker"
+
+
 def _migrate_signals(conn: sqlite3.Connection) -> None:
     """Bring a signal store of any age to one pending sell trigger per ticker.
 
@@ -181,8 +185,13 @@ def _migrate_signals(conn: sqlite3.Connection) -> None:
     retiring the one before it, and `automate` sold full holdings for each.
     The newest pending trigger per ticker stays pending; each older one is
     marked 'superseded' and points at it. A unique index then holds the rule.
-    Idempotent: it runs on every open, and once collapsed it changes nothing.
+    It runs on every open; once the index exists it only reads.
     """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+        (_ONE_PENDING_SELL_PER_TICKER,),
+    ).fetchone():
+        return
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(pending_sell_triggers)")}
     if "superseded_by" not in columns:
         conn.execute("ALTER TABLE pending_sell_triggers ADD COLUMN superseded_by INTEGER")
@@ -195,7 +204,7 @@ def _migrate_signals(conn: sqlite3.Connection) -> None:
         f"WHERE status = 'pending' AND id < {newest_pending}"
     )
     conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_pending_sell_triggers_one_per_ticker "
+        f"CREATE UNIQUE INDEX {_ONE_PENDING_SELL_PER_TICKER} "
         "ON pending_sell_triggers(ticker) WHERE status = 'pending'"
     )
 
