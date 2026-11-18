@@ -15,7 +15,7 @@ import main
 from cli_runtime import ExitCode
 
 # (flag, value, the commands that read it, with the positionals each needs)
-SCOPED = [
+SCOPED: list[tuple[str, str, dict[str, list[str]]]] = [
     ("--recap-file", "r.txt", {"automate": []}),
     ("--today-mmdd", "08/28", {"automate": []}),
     ("--default-qty", "2", {"automate": []}),
