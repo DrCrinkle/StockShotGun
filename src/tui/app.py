@@ -313,7 +313,8 @@ def run_tui():
             loop.draw_screen()
 
             ticker_filter = current_order.get("ticker")
-            holdings = await registry.resolve_holdings(broker)(ticker_filter)
+            engine = await get_engine()
+            holdings = await engine.read_holdings(broker, ticker_filter)
 
             if not holdings:
                 response_box.add_response(

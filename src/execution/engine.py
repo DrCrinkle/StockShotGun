@@ -23,7 +23,6 @@ from execution.in_process import (
 )
 from execution.ports import BrokerPort
 from brokers import holdings as holdings_reader
-from execution.redaction import strip_credentials
 from execution.sell_plan import SweptPosition, plan_sell
 from execution.telemetry import logged_tool
 from enforcement import (
@@ -321,8 +320,10 @@ class ExecutionEngine:
             "persisted_position_ids": sweep.persisted_position_ids,
         }
 
-    async def read_holdings(self, broker: str, symbol: str) -> Any:
-        """The RSA service's holdings reader over this engine's broker servers."""
+    async def read_holdings(self, broker: str, symbol: str | None) -> Any:
+        """One broker's holdings (of `symbol`, or all), raising when the read
+        fails. Every surface's holdings read comes through here or
+        `get_holdings`; the RSA service uses it as its holdings reader."""
         from rsa_domain.sweep import BrokerNotRegistered  # type: ignore[import-untyped]
 
         server = self.broker_servers.get(broker)
@@ -706,7 +707,7 @@ class ExecutionEngine:
         """Fan out `get_holdings_at_broker` across selected brokers in parallel."""
         names = self._resolve_brokers(brokers)
         results = await asyncio.gather(
-            *(self.broker_servers[n].get_holdings_at_broker(ticker) for n in names),
+            *(self.read_holdings(n, ticker) for n in names),
             return_exceptions=True,
         )
         per_broker: list[dict[str, Any]] = []
@@ -714,11 +715,7 @@ class ExecutionEngine:
             if isinstance(res, Exception):
                 per_broker.append({"broker": name, "ok": False, "error": str(res)})
             else:
-                # ISC-16: scrub credential-shaped keys from the broker SDK
-                # payload before it leaves the process.
-                per_broker.append(
-                    {"broker": name, "ok": True, "holdings": strip_credentials(res)}
-                )
+                per_broker.append({"broker": name, "ok": True, "holdings": res})
         return {"ticker": ticker, "brokers": per_broker}
 
     @logged_tool(tool="router.validate_targets")

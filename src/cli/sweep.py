@@ -10,7 +10,6 @@ from dataclasses import asdict
 from datetime import date, datetime
 from typing import Any
 
-from brokers import registry, session_manager  # type: ignore[import-untyped]
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
@@ -28,11 +27,13 @@ from rsa_domain.sweep import (  # type: ignore[import-untyped]
     status_summary,
 )
 
-from cli.common import _raise_parser_error, check_brokers, selected_brokers, store_path
-
-
-async def _read_registry_holdings(broker: str, symbol: str) -> Any:
-    return await registry.resolve_holdings(broker)(symbol)
+from cli.common import (
+    _raise_parser_error,
+    check_brokers,
+    live_brokerage,
+    selected_brokers,
+    store_path,
+)
 
 
 async def _read_mock_holdings(broker: str, symbol: str) -> Any:
@@ -99,13 +100,14 @@ async def _holdings_reader(
     brokers: list[str], context, live: HoldingsReader | None
 ) -> HoldingsReader:
     """The mock reader under `--mock-brokers`; else `live` (a test's), or the
-    registry's holdings fns once the brokers' sessions are up."""
+    engine's holdings reader once the brokers' sessions are up."""
     if context.mock_brokers:
         return _read_mock_holdings
     if live is not None:
         return live
-    await session_manager.initialize_selected_sessions(brokers)
-    return _read_registry_holdings
+    brokerage = await live_brokerage()
+    await brokerage.init_sessions(brokers)
+    return brokerage.engine.read_holdings
 
 
 async def _sweep_trade(args, parser, context, live: HoldingsReader | None) -> dict[str, Any]:

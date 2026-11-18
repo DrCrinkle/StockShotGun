@@ -31,6 +31,7 @@ from enforcement import (
 )
 from enforcement.limits import leg_usd
 from execution.ports import PlaceResult
+from execution.redaction import strip_credentials
 from execution.telemetry import logged_tool
 
 # Blind shape: (side, qty, ticker, price), the contract every trade fn satisfies.
@@ -188,7 +189,9 @@ class InProcessBroker:
 
     @logged_tool(tool="get_holdings_at_broker")
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
-        return await self.spec.holdings_fn(ticker)
+        # ISC-16: every holdings read, whichever surface asked, leaves with
+        # credential-shaped keys scrubbed from the broker SDK payload.
+        return strip_credentials(await self.spec.holdings_fn(ticker))
 
     @logged_tool(tool="list_accounts_at_broker")
     async def list_accounts_at_broker(self) -> list[str]:
