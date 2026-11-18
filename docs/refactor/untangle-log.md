@@ -195,3 +195,5 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
 - P6b ✅ Chase/WF trade wrappers no longer turn exceptions (incl. post-submit timeout) into False.
   - Not changed (live-only verifiable): Chase client returns False for an order left OPEN; WF returns False on "no clear success confirmation"; SoFi returns False on an exception mid-POST. Each is an ambiguous outcome reported as not-placed.
 - P7a ✅ RSA modules moved into src/rsa_domain/ (ledger, sweep, sweep_persistence, recap, signals); docs paths updated. Name avoids PyPI `rsa`.
+- P9 (part) ✅ WF "\\n" split bug; WF login predicates one marker set; BrowserBrokerClient base (Chase/WF); WF account cache cleared with browser; phone_suffix dead param gone; Fidelity ctx writers merge (trade token no longer dropped); one HEADLESS reader; jars chmod 600 everywhere.
+  - Left (live-only): SoFi hardcoded Windows UA on curl_cffi impersonate; Fidelity two harvesters / trade_token validation 3x per order; Chase/WF fixed sleeps; sofi 37 prints.
