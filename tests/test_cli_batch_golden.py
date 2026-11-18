@@ -222,3 +222,40 @@ def test_batch_broker_flag_overrides_every_order(tmp_path):
 
     assert [c["brokers"] for c in engine.calls_to("propose_order")] == [["Robinhood"], ["Robinhood"]]
     assert data["brokers"] == ["Robinhood"]
+
+
+def test_batch_collects_every_orders_invalid_brokers_in_one_refusal(tmp_path):
+    engine = FakeEngine()
+    with pytest.raises(CliRuntimeError) as refused:
+        _batch(
+            tmp_path,
+            [
+                _order("buy", "TSLA", ("Public", "DSPAC")),
+                _order("buy", "AAPL"),
+                _order("sell", "KAPA", ("Nope", "Public", "Fenel")),
+            ],
+            engine,
+        )
+
+    assert refused.value.exit_code == ExitCode.INVALID_ARGS
+    assert refused.value.message == "Batch order validation failed"
+    assert refused.value.details == {
+        "file": str(tmp_path / "batch.json"),
+        "validation_errors": [
+            "order[1]: invalid brokers: DSPAC",
+            "order[3]: invalid brokers: Nope, Fenel",
+        ],
+    }
+    assert engine.calls_to("propose_order") == []
+
+
+def test_batch_with_no_enabled_broker_is_a_missing_credentials_refusal(tmp_path, monkeypatch):
+    from brokers import registry
+
+    monkeypatch.setattr(registry, "BROKERS", {})
+    with pytest.raises(CliRuntimeError) as refused:
+        _batch(tmp_path, [_order("buy", "TSLA")], FakeEngine())
+
+    assert refused.value.exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert refused.value.message == "No broker credentials configured"
+    assert refused.value.details is None

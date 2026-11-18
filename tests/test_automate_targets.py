@@ -920,6 +920,79 @@ def test_a_trigger_naming_only_a_removed_broker_says_every_run_what_would_close_
     assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
+_SELL_STUCK = (
+    "⚠ KAPA sell #1: every broker it needed was released and nothing was sold; still "
+    "pending until a new stock-back line replaces it or --broker names another broker for it"
+)
+
+
+async def _nothing_configured(brokers):
+    return set()
+
+
+def test_a_sell_whose_only_broker_was_released_unconfigured_says_so_every_run(tmp_path):
+    """The eleventh audit's variant A. Tradier, the trigger's only broker,
+    was owed, then released when it stopped being configured; once it was
+    configured again the trigger stayed pending with no output at all (the
+    line fired only for a source that never needed a broker). Release is
+    final, so configuring Tradier again moves nothing; every run says what
+    would, and `--broker` naming another broker does."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Tradier"]')
+    _run(tmp_path, db, FakeEngine(holdings=_holds({"Tradier": RuntimeError("down")})))
+
+    _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({})), configured=_nothing_configured)
+    assert "⚠ KAPA sell #1: released Tradier, which is no longer configured" in data["messages"]
+    assert _SELL_STUCK in data["messages"]
+
+    engine = FakeEngine(holdings=_holds({"Tradier": 5}))
+    _, data = _run(tmp_path, db, engine)
+    assert engine.calls_to("propose_order") == []
+    assert _SELL_STUCK in data["messages"]
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+    _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({"Public": 2})), broker=("Public",))
+    assert data["executed_sell_triggers"] == [1]
+
+
+def test_a_sell_whose_only_broker_was_removed_says_so_every_run(tmp_path, monkeypatch):
+    """Variant B: the broker removed from the registry. Only the run-wide
+    "No longer registered, left out" line was printed after the release."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Tradier"]')
+    _run(tmp_path, db, FakeEngine(holdings=_holds({"Tradier": RuntimeError("down")})))
+    _remove_from_registry(monkeypatch, "Tradier")
+
+    for run in (2, 3):
+        _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({})))
+        if run == 2:
+            assert "⚠ KAPA sell #1: released Tradier, which is no longer registered" in data["messages"]
+        assert _SELL_STUCK in data["messages"]
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+def test_a_buy_whose_only_broker_was_released_says_so_until_another_is_selected(tmp_path):
+    """A buy needs every configured broker a run selects, so it moves again
+    once a run selects one it has not given up; until then it says so."""
+    stuck = (
+        "⚠ TSLA buy #1: every broker it needed was released and nothing was bought; "
+        "still pending until a run selects a configured broker it has not given up"
+    )
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    _run(tmp_path, db, FakeEngine(preflight_failures={"Tradier": "halted"}), broker=("Tradier",))
+
+    _, data = _run(tmp_path, db, FakeEngine(), broker=("Tradier",), configured=_nothing_configured)
+    assert stuck in data["messages"]
+    engine = FakeEngine()
+    _, data = _run(tmp_path, db, engine, broker=("Tradier",))
+    assert engine.calls_to("propose_order") == []
+    assert stuck in data["messages"]
+
+    _, data = _run(tmp_path, db, FakeEngine(), broker=("Public",))
+    assert data["executed_buy_signals"] == [1]
+
+
 def test_configured_brokers_never_logs_in_to_a_name_the_registry_does_not_enable(monkeypatch):
     from orders.shared_engine import configured_brokers
 

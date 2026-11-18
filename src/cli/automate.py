@@ -49,9 +49,9 @@ from cli.common import (
     MessageSink,
     raise_parser_error,
     brokerage_for,
-    check_brokers,
     is_rehearsal,
     render_submission,
+    selected_brokers,
     store_path,
     submit,
 )
@@ -158,6 +158,30 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome, scoped: Scoped) -> l
             run.done_now.add(broker)
     states.extend((broker, "", "done", None) for broker in sorted(run.done_now))
     return states
+
+
+def _stuck(kind: str, targets: SourceTargets) -> str:
+    """Why a source with nothing owed and nothing placed stays pending, and
+    what would move it, by cause. Release is final, so configuring a
+    released broker again moves nothing."""
+    if not targets.brokers:
+        closes = "a broker for it is configured" + (
+            " or a new stock-back line replaces it" if kind == "sell" else ""
+        )
+        return f"no configured broker to send it to; still pending until {closes}"
+    if kind == "sell":
+        # A sell needs only the brokers its trigger names (or `--broker`
+        # names), and every one of them is given up.
+        return (
+            "every broker it needed was released and nothing was sold; still pending "
+            "until a new stock-back line replaces it or --broker names another broker for it"
+        )
+    # A buy needs every configured broker a run selects, so one not yet
+    # given up becomes owed the next run that selects it.
+    return (
+        "every broker it needed was released and nothing was bought; still pending "
+        "until a run selects a configured broker it has not given up"
+    )
 
 
 def _sell_selection(trigger_brokers: list[str], requested: list[str] | None, available: list[str]) -> list[str]:
@@ -318,9 +342,7 @@ async def run_automate(
         raise_parser_error(
             parser, f"today override must be an MM/DD date this year: {exc}", context
         )
-    buy_brokers = (
-        check_brokers(args.broker, parser, context) if args.broker else registry.enabled_names()
-    )
+    buy_brokers = selected_brokers(args.broker, parser, context)
     service = RsaService(store_path(args))
     if is_rehearsal(context):
         with service.rehearsal() as rehearsal:
@@ -427,16 +449,10 @@ async def _automate(
             for broker in targets.owed():
                 if broker not in selection:
                     messages(f"⚠ {run.label}: still owed at {broker} (not selected this run)")
-            if not targets.brokers:
-                # Nothing was ever needed, so nothing placed and nothing can
-                # close it here: say what would.
-                closes = "a broker for it is configured" + (
-                    " or a new stock-back line replaces it" if kind == "sell" else ""
-                )
-                messages(
-                    f"⚠ {run.label}: no configured broker to send it to; "
-                    f"still pending until {closes}"
-                )
+            if not targets.owed() and not run.placed_any:
+                # Stuck: nothing to send and nothing placed, so this run
+                # cannot close it. Every run says so, and what would.
+                messages(f"⚠ {run.label}: {_stuck(kind, targets)}")
 
             if kind == "buy":
                 planned = _plan_buy(run, attempt, max(1, args.default_qty), scoped)
