@@ -37,8 +37,8 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 - `holdings_view.py` - Display broker holdings in the TUI
 - `response_handler.py` - Manages broker response display
 - `input_handler.py` - Intercepts Python's `input()` for TUI compatibility
-- `session_cache.py` - Caches session status to avoid redundant initialization
-- (`broker_functions.py` is gone — broker name→function maps come from `brokers.registry.broker_functions_map()`)
+- `broker_status.py` - Each broker's status-line state (queued/placed/failed/skipped), computed from the order outcomes
+- Orders go through the shared submission flow (`src/cli/submission.py`); `main.py` imports the TUI only when it launches it
 
 **src/main.py** - Application entry point (launched from the repo root via the `./stockshotgun` shim, which puts `src/` on `sys.path`)
 - If arguments provided → CLI mode
@@ -48,8 +48,8 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 
 **src/execution/engine.py** - `ExecutionEngine`, the execution core (ADR 0006)
 - Every surface — CLI (`trade`/`batch`/`automate`), TUI, and the agentic/MCP router — is a thin adapter over this one engine
-- Core API: `propose_order(...)` → `execute_order(proposal_id, ...)` (two-phase propose/execute), plus `validate_targets(...)` for pre-flight broker validation
-- Adapters reach it via `src/cli/common.py`'s `get_engine()` (lazy singleton) and render its native per-leg result via `render_execution_result()` / `aggregate_execution_results()`
+- Core API: `propose_order(...)` → `execute_order(proposal_id, ...)` (two-phase propose/execute), plus `validate_targets(...)` for pre-flight broker validation (the engine holds each broker's validate fn itself)
+- CLI and TUI never call those directly: `src/cli/submission.py` (`submit_orders`) is the one order-submission flow — sessions, pre-flight, propose every order, execute, RSA ledger write for each placed buy — returning a typed `Submission` each surface only renders. `cli/common.submit` adapts it for the CLI; handlers take an optional `Brokerage` (engine + session initializer) so tests inject `tests/engine_fake.FakeEngine`
 - `src/order_processor.py` is retired — the `OrderBatchProcessor` direct-broker fan-out is gone; only a `current_broker` context var survives (consumed by `src/tui/response_handler.py` to label output)
 - Full history and rationale: `docs/adr/0006-execution-engine-as-core.md` (Accepted)
 
@@ -64,11 +64,11 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 2. **Engine-as-Core, Adapters at the Edge (ADR 0006)**: CLI, TUI, and the agentic/MCP router are all thin clients of the same `ExecutionEngine` (`src/execution/engine.py`) — one propose path, one execute path, one result type. This provides:
    - Real per-account fan-out for every caller, not just agents
    - `--dry-run` as a full-pipeline rehearsal: `propose_order(dry_run=True)` + `execute_order(dry_run=True)` exercises limits, freeze list, reconciliation, and token minting with no orders placed — not a credentials-only readiness check
-   - Consistent error handling and status reporting via `render_execution_result` / `aggregate_execution_results` (`src/cli/common.py`)
+   - One submission flow and one result type for every surface (`src/cli/submission.py`), rendered to the legacy counts via `render_execution_result` / `tally`
    - Enforcement gates (limits, freeze, circuit breaker, audit) run once, in `src/enforcement/`, for every surface
    - See `docs/adr/0006-execution-engine-as-core.md` for the full before/after and migration history
 
-3. **Centralized Configuration**: `src/brokers/registry.py` is the single source of truth for broker identity and function bindings (ADR 0004). `BrokerConfig`, the session manager, the CLI/TUI function maps, and the agentic router all derive from it. When adding a new broker:
+3. **Centralized Configuration**: `src/brokers/registry.py` is the single source of truth for broker identity and function bindings (ADR 0004). The session manager, the engine, the CLI/TUI (which resolve a broker's functions where they call them, never at import), and the agentic router all derive from it. When adding a new broker:
    - Create the broker module with trade/holdings/validate/get_session functions
    - Add ONE `BrokerSpec(...)` entry to `_SPECS` in `src/brokers/registry.py` (lazy `"module:symbol"` refs — importing the registry imports no broker SDK)
    - Add a rate limit to `RateLimiter.BROKER_LIMITS` in `src/brokers/base.py`

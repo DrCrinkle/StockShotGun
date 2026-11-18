@@ -27,7 +27,8 @@ src/
 | Task | Location | Notes |
 |------|----------|-------|
 | Add/change CLI action | `main.py` (`run_cli` dispatch) + `cli/` handler | Keep action routing + output envelope behavior aligned |
-| Buy/sell flow | `cli/trade.py` (`run_trade`) | `engine.validate_targets` → `engine.propose_order` → `engine.execute_order` |
+| Order submission (every surface) | `cli/submission.py` (`submit_orders`) | sessions → pre-flight → propose every order → execute → RSA ledger for placed buys; returns a `Submission` |
+| Buy/sell flow | `cli/trade.py` (`run_trade`) | Builds one `Order`, runs `cli/common.submit`, renders the envelope |
 | Batch order file flow | `cli/batch.py` (`_validate_batch_orders`, `_run_batch_from_file`) | Validates schema and broker selection before execution |
 | Automation from recap | `cli/automate.py` (`_run_automate_from_recap`) + `rsa_domain/recap.py` | Recap parsing + due-signal execution path |
 | Runtime envelope/errors | `cli_runtime.py` | Source of truth for machine-readable CLI responses |
@@ -39,8 +40,8 @@ src/
 - Route all CLI JSON output through `build_response_envelope` helpers.
 - Respect `ExecutionContext`: request IDs, non-interactive mode, output mode, and log file path.
 - When non-interactive mode is set, raise `CliRuntimeError` instead of blocking for user input.
-- Execute orders through the engine (`engine.validate_targets` → `engine.propose_order` → `engine.execute_order`, obtained via `cli/common.get_engine()`); propose/execute run the enforcement gate internally. A propose-time rejection raises `GateError`; an execute-time rejection returns a dict with `rejected: True` (`reason`/`detail`) instead of raising — callers must check `execution.get("rejected")` and raise `CliRuntimeError` themselves (see `cli/trade.py`). Do not call broker SDKs directly from handlers. See `docs/adr/0006-execution-engine-as-core.md`.
-- Keep broker function lookup centralized through `brokers/registry.py` (the single source of truth; ADR 0004). Resolve via `registry.resolve_trade/holdings/validate` or `registry.broker_functions_map()`.
+- Place orders only through `cli/submission.submit_orders` (CLI handlers via `cli/common.submit`, which maps a propose-time `OrderRefused` to exit 2 and an execute-time rejection to exit 6). Only that module calls `engine.propose_order`/`execute_order`; `tests/test_order_submission.py` holds it so. Handlers take an optional `Brokerage` (engine + session initializer); tests pass `tests/engine_fake.FakeEngine` instead of patching module globals. Do not call broker SDKs directly from handlers. See `docs/adr/0006-execution-engine-as-core.md`.
+- Keep broker function lookup centralized through `brokers/registry.py` (the single source of truth; ADR 0004). Resolve at the call site via `registry.resolve_trade/holdings/validate`; never snapshot `broker_functions_map()` at import. Check user-named brokers with `cli/common.check_brokers`.
 
 ## ANTI-PATTERNS (SRC LAYER)
 - Adding new action logic directly in argument parsing blocks without wiring into `run_cli`/runtime envelope flow.

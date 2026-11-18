@@ -10,10 +10,10 @@ Root AGENTS.md conventions apply; this file documents TUI-only event-loop and in
 ## STRUCTURE
 ```
 src/tui/
-├── app.py              # Main loop, frame assembly, state orchestration (731 lines)
+├── app.py              # Main loop, frame assembly, order queue; submits via cli.submission
+├── broker_status.py    # Pure: each broker's status-line state from the order outcomes
 ├── input_handler.py    # CRITICAL: MFA/sync input interception via modal dialogs
-├── config.py           # Constants (palette, modal dims) + BROKERS list from BrokerConfig
-├── session_cache.py    # 5s TTL cache for broker auth status
+├── config.py           # Constants (palette, modal dims)
 ├── response_handler.py # stdout/stderr → ResponseBox widget with 100ms debounced redraws
 ├── widgets.py          # Custom urwid: EditWithCallback, ResponseBox (215 lines)
 ├── holdings_view.py    # Tabular position display
@@ -34,16 +34,16 @@ src/tui/
 - Routes to `ResponseBox` widget with debounced redraws (100ms)
 - Prevents flickering during high-volume concurrent order updates
 
-**Broker functions (from `brokers.registry`, ADR 0004):**
-- `app.py` builds its `BROKER_CONFIG` via `registry.broker_functions_map()` —
-  `{name: {trade, holdings, validate?}}`. There is no `tui/broker_functions.py`
-  anymore; the registry is the single source of truth.
-- `registry.get_broker_function(name, type)` checks `enabled` before returning.
-- Adding a broker is a single edit to `src/brokers/registry.py` (see src/brokers/AGENTS.md).
-
-**Session Management (`session_cache.py`):**
-- 5-second TTL cache for broker connection status
-- UI queries this cache instead of triggering expensive session validation
+**Order submission (`cli/submission.py`):**
+- `submit_all_orders` hands the queued orders to `submit_orders`, the same flow
+  the CLI runs, with `stop_on_rejection=False`: an execute-time rejection is
+  shown and the remaining orders still execute.
+- The broker status line comes from `broker_status.broker_states`, a pure
+  function over the order outcomes (queued -> placed / failed / skipped),
+  updated as each order executes. Test it without urwid.
+- Broker functions are resolved where they are called
+  (`registry.resolve_holdings(name)`), never at import. Adding a broker is a
+  single edit to `src/brokers/registry.py` (see src/brokers/AGENTS.md).
 
 ## ANTI-PATTERNS (TUI-SPECIFIC)
 - **`time.sleep()` / `threading.Event.wait()`**: Freezes entire interface. Use `asyncio.create_task()` instead
