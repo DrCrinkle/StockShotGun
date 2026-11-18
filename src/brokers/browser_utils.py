@@ -298,3 +298,67 @@ async def dismiss_consent_banner(page, selectors=CONSENT_DISMISS_SELECTORS, time
         logger.debug("dismissed consent banner via %s", selector)
         return selector
     return None
+
+
+class BrowserBrokerClient:
+    """One persistent browser per process for a broker driven through its website.
+
+    Subclasses implement ``_authenticate`` (start the browser, log in, set
+    ``_page`` and ``_is_authenticated``) and ``_trade_impl``. The browser is
+    created lazily on first use; ``_accounts`` caches account discovery for the
+    life of the logged-in browser and is dropped with it.
+    """
+
+    # The whole order, including any login a human must complete first.
+    TRADE_TIMEOUT_S = 120
+
+    def __init__(self, username: str, password: str, headless: bool = True):
+        self._username = username
+        self._password = password
+        self._headless = headless
+        self._browser = None
+        self._page = None
+        self._accounts = None
+        self._is_authenticated = False
+        self._trade_lock = asyncio.Lock()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self._browser:
+            await stop_browser(self._browser, log=logger)
+        self._browser = None
+        self._page = None
+        self._accounts = None
+        self._is_authenticated = False
+
+    async def _authenticate(self) -> None:
+        raise NotImplementedError
+
+    async def _trade_impl(self, side, qty, ticker, price) -> bool:
+        raise NotImplementedError
+
+    async def _ensure_authenticated(self) -> None:
+        if not self._is_authenticated or not self._browser:
+            await self._authenticate()
+
+    async def trade(self, side, qty, ticker, price) -> bool:
+        # One browser can drive one order at a time. The lock is taken outside
+        # the timeout so queued orders do not time out while they wait.
+        async with self._trade_lock:
+            return await asyncio.wait_for(
+                self._trade_impl(side, qty, ticker, price), timeout=self.TRADE_TIMEOUT_S
+            )
+
+    async def authenticate(self, name: str, progress=None) -> tuple[bool, str]:
+        """Log in now so later calls reuse the browser: ``(ok, message)``."""
+        if self._is_authenticated:
+            return True, ""
+        if progress:
+            progress(f"Authenticating {name}...")
+        try:
+            await self._ensure_authenticated()
+        except Exception as exc:
+            return False, f"{name} auth failed: {exc}"
+        return True, ""

@@ -10,8 +10,8 @@ from typing import cast
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from .browser_utils import (
+    BrowserBrokerClient,
     create_browser,
-    stop_browser,
     get_page_url,
     get_page_title,
     navigate_and_wait,
@@ -84,62 +84,30 @@ def _wellsfargo_parse_price(raw):
 logger = logging.getLogger(__name__)
 
 
-class WellsFargoClient:
+_OVERVIEW_URL_MARKERS = ("wellstrade", "brokoverview")
+_OVERVIEW_TITLE_MARKERS = ("brokerage overview", "wellstrade")
+
+
+def _shows_overview(url: str, title: str) -> bool:
+    """Either signal of the logged-in overview (a loose, mid-login check)."""
+    url, title = (url or "").lower(), (title or "").lower()
+    return any(m in url for m in _OVERVIEW_URL_MARKERS) or any(
+        m in title for m in _OVERVIEW_TITLE_MARKERS
+    )
+
+
+class WellsFargoClient(BrowserBrokerClient):
     """Wells Fargo Advisors client with browser automation."""
 
     COOKIES_PATH = str(settings.TOKENS_DIR / "wellsfargo_cookies.pkl")
-
-    def __init__(
-        self,
-        username: str,
-        password: str,
-        phone_suffix: str = "",
-        headless: bool = True,
-    ):
-        """Initialize Wells Fargo client with credentials.
-
-        Args:
-            username: Wells Fargo username
-            password: Wells Fargo password
-            phone_suffix: Optional phone number suffix for 2FA
-            headless: Run browser in headless mode
-        """
-        self._username = username
-        self._password = password
-        self._phone_suffix = phone_suffix
-        self._headless = headless
-
-        # State management
-        self._browser = None
-        self._page = None
-        self._is_authenticated = False
-        self._trade_lock = asyncio.Lock()
-        self._cached_accounts = None  # Cache accounts across orders
-
-    async def __aenter__(self):
-        """Async context manager entry. Browser created lazily on first operation."""
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """Async context manager exit. Cleanup browser if exists."""
-        if self._browser:
-            await stop_browser(self._browser, log=logger)
-            self._browser = None
-            self._page = None
-            self._is_authenticated = False
-
-    async def _ensure_authenticated(self):
-        """Ensure browser is authenticated. Lazy authentication - only creates browser when needed."""
-        if not self._is_authenticated or not self._browser:
-            await self._authenticate()
 
     async def _is_logged_in(self, page):
         """Check if the current page indicates an authenticated session."""
         url = (await cast(Awaitable[str], get_page_url(page))).lower()
         title = (await cast(Awaitable[str], get_page_title(page))).lower()
         return (
-            any(m in url for m in ("wellstrade", "brokoverview"))
-            and any(m in title for m in ("brokerage overview", "wellstrade"))
+            any(m in url for m in _OVERVIEW_URL_MARKERS)
+            and any(m in title for m in _OVERVIEW_TITLE_MARKERS)
         )
 
     async def _try_restore_cookies(self):
@@ -215,8 +183,6 @@ class WellsFargoClient:
             current_url = page.url
             page_title = ""
 
-            success_url_markers = ("wellstrade", "brokoverview")
-            success_title_markers = ("brokerage overview", "wellstrade")
 
             for attempt in range(
                 12
@@ -227,11 +193,8 @@ class WellsFargoClient:
                 page_title = await cast(Awaitable[str], get_page_title(page))
 
                 url_lower = (current_url or "").lower()
-                title_lower = page_title.lower()
 
-                if any(marker in url_lower for marker in success_url_markers) or any(
-                    marker in title_lower for marker in success_title_markers
-                ):
+                if _shows_overview(current_url, page_title):
                     if not login_verified:
                         broker_event("Successfully logged in!", logger=logger)
                     login_verified = True
@@ -257,11 +220,7 @@ class WellsFargoClient:
                 )
 
                 async def _check_login():
-                    url = (await cast(Awaitable[str], get_page_url(page))).lower()
-                    title = (await cast(Awaitable[str], get_page_title(page))).lower()
-                    return ("wellstrade" in url or "brokoverview" in url) and (
-                        "brokerage overview" in title or "wellstrade" in title
-                    )
+                    return await self._is_logged_in(page)
 
                 if await poll_for_condition(_check_login, timeout=120, interval=2):
                     broker_event("✓ Login successful!", logger=logger)
@@ -288,13 +247,7 @@ class WellsFargoClient:
             page_title = await cast(Awaitable[str], get_page_title(page))
 
             # Check if we're already on the overview/accounts page
-            already_on_overview = any(
-                keyword in current_url.lower()
-                for keyword in ["brokoverview", "wellstrade"]
-            ) or any(
-                keyword in page_title.lower()
-                for keyword in ["brokerage overview", "wellstrade"]
-            )
+            already_on_overview = _shows_overview(current_url, page_title)
 
             if "login" in current_url.lower() and not already_on_overview:
                 raise Exception(f"Wells Fargo login failed - still on login page: {current_url}")
@@ -601,13 +554,13 @@ class WellsFargoClient:
         assert self._page is not None
 
         # Use cached accounts or discover them
-        if self._cached_accounts:
-            accounts = self._cached_accounts
+        if self._accounts:
+            accounts = self._accounts
             broker_event(f"Using {len(accounts)} cached Wells Fargo account(s)", logger=logger)
         else:
             broker_event("Discovering Wells Fargo accounts...", logger=logger)
             accounts = await self._discover_accounts()
-            self._cached_accounts = accounts
+            self._accounts = accounts
             broker_event(f"Found {len(accounts)} Wells Fargo account(s)", logger=logger)
 
         all_holdings = {}
@@ -673,26 +626,6 @@ class WellsFargoClient:
 
         return all_holdings
 
-    async def trade(self, side, qty, ticker, price):
-        """Execute a trade on Wells Fargo Advisors.
-
-        Args:
-            side: "buy" or "sell"
-            qty: Number of shares
-            ticker: Stock symbol
-            price: Optional limit price (None for market order)
-
-        Returns:
-            Number of successful trades or None if error
-        """
-        # Serialize trades — single browser can only do one at a time
-        # Acquire lock outside timeout so queued orders don't timeout while waiting
-        async with self._trade_lock:
-            return await asyncio.wait_for(
-                self._trade_impl(side, qty, ticker, price),
-                timeout=120,
-            )
-
     async def _trade_impl(self, side, qty, ticker, price):
         # Save original price parameter (user-specified price, if any)
         user_specified_price = price
@@ -701,12 +634,12 @@ class WellsFargoClient:
         assert self._page is not None
 
         # Use cached accounts to avoid navigating back to overview between orders
-        if self._cached_accounts:
-            accounts = self._cached_accounts
+        if self._accounts:
+            accounts = self._accounts
             broker_event(f"Using {len(accounts)} cached Wells Fargo account(s)", logger=logger)
         else:
             accounts = await self._discover_accounts()
-            self._cached_accounts = accounts
+            self._accounts = accounts
             broker_event(f"Found {len(accounts)} Wells Fargo account(s)", logger=logger)
 
         success_count = 0
@@ -1144,7 +1077,6 @@ async def get_wellsfargo_session():
     client = WellsFargoClient(
         username=os.getenv("WELLSFARGO_USER"),
         password=os.getenv("WELLSFARGO_PASS"),
-        phone_suffix=os.getenv("WELLSFARGO_PHONE_SUFFIX") or "",
         headless=os.getenv("HEADLESS", "false").lower() == "true",
     )
     broker_event("✓ Wells Fargo credentials loaded", logger=logger)
@@ -1152,16 +1084,4 @@ async def get_wellsfargo_session():
 
 
 async def wellsfargoAuthenticate(session, progress=None):
-    """Log the session's browser client in now, so later calls reuse it."""
-    client = session.get("client")
-    if client is None:
-        return False, "WellsFargo client not initialized"
-    if client._is_authenticated:
-        return True, ""
-    if progress:
-        progress("Authenticating WellsFargo...")
-    try:
-        await client._ensure_authenticated()
-    except Exception as exc:
-        return False, f"WellsFargo auth failed: {exc}"
-    return True, ""
+    return await session["client"].authenticate("WellsFargo", progress)

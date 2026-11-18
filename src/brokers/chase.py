@@ -6,7 +6,7 @@ import asyncio
 import logging
 import traceback
 import uuid
-from brokers.browser_utils import create_browser, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
+from brokers.browser_utils import BrowserBrokerClient, create_browser, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
 from brokers.base import broker_event, format_qty
 
 # Chase API base
@@ -56,44 +56,8 @@ TRADE_ENTRY_URL = "https://secure.chase.com/web/auth/dashboard#/dashboard/oi-tra
 logger = logging.getLogger(__name__)
 
 
-class ChaseClient:
-    """Chase Invest client with browser automation."""
-
-    def __init__(self, username: str, password: str, headless: bool = True):
-        """Initialize Chase client with credentials.
-
-        Args:
-            username: Chase username
-            password: Chase password
-            headless: Run browser in headless mode
-        """
-        self._username = username
-        self._password = password
-        self._headless = headless
-
-        # State management
-        self._browser = None
-        self._page = None
-        self._accounts = None
-        self._is_authenticated = False
-        self._trade_lock = asyncio.Lock()
-
-    async def __aenter__(self):
-        """Async context manager entry. Browser created lazily on first operation."""
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """Async context manager exit. Cleanup browser if exists."""
-        if self._browser:
-            await stop_browser(self._browser, log=logger)
-            self._browser = None
-            self._page = None
-            self._is_authenticated = False
-
-    async def _ensure_authenticated(self):
-        """Ensure browser is authenticated. Lazy authentication - only creates browser when needed."""
-        if not self._is_authenticated or not self._browser:
-            await self._authenticate()
+class ChaseClient(BrowserBrokerClient):
+    """Chase Invest: browser login, then Chase's own JSON API through the page."""
 
     async def _authenticate(self):
         """Authenticate with Chase using browser automation."""
@@ -762,7 +726,7 @@ class ChaseClient:
 
         return all_holdings
 
-    async def trade(self, side, qty, ticker, price):
+    async def _trade_impl(self, side, qty, ticker, price):
         """Execute a trade on Chase using the direct API flow.
 
         Observed endpoints (captured via XHR interception 2026-02-25):
@@ -780,15 +744,6 @@ class ChaseClient:
         Returns:
             True if any account trade succeeded, False otherwise
         """
-        # Serialize trades — single browser can only do one at a time
-        # Acquire lock outside timeout so queued orders don't timeout while waiting
-        async with self._trade_lock:
-            return await asyncio.wait_for(
-                self._trade_impl(side, qty, ticker, price),
-                timeout=120,
-            )
-
-    async def _trade_impl(self, side, qty, ticker, price):
         await self._ensure_authenticated()
 
         account_ids = await self._get_account_ids()
@@ -1023,16 +978,4 @@ async def get_chase_session():
 
 
 async def chaseAuthenticate(session, progress=None):
-    """Log the session's browser client in now, so later calls reuse it."""
-    client = session.get("client")
-    if client is None:
-        return False, "Chase client not initialized"
-    if client._is_authenticated:
-        return True, ""
-    if progress:
-        progress("Authenticating Chase...")
-    try:
-        await client._ensure_authenticated()
-    except Exception as exc:
-        return False, f"Chase auth failed: {exc}"
-    return True, ""
+    return await session["client"].authenticate("Chase", progress)

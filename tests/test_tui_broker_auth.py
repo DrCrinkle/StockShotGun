@@ -10,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from brokers.browser_utils import BrowserBrokerClient  # noqa: E402
 from tui.broker_auth import (  # noqa: E402
     interactive_auth_brokers,
     authenticate_broker,
@@ -113,39 +114,47 @@ class SofiAuthTest(unittest.TestCase):
         self.assertIn("browser died", message)
 
 
+class _FakeBrowserClient(BrowserBrokerClient):
+    """A browser broker client whose login is scripted instead of driven."""
+
+    def __init__(self, fail=None):
+        super().__init__("user", "pass")
+        self.logins = 0
+        self.fail = fail
+
+    async def _authenticate(self):
+        self.logins += 1
+        if self.fail:
+            raise RuntimeError(self.fail)
+        self._browser = object()
+        self._is_authenticated = True
+
+
 class ClientBrokerAuthTest(unittest.TestCase):
-    """Chase and Wells Fargo keep a client object that can re-authenticate."""
+    """Chase and Wells Fargo keep one browser client that logs in once."""
 
     def test_already_authenticated_client_is_ready_without_reauth(self):
-        client = mock.Mock()
-        client._is_authenticated = True
-        client._ensure_authenticated = mock.AsyncMock()
+        client = _FakeBrowserClient()
+        run(client._ensure_authenticated())
         status, _ = run(authenticate_broker("Chase", {"client": client}))
         self.assertEqual(status, "ready")
-        client._ensure_authenticated.assert_not_awaited()
+        self.assertEqual(client.logins, 1)
 
     def test_unauthenticated_client_is_authenticated(self):
-        client = mock.Mock()
-        client._is_authenticated = False
-        client._ensure_authenticated = mock.AsyncMock()
+        client = _FakeBrowserClient()
         status, _ = run(authenticate_broker("WellsFargo", {"client": client}))
         self.assertEqual(status, "ready")
-        client._ensure_authenticated.assert_awaited_once()
+        self.assertEqual(client.logins, 1)
 
     def test_failure_is_reported_with_the_reason(self):
-        client = mock.Mock()
-        client._is_authenticated = False
-        client._ensure_authenticated = mock.AsyncMock(side_effect=RuntimeError("captcha"))
+        client = _FakeBrowserClient(fail="captcha")
         status, message = run(authenticate_broker("Chase", {"client": client}))
         self.assertEqual(status, "failed")
         self.assertIn("captcha", message)
 
     def test_progress_callback_fires_before_a_slow_login(self):
         seen = []
-        client = mock.Mock()
-        client._is_authenticated = False
-        client._ensure_authenticated = mock.AsyncMock()
-        run(authenticate_broker("Chase", {"client": client}, progress=seen.append))
+        run(authenticate_broker("Chase", {"client": _FakeBrowserClient()}, progress=seen.append))
         self.assertTrue(any("Chase" in line for line in seen))
 
 
