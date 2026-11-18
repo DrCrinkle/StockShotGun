@@ -18,6 +18,14 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Every order run writes the RSA ledger for a placed buy. A test that
+    names no store must land in its own temp file, never the project's
+    default database."""
+    monkeypatch.setenv("SSG_DB_PATH", str(tmp_path / "automation.sqlite3"))
+
+
+@pytest.fixture(autouse=True)
 def _no_live_finra(monkeypatch: pytest.MonkeyPatch) -> None:
     """The signals scan always includes the FINRA source. Tests that don't
     inject a FINRA fetcher must never reach api.finra.org, so the real fetch

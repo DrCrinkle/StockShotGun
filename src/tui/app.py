@@ -18,12 +18,14 @@ BROKER_CONFIG = broker_functions_map()
 import interaction
 from tui.input_handler import tui_input_handler
 from brokers import session_manager
-from cli.common import (
-    _leg_label,
+from cli.submission import (
     aggregate_execution_results,
+    leg_label as _leg_label,
+    render_execution_result,
+)
+from cli.common import (
     extract_discovery_skips,
     get_engine,
-    render_execution_result,
 )
 from enforcement import GateError
 from robin_stocks.robinhood.helper import (

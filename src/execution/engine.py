@@ -265,7 +265,7 @@ class ExecutionEngine:
         try:
             sweep = await self._rsa().sweep_trade(
                 trade_id,
-                self._read_holdings,
+                self.read_holdings,
                 today=today,
                 now=datetime.now(),
                 persist=not dry_run,
@@ -314,7 +314,7 @@ class ExecutionEngine:
             "persisted_position_ids": sweep.persisted_position_ids,
         }
 
-    async def _read_holdings(self, broker: str, symbol: str) -> Any:
+    async def read_holdings(self, broker: str, symbol: str) -> Any:
         """The RSA service's holdings reader over this engine's broker servers."""
         from rsa_domain.sweep import BrokerNotRegistered  # type: ignore[import-untyped]
 
@@ -655,7 +655,7 @@ class ExecutionEngine:
                 ticker=ticker,
                 split_ratio=split_ratio,
                 execution=execution,
-                read_holdings=self._read_holdings,
+                read_holdings=self.read_holdings,
                 expected_split_date=expected_split_date,
                 signal_id=signal_id,
             )

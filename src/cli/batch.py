@@ -17,15 +17,14 @@ from brokers.registry import broker_functions_map  # type: ignore[import-untyped
 # Per-broker functions derived from the broker registry (ADR 0004).
 BROKER_FUNCTIONS = broker_functions_map()
 
+from cli.submission import aggregate_execution_results, render_execution_result
 from cli.common import (
     _default_brokers_for_trade,
     _mock_batch_results,
     _raise_parser_error,
-    aggregate_execution_results,
     extract_discovery_skips,
     Brokerage,
     live_brokerage,
-    render_execution_result,
     capture_rsa_trade,
 )
 

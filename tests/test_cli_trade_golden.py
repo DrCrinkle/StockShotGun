@@ -145,6 +145,7 @@ def test_dry_run_is_full_pipeline_rehearsal():
 
     proposes = engine.calls_to("propose_order")
     executes = engine.calls_to("execute_order")
+    assert engine.call_order == ["validate_targets", "propose_order", "execute_order"]
     assert len(proposes) == 1 and proposes[0]["dry_run"] is True
     assert len(executes) == 1 and executes[0]["dry_run"] is True
     assert executes[0]["proposal_id"] == "p1"
@@ -156,6 +157,29 @@ def test_dry_run_is_full_pipeline_rehearsal():
     assert any(
         "DRY RUN" in m and "rehearsal" in m.lower() for m in data.get("messages", [])
     )
+
+
+def test_a_placed_buy_is_written_to_the_ledger_named_by_db_path(tmp_path):
+    """`--db-path` used to be ignored by buy/sell: the ledger write went to the
+    engine's default store. The run's store is the one written."""
+    from rsa_domain.service import RsaService
+
+    db = str(tmp_path / "run.sqlite3")
+    engine = FakeEngine(holdings={"Public": {"acct-1": [{"symbol": "XYZ", "quantity": 1}]}})
+    _, data = _trade(_args(broker=["Public"], split_ratio="1:10", db_path=db), _ctx(), engine)
+
+    trade = RsaService(db).trade(1)
+    assert trade is not None
+    assert (trade.ticker, trade.split_ratio) == ("XYZ", "1:10")
+    assert any("RSA ledger: trade #1" in m for m in data["messages"])
+
+
+def test_a_lower_case_ticker_is_traded_upper_case():
+    engine = FakeEngine()
+    _, data = _trade(_args(ticker=" xyz ", broker=["Public"]), _ctx(), engine)
+
+    assert engine.calls_to("propose_order")[0]["ticker"] == "XYZ"
+    assert data["order"]["ticker"] == "XYZ"
 
 
 def test_sessions_are_initialized_for_the_selected_brokers_before_any_engine_call():
@@ -329,27 +353,43 @@ def test_discovery_skip_is_surfaced_in_the_envelope():
     assert "Robinhood" in data["results"]["statuses"][0]["skipped"]
 
 
-def test_every_broker_skipped_at_discovery_is_not_success():
-    """A zero-leg proposal renders 0/0/0, which `compute_trade_exit_code` reads
-    as SUCCESS. An order that placed nothing anywhere must never exit 0."""
-    engine = FakeEngine(
-        proposals=[
-            {
-                "proposal_id": "prop-empty",
-                "estimated_usd": 0.0,
-                "leg_count": 0,
-                "accounts_by_broker": {},
-                "skipped_brokers": [
-                    {"broker": b, "account_id": "", "reason": "account_discovery_failed",
-                     "detail": f"{b}: no real account_ids"}
-                    for b in ("Public", "Robinhood")
-                ],
-            }
-        ]
-    )
-    with pytest.raises(CliRuntimeError) as excinfo:
-        _trade(_args(ticker="KAPA", broker=["Public", "Robinhood"]), _ctx(), engine)
+def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
+    """An order that placed nothing anywhere must never exit 0. With every
+    broker dropped at account discovery the real gate has no target left and
+    refuses at propose time, so nothing is minted or executed."""
+    from enforcement import AuditLog, EnforcementCore, ProposalStore
+    from enforcement.circuit_breaker import CircuitBreaker
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import AccountDiscoveryError
 
-    assert excinfo.value.exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
-    assert "Public" in str(excinfo.value)
-    assert engine.calls_to("execute_order") == []
+    class _NoAccounts:
+        async def list_accounts_at_broker(self):
+            raise AccountDiscoveryError("session yielded no real account_ids")
+
+    engine = ExecutionEngine(
+        broker_servers={"Public": _NoAccounts(), "Robinhood": _NoAccounts()},
+        core=EnforcementCore(
+            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
+            audit=AuditLog(tmp_path / "audit.jsonl"),
+            breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
+            proposal_ttl_seconds=60.0,
+        ),
+        provider=PermissiveAccountStatusProvider(),
+        store_path=str(tmp_path / "automation.sqlite3"),
+    )
+
+    async def init_sessions(brokers):
+        return None
+
+    with pytest.raises(CliRuntimeError) as excinfo:
+        _run(
+            run_trade(
+                _args(ticker="KAPA", broker=["Public", "Robinhood"]),
+                None,
+                _ctx(),
+                Brokerage(engine=engine, init_sessions=init_sessions),
+            )
+        )
+
+    assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
+    assert "no eligible accounts" in str(excinfo.value)
