@@ -750,6 +750,19 @@ def main():
         _reject_unhonored_account(args)
 
         if not any([args.action, args.quantity, args.ticker, args.from_file]):
+            # The TUI always places live orders at live brokers: a rehearsal
+            # flag there would be accepted and dropped, on a real-money path.
+            rehearsal = [
+                flag
+                for flag, on in (("--dry-run", args.dry_run), ("--mock-brokers", args.mock_brokers))
+                if on
+            ]
+            if rehearsal:
+                raise CliRuntimeError(
+                    f"{' and '.join(rehearsal)} not supported by the interactive TUI, "
+                    "which places live orders. Run buy, sell or --from-file with it.",
+                    ExitCode.INVALID_ARGS,
+                )
             if context.non_interactive:
                 raise CliRuntimeError(
                     "Action is required in --non-interactive mode",
