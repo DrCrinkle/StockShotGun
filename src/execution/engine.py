@@ -22,7 +22,9 @@ from execution.in_process import (
     build_broker_mcp_spec,
 )
 from execution.ports import BrokerPort
+from brokers import holdings as holdings_reader
 from execution.redaction import strip_credentials
+from execution.sell_plan import SweptPosition, plan_sell
 from execution.telemetry import logged_tool
 from enforcement import (
     AccountStatusProvider,
@@ -31,7 +33,6 @@ from enforcement import (
     GateError,
     OrderIntent,
     OrderSide,
-    gate_order,
 )
 
 if TYPE_CHECKING:
@@ -260,13 +261,18 @@ class ExecutionEngine:
         elapsed. `symbol` is where the shares were seen: the ticker, or its
         temporary `{ticker}D` symbol during reorganisation.
         """
+        return await self._sweep(trade_id, self.read_holdings, dry_run=dry_run)
+
+    async def _sweep(
+        self, trade_id: int, read_holdings: Any, *, dry_run: bool
+    ) -> dict[str, Any]:
         from rsa_domain.service import InvalidSplitRatio  # type: ignore[import-untyped]
 
         today = date.today()
         try:
             sweep = await self._rsa().sweep_trade(
                 trade_id,
-                self.read_holdings,
+                read_holdings,
                 today=today,
                 now=datetime.now(),
                 persist=not dry_run,
@@ -500,13 +506,25 @@ class ExecutionEngine:
         principal review. Never auto-executes — live sells still require the
         explicit two-step propose/execute flow with `--live`.
 
-        The returned proposal binds to a multi-leg fan-out where each leg is
-        ONE arrived (broker, account_id, observed_qty) tuple. Each leg's
-        quantity is the observed post-split quantity (not pre-split) — that
-        IS what's available to sell. The price arg, if supplied, applies to
-        every leg; otherwise the proposal is a market-order-shaped intent.
+        Proposals go through `propose_order`, the one propose path, with the
+        legs named: an account-scoped broker sells each arrived position in
+        its own account; a blind broker gets one blind leg, only when every
+        position there arrived and every account holds the same quantity
+        (`execution.sell_plan`). Each leg's quantity is the observed
+        post-split quantity, and one proposal is minted per quantity. A
+        position that cannot be sold safely is listed in `not_proposed`.
+        The price arg, if supplied, applies to every leg; otherwise the
+        proposal is a market-order-shaped intent.
         """
-        sweep_result = await self.run_sweep(trade_id, dry_run=True)
+        # The sweep's own holdings reads, kept so a blind broker's per-account
+        # quantities are known without reading it a second time.
+        reads: dict[tuple[str, str], Any] = {}
+
+        async def read_and_keep(broker: str, symbol: str) -> Any:
+            reads[(broker, symbol)] = await self.read_holdings(broker, symbol)
+            return reads[(broker, symbol)]
+
+        sweep_result = await self._sweep(trade_id, read_and_keep, dry_run=True)
         if not sweep_result.get("ok"):
             return sweep_result
         arrived = sweep_result.get("would_sell", [])
@@ -520,54 +538,57 @@ class ExecutionEngine:
             }
 
         ticker = sweep_result["ticker"]
-
-        # A share seen under the temporary `{ticker}D` symbol is not proposed:
-        # the freeze list and limits match the exact ticker, so a sell under
-        # another symbol would slip past a freeze on this one. It is reported
-        # for the operator instead.
-        under_other_symbol = [c for c in arrived if c["symbol"] != ticker]
-        sellable = [c for c in arrived if c["symbol"] == ticker]
-
-        # A single OrderIntent has one qty across all its targets, so each
-        # distinct observed_qty becomes its own fan-out proposal.
-        qty_groups: dict[float, list[dict[str, Any]]] = {}
-        for c in sellable:
-            qty_groups.setdefault(float(c["observed_qty"]), []).append(c)
+        plan = plan_sell(
+            ticker,
+            [
+                SweptPosition(
+                    broker=c["broker"],
+                    account_id=c["account_id"],
+                    symbol=c["symbol"],
+                    arrived=c["resolved_status"] == "share_arrived",
+                    observed_qty=c["observed_qty"],
+                )
+                for c in sweep_result["classifications"]
+            ],
+            {
+                broker: holdings_reader.quantity_by_account(holdings, ticker)
+                for (broker, symbol), holdings in reads.items()
+                if symbol == ticker
+            },
+            lambda broker: self.broker_servers[broker].account_scoped_trade,
+        )
 
         proposals: list[dict[str, Any]] = []
-        ref_price = price if price is not None else 0.0
-        for qty, group_legs in qty_groups.items():
-            targets = tuple(
-                BrokerAccount(c["broker"], c["account_id"]) for c in group_legs
-            )
-            intent = OrderIntent(
-                ticker=ticker,
-                side=OrderSide.SELL,
-                qty=qty,
-                targets=targets,
-                price=price,
-                dry_run=False,
-            )
+        for qty, accounts in plan.groups.items():
+            legs = [
+                {"broker": broker, "account_id": account_id}
+                for broker, ids in accounts.items()
+                for account_id in ids
+            ]
             try:
-                proposal, decision = gate_order(
-                    self.core,
-                    intent,
-                    self.provider,
-                    ref_price=ref_price,
+                proposal = await self._propose(
+                    ticker=ticker,
+                    qty=qty,
+                    side="sell",
+                    brokers=list(accounts),
+                    price=price,
+                    dry_run=False,
+                    accounts={
+                        broker: ids
+                        for broker, ids in accounts.items()
+                        if self.broker_servers[broker].account_scoped_trade
+                    },
                 )
-            except GateError as e:
+            except (GateError, AccountTargetError) as e:
                 # One group's rejection doesn't kill siblings — surface the
                 # failure inline and keep proposing the rest.
                 proposals.append(
                     {
                         "ok": False,
                         "qty": qty,
-                        "reason": e.reason,
+                        "reason": getattr(e, "reason", "account_target"),
                         "detail": str(e),
-                        "legs": [
-                            {"broker": c["broker"], "account_id": c["account_id"]}
-                            for c in group_legs
-                        ],
+                        "legs": legs,
                     }
                 )
                 continue
@@ -575,18 +596,16 @@ class ExecutionEngine:
                 {
                     "ok": True,
                     "qty": qty,
-                    "proposal_id": proposal.proposal_id,
-                    "valid_until_ts": proposal.valid_until_ts,
-                    "estimated_usd": proposal.estimated_usd,
-                    "leg_count": proposal.leg_count,
+                    "proposal_id": proposal["proposal_id"],
+                    "valid_until_ts": proposal["valid_until_ts"],
+                    "estimated_usd": proposal["estimated_usd"],
+                    "leg_count": proposal["leg_count"],
                     "legs": [
-                        {"broker": c["broker"], "account_id": c["account_id"]}
-                        for c in group_legs
+                        {"broker": broker, "account_id": account_id}
+                        for broker, ids in proposal["accounts_by_broker"].items()
+                        for account_id in ids
                     ],
-                    "skipped_brokers": [
-                        {"broker": b, "account_id": a, "reason": r}
-                        for (b, a, r) in decision.skipped_brokers
-                    ],
+                    "skipped_brokers": proposal["skipped_brokers"],
                 }
             )
 
@@ -612,17 +631,8 @@ class ExecutionEngine:
             ],
         }
         # Added only when non-empty, so the common-case response has no extra key.
-        if under_other_symbol:
-            result["not_proposed"] = [
-                {
-                    "broker": c["broker"],
-                    "account_id": c["account_id"],
-                    "symbol": c["symbol"],
-                    "observed_qty": c["observed_qty"],
-                    "reason": "held_under_temporary_symbol",
-                }
-                for c in under_other_symbol
-            ]
+        if plan.refused:
+            result["not_proposed"] = [r.as_dict() for r in plan.refused]
         return result
 
     @logged_tool(tool="router.record_rsa_trade")
@@ -877,6 +887,29 @@ class ExecutionEngine:
         EXACT (broker, account) target; `execute_order` looks the legs up by
         `proposal_id`.
         """
+        return await self._propose(
+            ticker=ticker,
+            qty=qty,
+            side=side,
+            brokers=brokers,
+            price=price,
+            dry_run=dry_run,
+            accounts=accounts,
+        )
+
+    async def _propose(
+        self,
+        *,
+        ticker: str,
+        qty: float,
+        side: str,
+        brokers: list[str] | str | None,
+        price: float | None,
+        dry_run: bool,
+        accounts: dict[str, list[str]] | None,
+    ) -> dict[str, Any]:
+        """`propose_order`'s body, for `sell_arrived`, so its proposals are
+        not logged as a second tool call."""
         names = self._resolve_brokers(brokers)
         accounts_by_broker, discovery_skips = await self._discover_accounts(names)
         reject_untargetable_brokers(
@@ -893,12 +926,10 @@ class ExecutionEngine:
             price=price,
             dry_run=dry_run,
         )
-        ref_price = price if price is not None else 0.0
-        proposal, decision = gate_order(
-            self.core,
+        proposal, decision = self.core.propose_order(
             intent,
             self.provider,
-            ref_price=ref_price,
+            ref_price=price if price is not None else 0.0,
         )
         return {
             "proposal_id": proposal.proposal_id,

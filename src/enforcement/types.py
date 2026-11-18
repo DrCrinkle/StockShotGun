@@ -99,7 +99,7 @@ class Proposal:
 
 @dataclass
 class GateDecision:
-    """Result of `gate_order()`. allowed=False means the broker call MUST NOT
+    """Result of `EnforcementCore.propose_order`. allowed=False means the broker call MUST NOT
     happen; rejections always include a reason and a human-readable message."""
 
     allowed: bool

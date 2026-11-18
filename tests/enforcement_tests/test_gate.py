@@ -18,7 +18,6 @@ from enforcement import (
     PerOrderLimitExceeded,
     TokenAlreadyUsed,
     TokenExpired,
-    gate_order,
 )
 from enforcement.audit_log import AuditEntry
 from harness import make_core
@@ -58,7 +57,7 @@ def _buy_intent(qty: float = 10.0, price: float | None = 5.0, dry_run: bool = Tr
 
 def test_propose_returns_per_leg_tokens(core: EnforcementCore):
     intent = _buy_intent()
-    proposal, decision = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, decision = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     assert proposal.proposal_id
     assert proposal.leg_count == 1
     leg = proposal.legs[0]
@@ -69,7 +68,7 @@ def test_propose_returns_per_leg_tokens(core: EnforcementCore):
 def test_intent_mismatch_between_propose_and_execute_is_rejected(core: EnforcementCore):
     proposed = _buy_intent(qty=10.0, dry_run=False)
     different = _buy_intent(qty=11.0, dry_run=False)
-    proposal, _ = gate_order(core, proposed, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(proposed, FakeProvider(), ref_price=5.0)
     leg_token = proposal.legs[0].token
     with pytest.raises(IntentMismatch):
         core.gate_execute_leg(
@@ -81,7 +80,7 @@ def test_intent_mismatch_between_propose_and_execute_is_rejected(core: Enforceme
 
 def test_token_is_single_use(core: EnforcementCore):
     intent = _buy_intent(dry_run=False)
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     leg = BrokerAccount("Robinhood", "acc1")
     leg_token = proposal.legs[0].token
     core.gate_execute_leg(leg_token=leg_token, intent=intent, leg=leg)
@@ -92,7 +91,7 @@ def test_token_is_single_use(core: EnforcementCore):
 def test_token_expires(core: EnforcementCore):
     core.proposal_ttl_seconds = 0.01
     intent = _buy_intent(dry_run=False)
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     time.sleep(0.05)
     with pytest.raises(TokenExpired):
         core.gate_execute_leg(
@@ -116,7 +115,7 @@ def test_per_order_limit_enforced(core: EnforcementCore, monkeypatch: pytest.Mon
     monkeypatch.setenv("SSG_MAX_ORDER_USD", "10")
     intent = _buy_intent(qty=10.0, price=5.0)
     with pytest.raises(PerOrderLimitExceeded):
-        gate_order(core, intent, FakeProvider(), ref_price=5.0)
+        core.propose_order(intent, FakeProvider(), ref_price=5.0)
 
 
 def test_daily_limit_enforced(core: EnforcementCore, monkeypatch: pytest.MonkeyPatch):
@@ -132,33 +131,33 @@ def test_daily_limit_enforced(core: EnforcementCore, monkeypatch: pytest.MonkeyP
     )
     intent = _buy_intent(qty=20.0, price=5.0)
     with pytest.raises(DailyLimitExceeded):
-        gate_order(core, intent, FakeProvider(), ref_price=5.0)
+        core.propose_order(intent, FakeProvider(), ref_price=5.0)
 
 
 def test_frozen_ticker_rejected(core: EnforcementCore, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SSG_FROZEN_TICKERS", "TSLA,GME")
     with pytest.raises(FrozenTicker):
-        gate_order(core, _buy_intent(), FakeProvider(), ref_price=5.0)
+        core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
 
 
 def test_circuit_breaker_opens_after_threshold(core: EnforcementCore):
     core.breaker.record_failure("Robinhood", "network")
     core.breaker.record_failure("Robinhood", "network")
     with pytest.raises(CircuitOpen):
-        gate_order(core, _buy_intent(), FakeProvider(), ref_price=5.0)
+        core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
 
 
 def test_audit_chain_verifies(core: EnforcementCore):
     intent = _buy_intent()
-    gate_order(core, intent, FakeProvider(), ref_price=5.0)
-    gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    core.propose_order(intent, FakeProvider(), ref_price=5.0)
+    core.propose_order(intent, FakeProvider(), ref_price=5.0)
     ok, count, msg = core.audit.verify()
     assert ok, msg
     assert count >= 2
 
 
 def test_audit_chain_tamper_detected(core: EnforcementCore):
-    gate_order(core, _buy_intent(), FakeProvider(), ref_price=5.0)
+    core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
     raw = core.audit.path.read_text(encoding="utf-8")
     # Flip a single character inside the JSON payload to break the chain
     tampered = raw.replace('"kind":"propose"', '"kind":"PROPOSE"', 1)

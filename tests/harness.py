@@ -36,10 +36,14 @@ def holdings_spec(
     """A broker holding `qty_map` (symbol -> shares) in one account, "acc1",
     in the shape every real broker returns: {account_id: [position, ...]}.
     Trades always succeed. `account_scoped_trade=True` simulates a broker like
-    Fennel whose trade fn takes the leg's account_id."""
+    Fennel whose trade fn takes the leg's account_id, and whose account
+    discovery reports "acc1"."""
 
     async def fake_trade(side, qty, ticker, price, account_id=None):
         return True
+
+    async def accounts():
+        return ["acc1"]
 
     async def fake_holdings(ticker=None):
         return {
@@ -55,4 +59,5 @@ def holdings_spec(
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         account_scoped_trade=account_scoped_trade,
+        **({"list_accounts_fn": accounts} if account_scoped_trade else {}),
     )

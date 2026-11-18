@@ -238,25 +238,3 @@ class EnforcementCore:
                 },
             )
         )
-
-
-def gate_order(
-    core: EnforcementCore,
-    intent: OrderIntent,
-    provider: AccountStatusProvider,
-    *,
-    ref_price: float,
-    stored_qty_by_account: dict[BrokerAccount, float] | None = None,
-    force_reconcile: bool = False,
-) -> tuple[Proposal, GateDecision]:
-    """Module-level convenience: equivalent to `core.propose_order(...)`.
-
-    The ExecutionEngine calls THIS function before every broker call.
-    """
-    return core.propose_order(
-        intent,
-        provider,
-        ref_price=ref_price,
-        stored_qty_by_account=stored_qty_by_account,
-        force_reconcile=force_reconcile,
-    )

@@ -141,7 +141,10 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         this tool only proposes. A share held under the temporary
         `<ticker>D` symbol is listed in `not_proposed`, never proposed: the
         freeze list matches the exact ticker, so selling it is the operator's
-        call.
+        call. A broker that cannot target one account sells with ONE leg,
+        which it places in every account, so its positions are proposed only
+        when all have arrived and every account holds the same quantity;
+        otherwise they are in `not_proposed` with the reason.
         """
         return await router.sell_arrived(trade_id=trade_id, price=price)
 

@@ -16,7 +16,6 @@ from enforcement import (
     LiveOrderRequiresConfirmation,
     OrderIntent,
     OrderSide,
-    gate_order,
     idempotency_key,
 )
 from harness import make_core
@@ -121,7 +120,7 @@ def test_live_place_with_valid_token_succeeds(core: EnforcementCore):
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     leg_token = proposal.legs[0].token
     result = asyncio.run(
         server.place_at_broker(
@@ -185,7 +184,7 @@ def test_account_blind_spec_rejects_real_account_leg_before_sdk(
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     result = asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
@@ -240,7 +239,7 @@ def test_account_blind_spec_still_places_primary_leg(core: EnforcementCore):
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     result = asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
@@ -300,7 +299,7 @@ def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     result = asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
@@ -354,7 +353,7 @@ def _place_live(core: EnforcementCore, spec: BrokerMCPSpec) -> Any:
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
     return asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
