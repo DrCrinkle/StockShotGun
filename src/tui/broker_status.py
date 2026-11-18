@@ -44,7 +44,7 @@ def advance(states: Mapping[str, str], outcomes: Iterable[OrderOutcome]) -> dict
                 move(broker, FAILED)
             continue
         for leg in outcome.legs:
-            move(str(leg.get("broker")), PLACED if leg.get("ok") else FAILED)
+            move(leg.broker, PLACED if leg.ok else FAILED)
     return moved
 
 

@@ -9,6 +9,7 @@ run's own store. These tests write a real ledger in a temp database.
 import asyncio
 from datetime import date, datetime
 
+from execution.ports import ExecutionResult, PlaceResult
 from orders.submission import Order, OrderOutcome, ledger_terms, record_buy
 from engine_fake import FakeEngine
 from rsa_domain.recap import AutomationRecapStore
@@ -16,16 +17,17 @@ from rsa_domain.service import RsaService
 
 
 def _execution(ok=True, dry_run=False):
-    return {
-        "ticker": "ARTL",
-        "side": "buy",
-        "qty": 1.0,
-        "dry_run": dry_run,
-        "results": [
-            {"broker": "Fennel", "account_id": "acc1", "ok": ok},
-            {"broker": "Public", "account_id": "primary", "ok": ok},
-        ],
-    }
+    return ExecutionResult(
+        proposal_id="p",
+        dry_run=dry_run,
+        ticker="ARTL",
+        side="buy",
+        qty=1.0,
+        legs=tuple(
+            PlaceResult(broker=b, account_id=a, ok=ok, dry_run=dry_run, idempotency_key="k")
+            for b, a in (("Fennel", "acc1"), ("Public", "primary"))
+        ),
+    )
 
 
 def _outcome(action="buy", execution=None, split_ratio="1:100"):
@@ -90,8 +92,7 @@ def test_a_buy_with_every_leg_failed_is_not_recorded(tmp_path):
 
 def test_a_rejected_execution_is_not_recorded(tmp_path):
     db = str(tmp_path / "automation.sqlite3")
-    execution = _execution()
-    execution["rejected"] = True
+    execution = ExecutionResult.rejected("p", False, "proposal_not_found", "gone")
     assert _record(db, _outcome(execution=execution)) == []
     assert _trades(db) == []
 

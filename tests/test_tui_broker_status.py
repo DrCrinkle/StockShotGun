@@ -6,6 +6,7 @@ It used to set every broker to "queued" on submit and leave it there: the
 
 from __future__ import annotations
 
+from execution.ports import ExecutionResult, PlaceResult
 from orders.submission import Order, OrderOutcome, Skip
 from tui.broker_status import FAILED, PLACED, QUEUED, SKIPPED, advance, queued, settle
 
@@ -21,11 +22,16 @@ def _outcome(brokers, *, legs=None, rejected=False, validation=(), discovery=(),
         discovery_skipped=[Skip(b, r) for b, r in discovery],
     )
     if rejected:
-        outcome.execution = {"results": [], "rejected": True, "reason": "breaker_open"}
+        outcome.execution = ExecutionResult.rejected("p", False, "breaker_open", "circuit open")
     elif legs is not None:
-        outcome.execution = {
-            "results": [{"broker": b, "account_id": a, "ok": ok} for b, a, ok in legs]
-        }
+        outcome.execution = ExecutionResult(
+            proposal_id="p",
+            dry_run=False,
+            legs=tuple(
+                PlaceResult(broker=b, account_id=a, ok=ok, dry_run=False, idempotency_key="k")
+                for b, a, ok in legs
+            ),
+        )
     return outcome
 
 

@@ -18,6 +18,7 @@ from typing import Any
 from brokers.accounts import is_blind
 from enforcement import GateError
 from execution.engine import AccountTargetError
+from execution.ports import ExecutionResult, PlaceResult
 from orders.rsa_reader import ledger_reader
 from rsa_domain.service import RsaService, TradeRefused
 
@@ -77,7 +78,7 @@ def leg_label(broker: str, account_id: str | None) -> str:
     return f"{broker}:{account_id}"
 
 
-def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
+def render_execution_result(execution: ExecutionResult) -> dict[str, Any]:
     """Render one `ExecutionEngine.execute_order` result as the
     `{successful, failed, skipped, statuses}` dict that
     `cli_runtime.compute_trade_exit_code` and the printers read.
@@ -87,30 +88,23 @@ def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
     no skipped leg at execute time (skips happen at pre-flight and propose),
     so `skipped` is always 0, and dry-run renders like live.
 
-    The rejection variant (`rejected: True`, `results: []`) has no legs, so
-    it renders 0/0/0 with its `reason`/`detail` on the status entry; read
-    alone, that is SUCCESS to `compute_trade_exit_code`, which is why
-    `OrderOutcome.rendered` handles a rejection before calling this.
+    A rejected execution has no legs, so it renders 0/0/0 with its
+    `reason`/`detail` on the status entry; read alone, that is SUCCESS to
+    `compute_trade_exit_code`, which is why `OrderOutcome.rendered` handles
+    a rejection before calling this.
     """
-    legs = execution.get("results") or []
-    successful = [
-        leg_label(leg.get("broker", ""), leg.get("account_id")) for leg in legs if leg.get("ok")
-    ]
-    failed = [
-        leg_label(leg.get("broker", ""), leg.get("account_id"))
-        for leg in legs
-        if not leg.get("ok")
-    ]
+    successful = [leg_label(leg.broker, leg.account_id) for leg in execution.legs if leg.ok]
+    failed = [leg_label(leg.broker, leg.account_id) for leg in execution.legs if not leg.ok]
     status: dict[str, Any] = {
-        "ticker": execution.get("ticker"),
-        "action": execution.get("side"),
+        "ticker": execution.ticker,
+        "action": execution.side,
         "successful": successful,
         "failed": failed,
         "skipped": [],
     }
-    if execution.get("rejected"):
-        status["reason"] = execution.get("reason")
-        status["detail"] = execution.get("detail")
+    if execution.is_rejected:
+        status["reason"] = execution.rejection_reason
+        status["detail"] = execution.rejection_detail
     return {
         "successful": len(successful),
         "failed": len(failed),
@@ -131,7 +125,7 @@ def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any
 
 @dataclass
 class OrderOutcome:
-    """What became of one order. `execution` is the engine's raw result."""
+    """What became of one order. `execution` is the engine's result."""
 
     index: int  # position in the list handed to `submit_orders`
     order: Order
@@ -139,7 +133,7 @@ class OrderOutcome:
     validation_skipped: list[Skip]
     discovery_skipped: list[Skip] = field(default_factory=list)
     proposal: dict[str, Any] | None = None
-    execution: dict[str, Any] | None = None
+    execution: ExecutionResult | None = None
 
     @property
     def executed(self) -> bool:
@@ -147,16 +141,16 @@ class OrderOutcome:
 
     @property
     def rejected(self) -> bool:
-        return bool(self.execution and self.execution.get("rejected"))
+        return self.execution is not None and self.execution.is_rejected
 
     @property
-    def legs(self) -> list[dict[str, Any]]:
-        return list((self.execution or {}).get("results") or [])
+    def legs(self) -> tuple[PlaceResult, ...]:
+        return self.execution.legs if self.execution is not None else ()
 
     @property
     def placed_brokers(self) -> set[str]:
         """Bare broker names with at least one placed leg (never `Broker:acct`)."""
-        return {str(leg.get("broker")) for leg in self.legs if leg.get("ok")}
+        return {leg.broker for leg in self.legs if leg.ok}
 
     def rendered(self) -> dict[str, Any]:
         """This executed order as a `{successful, failed, skipped, statuses}`
@@ -165,8 +159,10 @@ class OrderOutcome:
         A rejected order carries no legs, yet nothing was placed at any broker
         it was proposed to, so it renders as failed at each of them.
         """
-        execution = self.execution or {}
-        if not self.rejected:
+        execution = self.execution
+        if execution is None:
+            raise ValueError(f"order {self.index} never executed; nothing to render")
+        if not execution.is_rejected:
             return render_execution_result(execution)
         return {
             "successful": 0,
@@ -179,8 +175,8 @@ class OrderOutcome:
                     "successful": [],
                     "failed": list(self.validated),
                     "skipped": [],
-                    "reason": execution.get("reason"),
-                    "detail": execution.get("detail"),
+                    "reason": execution.rejection_reason,
+                    "detail": execution.rejection_detail,
                 }
             ],
         }
@@ -287,12 +283,12 @@ def _one_line(text: Any) -> str:
     return squashed
 
 
-def _leg_line(leg: dict[str, Any]) -> str:
-    label = leg_label(leg.get("broker", ""), leg.get("account_id"))
-    detail = _one_line(leg.get("detail") or leg.get("error"))
-    if leg.get("ok"):
+def _leg_line(leg: PlaceResult) -> str:
+    label = leg_label(leg.broker, leg.account_id)
+    detail = _one_line(leg.detail)
+    if leg.ok:
         return f"✓ {label}: {detail or 'placed'}"
-    why = " - ".join(part for part in (leg.get("reason"), detail) if part)
+    why = " - ".join(part for part in (leg.reason, detail) if part)
     return f"✗ {label}: {why or 'failed'}"
 
 
@@ -349,7 +345,7 @@ async def record_buy(
     execution = outcome.execution
     if order.action != "buy" or execution is None:
         return
-    if execution.get("dry_run") or outcome.rejected or not outcome.placed_brokers:
+    if execution.dry_run or outcome.rejected or not outcome.placed_brokers:
         return
     if terms.unreadable is not None:
         say(f"⚠ {order.ticker} placed but RSA ledger write failed: {terms.unreadable}")
@@ -368,7 +364,7 @@ async def record_buy(
         recorded = await RsaService(store_path).record_trade(
             ticker=order.ticker,
             split_ratio=ratio,
-            execution=execution,
+            execution=execution.as_dict(),
             read_holdings=ledger_reader(engine),
             expected_split_date=terms.split_date,
             signal_id=terms.signal_id,
@@ -473,11 +469,11 @@ async def submit_orders(
                 f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
             executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
-            outcome.execution = executed.as_dict()
-            if outcome.rejected:
+            outcome.execution = executed
+            if executed.is_rejected:
                 say(
                     f"✗ {outcome.order.label} rejected by enforcement gate "
-                    f"({outcome.execution.get('reason')}): {outcome.execution.get('detail')}"
+                    f"({executed.rejection_reason}): {executed.rejection_detail}"
                 )
             else:
                 for leg in outcome.legs:

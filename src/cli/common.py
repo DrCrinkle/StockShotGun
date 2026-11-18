@@ -154,15 +154,16 @@ async def submit(
 
     rejected = submission.rejection
     if rejected is not None:
-        execution = rejected.execution or {}
+        execution = rejected.execution
+        assert execution is not None  # a rejected outcome has executed
         completed = submission.completed
         raise CliRuntimeError(
             f"Execution rejected by enforcement gate "
-            f"({execution.get('reason')}): {execution.get('detail')}",
+            f"({execution.rejection_reason}): {execution.rejection_detail}",
             ExitCode.FULL_BROKER_FAILURE,
             details={
-                "reason": execution.get("reason"),
-                "detail": execution.get("detail"),
+                "reason": execution.rejection_reason,
+                "detail": execution.rejection_detail,
                 "proposal_id": (rejected.proposal or {}).get("proposal_id"),
                 "brokers": rejected.validated,
                 "ticker": rejected.order.ticker,
