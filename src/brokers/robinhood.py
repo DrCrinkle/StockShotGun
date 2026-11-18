@@ -197,34 +197,25 @@ async def robinValidate(session, side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def robinTrade(session, side, qty, ticker, price, account_id=None):
-    """Execute a trade on Robinhood.
+async def robinTrade(session, side, qty, ticker, price, account_id):
+    """Place ONE order on `account_id` (Robinhood is account-scoped: the
+    engine dispatches one leg per account). True when Robinhood accepts it;
+    False for an account not on this login, which is never traded blind."""
 
-    Args:
-        account_id: when given (the engine's account-scoped dispatch), place
-            exactly ONE order for that account and return that single call's
-            result. When None, fan out over every account on the login.
-
-    Returns:
-        True: Trade executed successfully on at least one targeted account
-        False: Trade failed on all targeted accounts
-    """
-
-    all_accounts = await _get_robinhood_accounts()
-
-    if account_id is not None:
-        # Account-scoped dispatch: exactly one order, no internal fan-out.
-        # Without this narrowing, one leg per account against a blind fn
-        # would place N accounts x N legs = N**2 live orders.
-        all_accounts = [
-            a for a in all_accounts if str(a.get("account_number")) == str(account_id)
-        ]
-        if not all_accounts:
-            print(
-                f"Robinhood account {account_id} not found on this login; "
-                "refusing to place the order blind"
-            )
-            return False
+    account = next(
+        (
+            a
+            for a in await _get_robinhood_accounts()
+            if str(a.get("account_number")) == str(account_id)
+        ),
+        None,
+    )
+    if account is None:
+        print(
+            f"Robinhood account {account_id} not found on this login; "
+            "refusing to place the order blind"
+        )
+        return False
 
     if side not in ["buy", "sell"]:
         print(f"Invalid side: {side}")
@@ -243,27 +234,9 @@ async def robinTrade(session, side, qty, ticker, price, account_id=None):
     if price:
         base_order_args["limitPrice"] = price
 
-    order_tasks = [
-        asyncio.create_task(
-            _submit_order_for_account(
-                account,
-                order_function,
-                base_order_args,
-                side,
-                ticker,
-            )
-        )
-        for account in all_accounts
-    ]
-
-    if not order_tasks:
-        print("No Robinhood accounts available for trading")
-        return False
-
-    task_results = await asyncio.gather(*order_tasks, return_exceptions=True)
-    success_count = sum(result is True for result in task_results)
-
-    return success_count > 0
+    return await _submit_order_for_account(
+        account, order_function, base_order_args, side, ticker
+    )
 
 
 async def robinGetHoldings(session, ticker=None):
