@@ -7,12 +7,13 @@ Pure source layer: fetch + parse only. Storage lives in
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import httpx
+
+from rsa_domain.ratio import parse_ratio
 
 NASDAQ_SPLITS_URL = "https://api.nasdaq.com/api/calendar/splits"
 
@@ -25,11 +26,6 @@ _HEADERS = {
     "Accept": "application/json",
 }
 
-# Real Nasdaq data only ever uses ":" as the separator (e.g. "1 : 20").
-# "x" and "/" are accepted defensively against upstream formatting drift,
-# not formats observed in production payloads.
-_RATIO_RE = re.compile(r"^\s*(\d+)\s*[:x/]\s*(\d+)\s*$")
-
 SOURCE_NAME = "nasdaq_calendar"
 
 
@@ -40,22 +36,6 @@ class CalendarSignal:
     effective_date: str | None  # ISO YYYY-MM-DD, None if unparseable
     company: str
     raw: dict[str, Any] = field(compare=False)
-
-
-def _parse_ratio(raw_ratio: Any) -> tuple[int, int] | None:
-    """Parse a Nasdaq ratio string into (numerator, denominator).
-
-    Only accepts pure integer ratios ("1 : 10", "3:1"). Decimal ratios
-    ("1.5:1") and percentage-style rows ("5%") are real upstream shapes
-    Nasdaq emits for certain corporate actions (fund distributions, etc.)
-    that aren't ordinary splits — treated as unparseable, not fatal.
-    """
-    if not isinstance(raw_ratio, str):
-        return None
-    m = _RATIO_RE.match(raw_ratio)
-    if not m:
-        return None
-    return int(m.group(1)), int(m.group(2))
 
 
 def _parse_date(raw_date: Any) -> str | None:
@@ -88,16 +68,17 @@ def parse_splits_payload(payload: dict[str, Any] | None) -> list[CalendarSignal]
         ticker = row.get("symbol")
         if not isinstance(ticker, str) or not ticker.strip():
             continue
-        parsed = _parse_ratio(row.get("ratio"))
-        if parsed is None:
+        # Percentage rows ("5%") are stock dividends, not splits.
+        try:
+            ratio = parse_ratio(row.get("ratio"))
+        except ValueError:
             continue
-        num, den = parsed
-        if num <= 0 or den <= 0 or num >= den:  # forward split, 1:1, or zero-numerator — not an RSA candidate
+        if not ratio.is_reverse:
             continue
         signals.append(
             CalendarSignal(
                 ticker=ticker.strip().upper(),
-                ratio=f"{num}:{den}",
+                ratio=str(ratio),
                 effective_date=_parse_date(row.get("executionDate")),
                 company=str(row.get("name") or ""),
                 raw=row,

@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import math
-import re
 import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
+
+from rsa_domain.ratio import parse_ratio
 
 
 class HoldingsOutcome(StrEnum):
@@ -117,26 +117,6 @@ class SweepResult:
 HoldingsFn = Callable[[str], Awaitable[Any]]
 
 
-def parse_ratio(ratio_str: str) -> tuple[int, int]:
-    if not re.fullmatch(r"\d+:\d+", ratio_str.strip()):
-        raise ValueError("ratio must use N:D format, for example 1:25")
-
-    numerator_text, denominator_text = ratio_str.split(":", 1)
-    numerator = int(numerator_text)
-    denominator = int(denominator_text)
-    if numerator <= 0 or denominator <= 0:
-        raise ValueError("ratio numerator and denominator must be positive")
-    return numerator, denominator
-
-
-def calculate_expected_post_qty(
-    pre_split_qty: int, ratio_num: int, ratio_denom: int
-) -> int:
-    if pre_split_qty < 0:
-        raise ValueError("pre-split quantity cannot be negative")
-    return math.ceil(pre_split_qty * ratio_num / ratio_denom)
-
-
 def classify_holding(
     observed_qty: float | None, pre_split_qty: int, expected_post_qty: int
 ) -> SweepStatus:
@@ -198,10 +178,7 @@ async def sweep_broker(
     pre_split_qty: int,
     ratio_str: str,
 ) -> list[SweepResult]:
-    ratio_num, ratio_denom = parse_ratio(ratio_str)
-    expected_post_qty = calculate_expected_post_qty(
-        pre_split_qty, ratio_num, ratio_denom
-    )
+    expected_post_qty = parse_ratio(ratio_str).post_split_qty(pre_split_qty)
     profile = BROKER_PROFILES.get(broker_name, UNKNOWN_PROFILE)
 
     try:
@@ -280,10 +257,7 @@ async def sweep_all_brokers(
     broker_names = selected_brokers or list(broker_holdings)
     # Parse the ratio once up front (fails fast on bad input) instead of
     # re-parsing per failed broker inside the aggregation loop below.
-    ratio_num, ratio_denom = parse_ratio(ratio_str)
-    expected_post_qty = calculate_expected_post_qty(
-        pre_split_qty, ratio_num, ratio_denom
-    )
+    expected_post_qty = parse_ratio(ratio_str).post_split_qty(pre_split_qty)
     tasks = [
         sweep_broker(
             broker_name,

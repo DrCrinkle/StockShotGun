@@ -12,30 +12,13 @@ from rsa_domain.sweep import (  # noqa: E402
     BROKER_PROFILES,
     HoldingsOutcome,
     SweepStatus,
-    calculate_expected_post_qty,
     classify_holding,
-    parse_ratio,
     resolve_ambiguous_with_date,
     sweep_broker,
 )
 
 
 class SweepLogicTests(unittest.TestCase):
-    def test_parse_ratio_accepts_valid_ratio(self) -> None:
-        self.assertEqual(parse_ratio("1:25"), (1, 25))
-        self.assertEqual(parse_ratio("3:1"), (3, 1))
-
-    def test_parse_ratio_rejects_invalid_ratio(self) -> None:
-        for value in ("abc", "1:", "", "0:25", "1:0"):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    parse_ratio(value)
-
-    def test_calculate_expected_post_qty_rounds_up(self) -> None:
-        self.assertEqual(calculate_expected_post_qty(1, 1, 25), 1)
-        self.assertEqual(calculate_expected_post_qty(3, 1, 25), 1)
-        self.assertEqual(calculate_expected_post_qty(51, 1, 25), 3)
-
     def test_classify_quantity_states(self) -> None:
         self.assertEqual(classify_holding(None, 1, 1), SweepStatus.PROCESSING)
         self.assertEqual(classify_holding(0, 1, 1), SweepStatus.PROCESSING)

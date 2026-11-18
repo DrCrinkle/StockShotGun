@@ -9,6 +9,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from rsa_domain.ratio import find_ratio, parse_ratio
 
 BROKER_ALIAS_MAP = {
     "rh": "Robinhood",
@@ -189,7 +190,7 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
             notes = ""
 
             for part in parts[1:]:
-                if re.fullmatch(r"\d+:\d+", part):
+                if _is_ratio(part):
                     ratio = part
                     continue
                 round_match = re.search(r"round\s*(\d+)", part, re.IGNORECASE)
@@ -245,10 +246,10 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
             for part in parts[1:]:
                 # Find the ratio anywhere in the segment — TBA entries like
                 # "ENZN - OTC - 1:100 merger" carry the ratio embedded in notes.
-                ratio_match = re.search(r"\b(\d+:\d+)\b", part)
-                if ratio is None and ratio_match:
-                    ratio = ratio_match.group(1)
-                    remainder = part.replace(ratio_match.group(1), "").strip()
+                found = find_ratio(part) if ratio is None else None
+                if found is not None:
+                    ratio = found[1]
+                    remainder = part.replace(ratio, "").strip()
                     if remainder:
                         note_parts.append(remainder)
                 else:
@@ -268,6 +269,14 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
         research=research,
         tba=tba,
     )
+
+
+def _is_ratio(text: str) -> bool:
+    try:
+        parse_ratio(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _extract_brokers(detail: str) -> list[str]:

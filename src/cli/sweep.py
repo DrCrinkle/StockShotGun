@@ -18,12 +18,12 @@ from rsa_domain.sweep import (  # type: ignore[import-untyped]
     UNKNOWN_PROFILE,
     SweepResult,
     SweepStatus,
-    parse_ratio,
     resolve_ambiguous_with_date,
     status_summary,
     sweep_all_brokers,
 )
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
+from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
 from rsa_domain.sweep_persistence import (  # type: ignore[import-untyped]
     load_trade_for_sweep,
     persist_sweep_results,

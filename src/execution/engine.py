@@ -297,12 +297,11 @@ class ExecutionEngine:
         `BROKER_PROFILES` table resolves AMBIGUOUS classifications when the
         `expected_split_date` + window has elapsed.
         """
+        from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
         from rsa_domain.sweep import (  # type: ignore[import-untyped]
             BROKER_PROFILES,
             UNKNOWN_PROFILE,
-            calculate_expected_post_qty,
             classify_holding,
-            parse_ratio,
             resolve_ambiguous_with_date,
         )
 
@@ -314,8 +313,8 @@ class ExecutionEngine:
 
         ticker = trade["ticker"]
         try:
-            ratio_num, ratio_denom = parse_ratio(trade["split_ratio"])
-        except Exception as e:
+            ratio = parse_ratio(trade["split_ratio"])
+        except ValueError as e:
             return {
                 "ok": False,
                 "reason": "invalid_split_ratio",
@@ -345,9 +344,7 @@ class ExecutionEngine:
             broker = position["broker"]
             account_id = position["account_id"]
             pre_split_qty = int(position["pre_split_qty"])
-            expected_post = calculate_expected_post_qty(
-                pre_split_qty, ratio_num, ratio_denom
-            )
+            expected_post = ratio.post_split_qty(pre_split_qty)
             profile = BROKER_PROFILES.get(broker, UNKNOWN_PROFILE)
 
             broker_holdings = per_broker_holdings.get(broker)
@@ -1008,11 +1005,11 @@ class ExecutionEngine:
             }
         pre_split_qty = int(qty_float)
 
-        from rsa_domain.sweep import parse_ratio  # type: ignore[import-untyped]
+        from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
 
         try:
             parse_ratio(split_ratio)
-        except Exception as exc:  # noqa: BLE001 — surface as ok:false, not a raise
+        except ValueError as exc:
             return {
                 "ok": False,
                 "error": f"invalid split_ratio {split_ratio!r}: {exc}",
