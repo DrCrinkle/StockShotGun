@@ -67,8 +67,7 @@ def fake_broker(
     list_accounts_fn: ListAccountsFn | None = None,
     requires_mfa: bool = False,
     supports_fractional: bool = False,
-    multi_account: bool = False,
-    account_scoped_trade: bool = False,
+    account_scoped: bool = False,
     notes: str = "",
 ) -> ResolvedBroker:
     """A broker for `InProcessBroker` built from test doubles instead of the
@@ -83,8 +82,7 @@ def fake_broker(
         rate_limit=1,
         requires_mfa=requires_mfa,
         supports_fractional=supports_fractional,
-        multi_account=multi_account,
-        account_scoped_trade=account_scoped_trade,
+        account_scoped=account_scoped,
         notes=notes,
     )
     return ResolvedBroker(
@@ -240,11 +238,11 @@ def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
 
 
 def holdings_spec(
-    name: str, qty_map: dict[str, float], *, account_scoped_trade: bool = False
+    name: str, qty_map: dict[str, float], *, account_scoped: bool = False
 ) -> ResolvedBroker:
     """A broker holding `qty_map` (symbol -> shares) in one account, "acc1",
     in the shape every real broker returns: {account_id: [position, ...]}.
-    Trades always succeed. `account_scoped_trade=True` simulates a broker like
+    Trades always succeed. `account_scoped=True` simulates a broker like
     Fennel whose trade fn takes the leg's account_id, and whose account
     discovery reports "acc1"."""
 
@@ -267,6 +265,6 @@ def holdings_spec(
         name,
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
-        account_scoped_trade=account_scoped_trade,
-        list_accounts_fn=accounts if account_scoped_trade else None,
+        account_scoped=account_scoped,
+        list_accounts_fn=accounts if account_scoped else None,
     )

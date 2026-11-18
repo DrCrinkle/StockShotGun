@@ -55,7 +55,7 @@ from rsa_domain.dates import in_year
 
 def _account_scoped(broker: str) -> bool:
     spec = registry.get(broker)
-    return spec is not None and spec.account_scoped_trade
+    return spec is not None and spec.account_scoped
 
 
 @dataclass

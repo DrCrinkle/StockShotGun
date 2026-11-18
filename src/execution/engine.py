@@ -362,7 +362,7 @@ class ExecutionEngine:
         discovery raises is EXCLUDED from the fan-out and reported in
         `discovery_skips` as `(broker, detail)`; its siblings are unaffected.
 
-        The usual cause is `AccountDiscoveryError`: a `multi_account=True`
+        The usual cause is `AccountDiscoveryError`: an `account_scoped`
         broker whose session yielded no real ids, which a merely expired
         token is enough to cause. Raising here would turn one broker's dead
         token into an estate-wide abort mid-buy-window, so the skip is per
@@ -472,7 +472,7 @@ class ExecutionEngine:
             raise NoBrokerDiscovered(discovery_skips)
         reject_untargetable_brokers(
             accounts,
-            {n for n in names if self.broker_servers[n].account_scoped_trade},
+            {n for n in names if self.broker_servers[n].account_scoped},
             known_brokers=set(names),
         )
         # A broker that sat out discovery is a skip like any other: its

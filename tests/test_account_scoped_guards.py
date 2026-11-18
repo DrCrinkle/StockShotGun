@@ -60,19 +60,18 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
             return ["primary"]
 
         server = InProcessBroker(
-            _spec(multi_account=False, list_accounts_fn=accounts), core=self.core
+            _spec(account_scoped=False, list_accounts_fn=accounts), core=self.core
         )
         self.assertEqual(asyncio.run(server.list_accounts_at_broker()), ["primary"])
 
-    def test_multi_account_broker_returning_only_primary_raises(self):
+    def test_account_scoped_broker_returning_only_primary_raises(self):
         async def accounts():
             return ["primary"]
 
         server = InProcessBroker(
             _spec(
                 name="Test",
-                multi_account=True,
-                account_scoped_trade=True,
+                account_scoped=True,
                 list_accounts_fn=accounts,
             ),
             core=self.core,
@@ -82,24 +81,24 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
         self.assertIn("account_ids", str(ctx.exception))
         self.assertIn("Test", str(ctx.exception))
 
-    def test_multi_account_broker_returning_empty_raises(self):
+    def test_account_scoped_broker_returning_empty_raises(self):
         async def accounts():
             return []
 
         server = InProcessBroker(
-            _spec(name="Test", multi_account=True, account_scoped_trade=True,
+            _spec(name="Test", account_scoped=True,
                   list_accounts_fn=accounts),
             core=self.core,
         )
         with self.assertRaises(AccountDiscoveryError):
             asyncio.run(server.list_accounts_at_broker())
 
-    def test_multi_account_broker_with_real_ids_passes_through(self):
+    def test_account_scoped_broker_with_real_ids_passes_through(self):
         async def accounts():
             return ["A1", "A2", "A3"]
 
         server = InProcessBroker(
-            _spec(name="Test", multi_account=True, account_scoped_trade=True,
+            _spec(name="Test", account_scoped=True,
                   list_accounts_fn=accounts),
             core=self.core,
         )
@@ -110,7 +109,7 @@ class _FakeBrokerServer:
     """Minimal `BrokerPort`-shaped fake: proposing an order only ever calls
     `list_accounts_at_broker` on it."""
 
-    account_scoped_trade = False
+    account_scoped = False
 
     def __init__(self, name: str, *, raises: BaseException | None = None,
                  accounts: list[str] | None = None):
@@ -133,7 +132,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
 
     It must now SKIP that broker and SURFACE the skip (final review R22),
     rather than either swallowing it or re-raising. Re-raising aborted the
-    whole fan-out: Fennel ships `multi_account=True` and `get_fennel_session`
+    whole fan-out: Fennel ships `account_scoped=True` and `get_fennel_session`
     swallows any auth failure into `sessions["fennel"] = None`, so one expired
     token would have taken a 14-broker order down mid-buy-window. Ordinary
     per-broker failures keep their pre-existing silent tolerance."""
@@ -208,7 +207,7 @@ from execution.engine import (
 
 class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
     """`reject_untargetable_brokers`'s set of account-scoped broker names comes
-    from `BrokerPort.account_scoped_trade`, never `.broker`:
+    from `BrokerPort.account_scoped`, never `.broker`:
     `SubprocessBrokerProxy` has no `.broker`, so a reach-through would raise
     `AttributeError` under subprocess wiring instead of the intended
     `AccountTargetError`. `_FakeBrokerServer` below is deliberately
@@ -412,7 +411,7 @@ class ProposeOrderDropsTheSelectionOfASkippedBrokerTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         flaky = _FakeBrokerServer("Flaky", raises=RuntimeError("network blip"))
-        flaky.account_scoped_trade = True
+        flaky.account_scoped = True
         engine = ExecutionEngine(
             broker_servers={"Flaky": flaky, "Good": _FakeBrokerServer("Good", accounts=["A1"])},
             core=make_core(Path(tmp.name)),

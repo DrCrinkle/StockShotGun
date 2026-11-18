@@ -212,7 +212,7 @@ def test_sessions_are_initialized_for_the_selected_brokers_before_any_engine_cal
     assert initialized == [(["Public", "Robinhood"], [])]
 
 
-def test_multi_account_fan_out_renders_per_leg():
+def test_account_scoped_fan_out_renders_per_leg():
     engine = FakeEngine(
         proposals=[
             {
@@ -345,8 +345,7 @@ def test_an_account_at_a_broker_that_fails_preflight_does_not_refuse_the_order(t
         trade_fn=trade,
         holdings_fn=holdings,
         list_accounts_fn=accounts,
-        multi_account=True,
-        account_scoped_trade=True,
+        account_scoped=True,
     )
     public = fake_broker("Public", trade_fn=trade, holdings_fn=holdings)
     engine = ExecutionEngine(
@@ -446,7 +445,7 @@ def test_discovery_skip_is_surfaced_in_the_envelope():
                         "broker": "Robinhood",
                         "account_id": "",
                         "reason": "account_discovery_failed",
-                        "detail": "Robinhood: spec sets multi_account=True but ...",
+                        "detail": "Robinhood: spec is account_scoped but ...",
                     }
                 ],
             }
@@ -456,7 +455,7 @@ def test_discovery_skip_is_surfaced_in_the_envelope():
 
     assert data["results"]["successful"] == 1
     assert data["discovery_skipped"] == [
-        {"broker": "Robinhood", "reason": "Robinhood: spec sets multi_account=True but ..."}
+        {"broker": "Robinhood", "reason": "Robinhood: spec is account_scoped but ..."}
     ]
     assert data["results"]["skipped"] == 1
     assert "Robinhood" in data["results"]["statuses"][0]["skipped"]
@@ -470,7 +469,7 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     from execution.in_process import AccountDiscoveryError
 
     class _NoAccounts:
-        account_scoped_trade = False
+        account_scoped = False
 
         async def list_accounts_at_broker(self):
             raise AccountDiscoveryError("session yielded no real account_ids")
@@ -521,8 +520,7 @@ def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason
         trade_fn=trade,
         holdings_fn=holdings,
         list_accounts_fn=accounts,
-        multi_account=True,
-        account_scoped_trade=True,
+        account_scoped=True,
     )
     engine = ExecutionEngine(
         broker_servers={"Robinhood": InProcessBroker(robinhood, core=core)},

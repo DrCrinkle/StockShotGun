@@ -29,7 +29,7 @@ class _FakePostResponse:
         self.text = text
 
 
-def test_account_scoped_trade_hits_sdk_once_for_the_given_account(monkeypatch, fennel_accounts):
+def test_account_scoped_hits_sdk_once_for_the_given_account(monkeypatch, fennel_accounts):
     """The P1 fix's core guarantee: calling `fennelTrade(..., account_id=...)`
     places exactly ONE order, for exactly that account — the old internal
     loop over every session account_id must NOT run on this path."""
@@ -54,7 +54,7 @@ def test_account_scoped_trade_hits_sdk_once_for_the_given_account(monkeypatch, f
     assert calls[0]["json"]["shares"] == 10
 
 
-def test_account_scoped_trade_failure_reports_false_without_touching_other_accounts(
+def test_account_scoped_failure_reports_false_without_touching_other_accounts(
     monkeypatch, fennel_accounts
 ):
     """A failed order for the targeted account must report False and still

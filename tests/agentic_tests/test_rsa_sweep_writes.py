@@ -25,7 +25,7 @@ def _holdings_spec(name: str, qty_map: dict[str, float]) -> ResolvedBroker:
     # sell_arrived mints legs from those ids, so the end-to-end sell needs an
     # account-scoped broker. The account-blind dispatch guard is covered in
     # test_broker_mcp_server.py / test_router.py.
-    return holdings_spec(name, qty_map, account_scoped_trade=True)
+    return holdings_spec(name, qty_map, account_scoped=True)
 
 
 @pytest.fixture

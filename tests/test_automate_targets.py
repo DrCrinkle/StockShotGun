@@ -252,8 +252,7 @@ def _real_estate(
             trade_fn=rh_trade,
             holdings_fn=rh_holdings,
             list_accounts_fn=rh_accounts,
-            multi_account=True,
-            account_scoped_trade=True,
+            account_scoped=True,
         )
     ]
     if public is not None:

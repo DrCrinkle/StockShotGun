@@ -41,11 +41,11 @@ ListAccountsFn = Callable[[], Awaitable[list[str]]]
 
 
 class AccountDiscoveryError(RuntimeError):
-    """A multi-account broker produced no real account ids.
+    """An account-scoped broker produced no real account ids.
 
     `session_manager_accounts` falls back to the blind placeholder whenever a
     session has no `account_ids` field. For an account-blind broker that
-    placeholder is correct. For one whose spec claims `multi_account=True` it
+    placeholder is correct. For one whose spec is `account_scoped` it
     means the session initializer never published real ids, and continuing
     would dispatch a placeholder leg that `place_at_broker` then rejects as
     `account_scoped_dispatch_unsupported`, a message that blames the trade fn
@@ -67,7 +67,7 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
 
     The placeholder keeps `propose_order` working with one blind leg before
     real discovery has run; `list_accounts_at_broker` refuses it for a
-    `multi_account` broker (`AccountDiscoveryError`).
+    `account_scoped` broker (`AccountDiscoveryError`).
     """
     from brokers.session_manager import session_manager
 
@@ -80,7 +80,7 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
 
 def make_session_accounts_fn(broker_name: str) -> ListAccountsFn:
     """Build a `list_accounts_fn` closure bound to a broker name;
-    `resolve_broker` gives one to every `multi_account` broker.
+    `resolve_broker` gives one to every `account_scoped` broker.
 
     The closure reads the broker's session (logging in once if needed)
     at every call, so account changes between sessions (e.g., a new IRA
@@ -99,7 +99,7 @@ class ResolvedBroker:
     name and flags live, plus the functions resolved from that spec."""
 
     spec: registry.BrokerSpec
-    # Account-scoped trade fns (spec.account_scoped_trade) also accept an
+    # Account-scoped trade fns (spec.account_scoped) also accept an
     # `account_id` keyword, which `TradeFn` does not express.
     trade_fn: TradeFn
     holdings_fn: HoldingsFn
@@ -113,7 +113,7 @@ class ResolvedBroker:
 
 def resolve_broker(spec: registry.BrokerSpec) -> ResolvedBroker:
     """Resolve a registry `BrokerSpec`'s functions, importing only that
-    broker's module. A `multi_account` broker discovers its accounts from its
+    broker's module. An `account_scoped` broker discovers its accounts from its
     session; every other broker fans out one blind leg."""
     return ResolvedBroker(
         spec=spec,
@@ -122,7 +122,7 @@ def resolve_broker(spec: registry.BrokerSpec) -> ResolvedBroker:
         validate_fn=registry.resolve_validate(spec.name),
         list_accounts_fn=(
             make_session_accounts_fn(spec.name)
-            if spec.multi_account
+            if spec.account_scoped
             else _default_single_account
         ),
     )
@@ -143,8 +143,8 @@ class InProcessBroker:
         return self.broker.name
 
     @property
-    def account_scoped_trade(self) -> bool:
-        return self.broker.spec.account_scoped_trade
+    def account_scoped(self) -> bool:
+        return self.broker.spec.account_scoped
 
     @logged_tool(tool="health_check")
     async def health_check(self) -> dict[str, Any]:
@@ -173,15 +173,15 @@ class InProcessBroker:
         """Return the account_ids this broker exposes for fan-out.
 
         Single-account brokers return the blind placeholder (the default).
-        Multi-account brokers read theirs from the session and must yield real
+        Account-scoped brokers read theirs from the session and must yield real
         ids — see AccountDiscoveryError.
         """
         accounts = await self.broker.list_accounts_fn()
-        if self.broker.spec.multi_account and all(is_blind(a) for a in accounts):
+        if self.broker.spec.account_scoped and all(is_blind(a) for a in accounts):
             raise AccountDiscoveryError(
-                f"{self.name}: spec sets multi_account=True but account "
+                f"{self.name}: spec is account_scoped but account "
                 f"discovery returned {accounts!r}. Its session initializer must "
-                "populate real session['account_ids'] before the flags flip."
+                "populate real session['account_ids'] before the flag flips."
             )
         return accounts
 
@@ -218,7 +218,7 @@ class InProcessBroker:
         # account PER LEG — N accounts x N legs = N^2 live orders. Fail the leg
         # loudly instead. Applies to dry-run legs too so rehearsals predict
         # live behavior.
-        if not is_blind(account_id) and not self.broker.spec.account_scoped_trade:
+        if not is_blind(account_id) and not self.broker.spec.account_scoped:
             return PlaceResult(
                 ok=False,
                 broker=self.name,
@@ -281,7 +281,7 @@ class InProcessBroker:
         try:
             # Pass this leg's account_id ONLY when the spec declares its trade
             # fn accepts it; account-blind trade fns are never called with it.
-            if self.broker.spec.account_scoped_trade:
+            if self.broker.spec.account_scoped:
                 # `TradeFn` is typed as the blind 4-arg shape; account-scoped
                 # fns accept `account_id` by convention, and this is the one
                 # call site that relies on it, gated on the spec flag.

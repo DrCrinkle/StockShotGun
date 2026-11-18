@@ -282,18 +282,18 @@ def test_router_loads_all_real_brokers(core: EnforcementCore):
     assert names == set(enabled_names())
 
 
-def _multi_account_spec(
+def _account_scoped_spec(
     name: str,
     accounts: list[str],
     log: list[Any],
     *,
-    account_scoped_trade: bool = True,
+    account_scoped: bool = True,
 ) -> ResolvedBroker:
     """Simulates an account-scoped multi-account broker (default, like Fennel
-    post-ADR-0006-completion): `account_scoped_trade=True` lets its
+    post-ADR-0006-completion): `account_scoped=True` lets its
     real-account-id legs place, and `fake_trade` accepts the `account_id`
     keyword `place_at_broker` passes in that case. Pass
-    `account_scoped_trade=False` to simulate an account-blind trade fn and
+    `account_scoped=False` to simulate an account-blind trade fn and
     exercise the dispatch guard (final-review C1)."""
     async def fake_trade(side, qty, ticker, price, account_id=None):
         log.append((name, side, qty, ticker, price, account_id))
@@ -310,14 +310,14 @@ def _multi_account_spec(
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         list_accounts_fn=fake_list,
-        account_scoped_trade=account_scoped_trade,
+        account_scoped=account_scoped,
     )
 
 
-def test_router_fans_out_per_account_for_multi_account_broker(core: EnforcementCore):
+def test_router_fans_out_per_account_for_account_scoped_broker(core: EnforcementCore):
     """A broker reporting 2 accounts produces 2 legs per fan-out call."""
     log: list[Any] = []
-    spec_multi = _multi_account_spec("RobinhoodFake", ["taxable", "ira"], log)
+    spec_multi = _account_scoped_spec("RobinhoodFake", ["taxable", "ira"], log)
     spec_single = _fake_broker("FennelFake", log)
     servers = {
         s.name: InProcessBroker(s, core=core)
@@ -374,7 +374,7 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
     exactly 2 orders — one per leg, each trade-fn call receiving its OWN
     account_id — with no internal fan-out multiplication (2 calls, never 4)."""
     log: list[Any] = []
-    spec = _multi_account_spec("FennelLike", ["acct-1", "acct-2"], log)
+    spec = _account_scoped_spec("FennelLike", ["acct-1", "acct-2"], log)
     router = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
@@ -406,7 +406,7 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
     assert len(log) == 2
     # Each trade-fn invocation received its OWN account_id (recording fake
     # appends (name, side, qty, ticker, price, account_id) — see
-    # `_multi_account_spec`).
+    # `_account_scoped_spec`).
     accounts_dispatched = {entry[-1] for entry in log}
     assert accounts_dispatched == {"acct-1", "acct-2"}
     # And the account_ids match the per-leg PlaceResult accounting.
@@ -414,15 +414,15 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
     assert accounts_hit == {"acct-1", "acct-2"}
 
 
-def test_multi_account_fan_out_with_blind_trade_fn_fails_per_leg(
+def test_account_scoped_fan_out_with_blind_trade_fn_fails_per_leg(
     core: EnforcementCore,
 ):
     """Final-review C1 guard, engine-level: a multi-account discovery paired
     with an account-BLIND trade fn (today's only kind) must fail each real-
     account leg loudly — never place N blind orders."""
     log: list[Any] = []
-    spec = _multi_account_spec(
-        "BlindMulti", ["taxable", "ira"], log, account_scoped_trade=False
+    spec = _account_scoped_spec(
+        "BlindMulti", ["taxable", "ira"], log, account_scoped=False
     )
     router = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
@@ -456,7 +456,7 @@ def test_discover_accounts_dedupes_order_preserving(core: EnforcementCore):
     """Final-review I3: duplicate account ids in a broker's session account
     list must yield ONE leg each (two legs = two orders on one account)."""
     log: list[Any] = []
-    spec = _multi_account_spec(
+    spec = _account_scoped_spec(
         "DupeBroker", ["a1", "a1", "a2", "a1", "a2"], log
     )
     router = ExecutionEngine(
