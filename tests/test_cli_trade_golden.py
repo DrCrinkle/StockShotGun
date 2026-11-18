@@ -464,8 +464,8 @@ def test_discovery_skip_is_surfaced_in_the_envelope():
 
 def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     """An order that placed nothing anywhere must never exit 0. With every
-    broker dropped at account discovery the real gate has no target left and
-    refuses at propose time, so nothing is minted or executed."""
+    broker dropped at account discovery nothing is proposed, the same as
+    every broker failing pre-flight: exit 3, with each broker's reason."""
     from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
     from execution.in_process import AccountDiscoveryError
 
@@ -484,15 +484,66 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     async def init_sessions(brokers):
         return None
 
-    with pytest.raises(CliRuntimeError) as excinfo:
-        asyncio.run(
-            run_trade(
-                _args(ticker="KAPA", broker=["Public", "Robinhood"]),
-                None,
-                _ctx(),
-                Brokerage(engine=engine, init_sessions=init_sessions),
-            )
+    exit_code, data = asyncio.run(
+        run_trade(
+            _args(ticker="KAPA", broker=["Public", "Robinhood"]),
+            None,
+            _ctx(),
+            Brokerage(engine=engine, init_sessions=init_sessions),
         )
+    )
 
-    assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
-    assert "no eligible accounts" in str(excinfo.value)
+    assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert data["results"]["successful"] == 0
+    assert data["discovery_skipped"] == [
+        {"broker": "Public", "reason": "session yielded no real account_ids"},
+        {"broker": "Robinhood", "reason": "session yielded no real account_ids"},
+    ]
+
+
+def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason(tmp_path):
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import InProcessBroker
+    from harness import fake_broker
+
+    async def trade(side, qty, ticker, price, account_id=None):
+        raise AssertionError("nothing may be placed")
+
+    async def holdings(ticker=None):
+        return {}
+
+    async def accounts():
+        raise RuntimeError("token refresh in flight")
+
+    core = make_core(tmp_path)
+    robinhood = fake_broker(
+        "Robinhood",
+        trade_fn=trade,
+        holdings_fn=holdings,
+        list_accounts_fn=accounts,
+        multi_account=True,
+        account_scoped_trade=True,
+    )
+    engine = ExecutionEngine(
+        broker_servers={"Robinhood": InProcessBroker(robinhood, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+
+    async def init_sessions(brokers):
+        return None
+
+    exit_code, data = asyncio.run(
+        run_trade(
+            _args(action="sell", ticker="KAPA", broker=["Robinhood"]),
+            None,
+            _ctx(),
+            Brokerage(engine=engine, init_sessions=init_sessions),
+        )
+    )
+
+    assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert data["discovery_skipped"] == [
+        {"broker": "Robinhood", "reason": "RuntimeError: token refresh in flight"}
+    ]
+    assert any("[discovery]" in line and "token refresh" in line for line in data["messages"])

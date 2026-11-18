@@ -166,7 +166,7 @@ async def run_batch(args, parser, context, brokerage: Brokerage | None = None):
     exit_code, results = render_submission(
         submission,
         context,
-        nothing_proposed="All orders failed pre-flight validation; nothing to execute",
+        nothing_proposed="All orders failed pre-flight validation or account discovery; nothing to execute",
     )
 
     if not submission.proposed:
@@ -177,6 +177,7 @@ async def run_batch(args, parser, context, brokerage: Brokerage | None = None):
             "brokers": brokers_to_use,
             "results": results,
             "validation_skipped": validation_skipped,
+            "discovery_skipped": [s.as_dict() for s in submission.discovery_skipped],
             "messages": messages.lines,
         }
 

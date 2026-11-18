@@ -347,19 +347,18 @@ def test_a_scoped_broker_failing_preflight_on_a_retry_stays_owed_in_its_failed_a
 
 
 def test_a_failed_account_discovery_on_a_buy_retry_releases_nothing(tmp_path):
-    from cli_runtime import CliRuntimeError
-
     db = str(tmp_path / "s.sqlite3")
     _seed_buy(db)
     first, _ = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
     _run(tmp_path, db, first, broker=("Robinhood",))
 
-    # The order's only broker sat out discovery, so it has no target and is
-    # refused; R2 is still listed and must not be given up.
+    # The order's only broker sat out discovery, so nothing is proposed for
+    # it; R2 is still listed and must not be given up.
     second, placed = _real_estate(tmp_path / "e2", ["R1", "R2"], discovery_fails=True)
-    with pytest.raises(CliRuntimeError):
-        _run(tmp_path, db, second, broker=("Robinhood",))
+    code, data = _run(tmp_path, db, second, broker=("Robinhood",))
+    assert code == ExitCode.CONFIG_CREDENTIAL_MISSING
     assert placed == []
+    assert [s["broker"] for s in data["discovery_skipped"]] == ["Robinhood"]
     assert _account_states(db, "buy") == {"R1": "placed", "R2": "failed"}
 
     third, placed = _real_estate(tmp_path / "e3", ["R1", "R2"])
@@ -368,9 +367,10 @@ def test_a_failed_account_discovery_on_a_buy_retry_releases_nothing(tmp_path):
     assert data["executed_buy_signals"] == [1]
 
 
-def test_a_failed_account_discovery_on_a_sell_releases_nothing(tmp_path):
-    from cli_runtime import CliRuntimeError
-
+def test_a_failed_account_discovery_on_a_sell_leaves_that_broker_owed_and_sells_the_rest(tmp_path):
+    """Robinhood's holdings read works but its account discovery fails: its
+    sell order has no target and is dropped, Public's still sells, and the
+    next run sells at Robinhood only. It refused every order in the run."""
     db = str(tmp_path / "s.sqlite3")
     _seed_sell(db, "KAPA", '["Public", "Robinhood"]')
     held = {
@@ -380,14 +380,18 @@ def test_a_failed_account_discovery_on_a_sell_releases_nothing(tmp_path):
     first, placed = _real_estate(
         tmp_path / "e1", ["R1"], public=True, discovery_fails=True, holdings=held
     )
-    with pytest.raises(CliRuntimeError):
-        _run(tmp_path, db, first)
-    assert placed == []
+    code, data = _run(tmp_path, db, first)
+    assert code == ExitCode.SUCCESS
+    assert placed == [("Public", None)]
+    assert [s["broker"] for s in data["discovery_skipped"]] == ["Robinhood"]
+    assert data["executed_sell_triggers"] == []
     assert _account_states(db, "sell") == {}
+    assert data["still_owed"] == [{"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Robinhood"]}]
 
+    # Public's read still shows the shares it sold (stale): it is not read again.
     second, placed = _real_estate(tmp_path / "e2", ["R1"], public=True, holdings=held)
     _, data = _run(tmp_path, db, second)
-    assert sorted(placed, key=str) == [("Public", None), ("Robinhood", "R1")]
+    assert placed == [("Robinhood", "R1")]
     assert data["executed_sell_triggers"] == [1]
 
 

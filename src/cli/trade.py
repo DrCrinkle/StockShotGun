@@ -99,7 +99,7 @@ async def run_trade(
     exit_code, results = render_submission(
         submission,
         context,
-        nothing_proposed="All brokers failed pre-flight validation; nothing to execute",
+        nothing_proposed="All brokers failed pre-flight validation or account discovery; nothing to execute",
         list_skips=True,
     )
 
@@ -109,6 +109,7 @@ async def run_trade(
             "order": order_envelope(brokers_to_use),
             "results": results,
             "validation_skipped": validation_skipped,
+            "discovery_skipped": [s.as_dict() for s in outcome.discovery_skipped],
             "messages": messages.lines,
         }
 
