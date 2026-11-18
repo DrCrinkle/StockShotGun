@@ -16,7 +16,7 @@ import pytest
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
-from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
+from rsa_domain.ledger import RsaStore
 from harness import holdings_spec, make_core, rsa_router
 
 

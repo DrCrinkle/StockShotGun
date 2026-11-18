@@ -4,10 +4,10 @@ and the RSA tools (`RsaTools`) as agent tools."""
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 import interaction
+from agentic._base import smoke_only
 from agentic.router.rsa_tools import RsaTools
 from execution.engine import ExecutionEngine
 
@@ -261,13 +261,10 @@ def build_router_fastmcp_server(router: ExecutionEngine, rsa: RsaTools | None = 
 
 
 def run_stdio() -> None:
-    """`python -m agentic.router` entrypoint.
-
-    Set `SSG_AGENTIC_SMOKE_ONLY=1` to print the broker health dict and exit
-    without starting the stdio server — useful for CI / load-check scripts.
-    """
+    """`python -m agentic.router`: serve the router over stdio, or print every
+    broker's health under `smoke_only()`."""
     router = ExecutionEngine.from_all_brokers()
-    if os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1":
+    if smoke_only():
         import json
 
         health = asyncio.run(router.list_brokers())

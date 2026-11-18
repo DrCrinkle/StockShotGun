@@ -176,8 +176,7 @@ class InProcessBroker:
 
         Read-only. The engine calls this when populating `list_brokers()`.
         """
-        state = self.core.breaker._states.get(self.spec.name)  # noqa: SLF001 — same module pkg
-        breaker_open = state.opened_at is not None if state else False
+        breaker_open = self.core.breaker.is_open(self.spec.name)
         return {
             "broker": self.spec.name,
             "ok": not breaker_open,

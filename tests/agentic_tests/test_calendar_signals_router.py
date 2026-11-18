@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-from rsa_domain.service import SignalSource  # type: ignore[import-untyped]
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.service import SignalSource
 from rsa_domain.signals.nasdaq import CalendarSignal
 from harness import make_core, rsa_router
 

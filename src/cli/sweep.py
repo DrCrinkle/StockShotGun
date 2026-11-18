@@ -10,17 +10,17 @@ from dataclasses import asdict
 from datetime import date, datetime
 from typing import Any
 
-from cli_runtime import (  # type: ignore[import-untyped]
+from cli_runtime import (
     CliRuntimeError,
     ExitCode,
 )
-from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
-from rsa_domain.service import (  # type: ignore[import-untyped]
+from rsa_domain.ratio import parse_ratio
+from rsa_domain.service import (
     InvalidSplitRatio,
     RsaService,
     sweep_ticker,
 )
-from rsa_domain.sweep import (  # type: ignore[import-untyped]
+from rsa_domain.sweep import (
     HoldingsReader,
     SweepResult,
     SweepStatus,
@@ -191,10 +191,16 @@ async def _run_sweep(args, parser, context, read_holdings: HoldingsReader | None
     sellable_statuses = {SweepStatus.SHARE_ARRIVED}
     if args.force:
         sellable_statuses.add(SweepStatus.AMBIGUOUS)
-    nothing_read = bool(results) and all(
-        result.status in {SweepStatus.SKIPPED, SweepStatus.ERROR} for result in results
-    )
-    exit_code = ExitCode.CONFIG_CREDENTIAL_MISSING if nothing_read else ExitCode.SUCCESS
+    # Nothing read at all: no broker configured (3), or a read that failed
+    # (4, as `holdings` reports a failed read).
+    unread = {result.status for result in results}
+    exit_code = ExitCode.SUCCESS
+    if results and unread <= {SweepStatus.SKIPPED, SweepStatus.ERROR}:
+        exit_code = (
+            ExitCode.AUTH_SESSION_FAILURE
+            if SweepStatus.ERROR in unread
+            else ExitCode.CONFIG_CREDENTIAL_MISSING
+        )
 
     return exit_code, {
         "mock": context.mock_brokers,

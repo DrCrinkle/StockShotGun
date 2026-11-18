@@ -5,8 +5,8 @@ envelope."""
 import json
 from typing import Any, cast
 
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
-from brokers import registry  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
+from brokers import registry
 from cli.common import (
     Brokerage,
     MessageSink,

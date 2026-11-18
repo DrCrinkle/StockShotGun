@@ -7,15 +7,15 @@ import contextlib
 import io
 from typing import Any
 
-from brokers import registry  # type: ignore[import-untyped]
+from brokers import registry
 from cli.common import check_brokers
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
 
 _SETUP_DONE = "Credentials setup complete. Please rerun the script with trade details."
 
 
 async def run_setup(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
-    from setup import setup  # type: ignore[import-untyped]
+    from setup import setup
 
     check_brokers(args.broker or [], parser, context, among=registry.all_names())
     setup_logs: list[str] = []

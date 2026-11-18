@@ -37,35 +37,7 @@ class ProposalStore:
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
-        self._migrate_pre_f2c_schema()
         self._init_schema()
-
-    def _migrate_pre_f2c_schema(self) -> None:
-        """Drop pre-F2c schema if detected. Pre-F2c had a flat `proposals`
-        table with a single `token` column; F2c uses `proposal_id` PK + a
-        separate `leg_proposals` child table. `CREATE TABLE IF NOT EXISTS`
-        silently keeps the old shape, breaking inserts at runtime — detect
-        and drop. Proposals are short-lived (300s TTL by default) so dropping
-        active rows is acceptable; the operator just re-proposes.
-        """
-        row = self.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='proposals'"
-        ).fetchone()
-        if row is None:
-            return
-        cols = {
-            r["name"]
-            for r in self.conn.execute("PRAGMA table_info(proposals)").fetchall()
-        }
-        # Drop a table written under an older shape (no proposal_id, or no
-        # stored order params). Proposals are 300s-ephemeral, so dropping active
-        # rows is acceptable — the operator just re-proposes.
-        if "proposal_id" not in cols or "ticker" not in cols:
-            self.conn.executescript(
-                "DROP TABLE IF EXISTS leg_proposals;\n"
-                "DROP TABLE IF EXISTS proposals;\n"
-            )
-            self.conn.commit()
 
     def _init_schema(self) -> None:
         self.conn.executescript(

@@ -3,7 +3,7 @@ submission flow (`orders.submission`), rendered as the trade envelope."""
 
 from typing import Any
 
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
 from cli.account_selector import AccountSelectorError, parse_account_selectors
 from cli.common import (
     Brokerage,

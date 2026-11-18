@@ -43,14 +43,14 @@ def test_rsa_tools_store_resolves_from_env(monkeypatch, tmp_path):
 
     target = tmp_path / "automation.sqlite3"
     monkeypatch.setenv("SSG_DB_PATH", str(target))
-    assert RsaTools(engine=object()).store_path == str(target)  # type: ignore[arg-type]
+    assert RsaTools(engine=object()).store_path == str(target)
 
 
 def test_rsa_tools_store_keeps_default_when_unset(monkeypatch):
     from agentic.router.rsa_tools import RsaTools
 
     monkeypatch.delenv("SSG_DB_PATH", raising=False)
-    assert RsaTools(engine=object()).store_path == str(DEFAULT_STORE_PATH)  # type: ignore[arg-type]
+    assert RsaTools(engine=object()).store_path == str(DEFAULT_STORE_PATH)
 
 
 def test_explicit_argument_still_wins(monkeypatch, tmp_path):
@@ -59,7 +59,7 @@ def test_explicit_argument_still_wins(monkeypatch, tmp_path):
     from agentic.router.rsa_tools import RsaTools
 
     monkeypatch.setenv("SSG_DB_PATH", str(tmp_path / "env.sqlite3"))
-    tools = RsaTools(engine=object(), store_path="/tmp/explicit.sqlite3")  # type: ignore[arg-type]
+    tools = RsaTools(engine=object(), store_path="/tmp/explicit.sqlite3")
     assert tools.store_path == "/tmp/explicit.sqlite3"
 
 

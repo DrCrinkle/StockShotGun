@@ -66,6 +66,13 @@ class CircuitBreaker:
             s.consecutive_errors = 0
             s.last_reason = None
 
+    def is_open(self, broker: str) -> bool:
+        """Whether the broker's breaker has tripped (cooldown not considered:
+        `check` is what lets a probe through once it has elapsed)."""
+        with self._lock:
+            state = self._states.get(broker)
+            return state is not None and state.opened_at is not None
+
     def record_success(self, broker: str) -> None:
         with self._lock:
             s = self._state(broker)

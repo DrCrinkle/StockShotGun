@@ -3,9 +3,9 @@
 from typing import Any
 
 import interaction
-from brokers import registry  # type: ignore[import-untyped]
+from brokers import registry
 from cli.common import Brokerage, _raise_parser_error, brokerage_for
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
 
 
 def print_holdings(holdings: Any) -> None:

@@ -8,10 +8,10 @@ Follows the shared handler contract: (args, parser, context) in,
 from datetime import datetime
 from typing import Any
 
-from cli_runtime import ExitCode  # type: ignore[import-untyped]
+from cli_runtime import ExitCode
 from cli.common import store_path
-from rsa_domain.ledger import LedgerPosition, LedgerTrade  # type: ignore[import-untyped]
-from rsa_domain.service import RsaService  # type: ignore[import-untyped]
+from rsa_domain.ledger import LedgerPosition, LedgerTrade
+from rsa_domain.service import RsaService
 
 
 # The `status` envelope's keys (pinned by tests/test_cli_status.py; the

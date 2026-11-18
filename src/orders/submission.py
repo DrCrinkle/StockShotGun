@@ -19,7 +19,7 @@ from brokers.accounts import is_blind
 from enforcement import GateError
 from execution.engine import AccountTargetError
 from orders.rsa_reader import ledger_reader
-from rsa_domain.service import RsaService, TradeRefused  # type: ignore[import-untyped]
+from rsa_domain.service import RsaService, TradeRefused
 
 DRY_RUN_BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
 

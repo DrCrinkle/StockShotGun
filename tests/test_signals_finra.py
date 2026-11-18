@@ -74,7 +74,7 @@ def test_unparseable_ex_date_is_none():
 
 def test_non_list_payload_is_empty():
     assert parse_daily_list_payload(None) == []
-    assert parse_daily_list_payload({"statusCode": 400}) == []  # type: ignore[arg-type]
+    assert parse_daily_list_payload({"statusCode": 400}) == []
 
 
 @pytest.fixture

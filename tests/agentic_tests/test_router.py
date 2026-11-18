@@ -236,7 +236,7 @@ def test_router_partial_failure_isolates_legs(fake_router, core: EnforcementCore
         trade_log.append(("FakeB-boom",))
         raise RuntimeError("FakeB SDK explosion")
 
-    router.broker_servers["FakeB"].spec = BrokerMCPSpec(  # type: ignore[misc]
+    router.broker_servers["FakeB"].spec = BrokerMCPSpec(
         name="FakeB",
         trade_fn=boom,
         holdings_fn=router.broker_servers["FakeB"].spec.holdings_fn,
@@ -538,7 +538,7 @@ def test_execute_order_exception_leg_keeps_full_leg_shape(
     async def explode(**kwargs):
         raise RuntimeError("transport blew up")
 
-    router.broker_servers["FakeA"].place_at_broker = explode  # type: ignore[method-assign]
+    router.broker_servers["FakeA"].place_at_broker = explode
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
     ).as_dict()

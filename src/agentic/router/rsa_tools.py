@@ -18,7 +18,7 @@ from execution.sell_plan import SweptPosition, plan_sell
 from execution.telemetry import logged_tool
 from enforcement import GateError
 from orders.rsa_reader import ledger_reader
-from rsa_domain.service import (  # type: ignore[import-untyped]
+from rsa_domain.service import (
     EdgarFetch,
     InvalidSplitRatio,
     RsaService,
@@ -26,8 +26,8 @@ from rsa_domain.service import (  # type: ignore[import-untyped]
     SignalSource,
     TradeRefused,
 )
-from rsa_domain.signals.edgar import SOURCE_NAME as EDGAR_SOURCE  # type: ignore[import-untyped]
-from rsa_domain.sweep import status_summary  # type: ignore[import-untyped]
+from rsa_domain.signals.edgar import SOURCE_NAME as EDGAR_SOURCE
+from rsa_domain.sweep import status_summary
 
 
 @dataclass

@@ -8,7 +8,7 @@ import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import registry, session_manager  # type: ignore[import-untyped]
+from brokers import registry, session_manager
 from orders.shared_engine import get_engine
 from orders.submission import (
     Order,
@@ -18,7 +18,7 @@ from orders.submission import (
     submit_orders,
     tally,
 )
-from cli_runtime import (  # type: ignore[import-untyped]
+from cli_runtime import (
     CliRuntimeError,
     ExitCode,
     compute_trade_exit_code,

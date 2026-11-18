@@ -7,10 +7,10 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
-from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-from rsa_domain.service import RsaService  # type: ignore[import-untyped]
-from brokers import holdings as holdings_reader, registry  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.service import RsaService
+from brokers import holdings as holdings_reader, registry
 from cli.common import (
     Brokerage,
     MessageSink,
@@ -23,7 +23,7 @@ from cli.common import (
     submit,
 )
 from orders.submission import Emit, Order, OrderOutcome
-from rsa_domain.dates import in_year  # type: ignore[import-untyped]
+from rsa_domain.dates import in_year
 
 # Where an order came from: ("buy", buy_signals.id) or ("sell", trigger id).
 Source = tuple[str, int]

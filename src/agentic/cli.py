@@ -45,7 +45,6 @@ from execution.engine import ExecutionEngine
 
 OK = 0
 ERR = 1
-USAGE = 2
 
 
 def _print(payload: Any, as_json: bool) -> None:

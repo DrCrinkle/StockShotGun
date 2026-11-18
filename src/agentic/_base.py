@@ -71,15 +71,17 @@ def build_fastmcp_server(
     return app
 
 
-def run_stdio(spec: BrokerMCPSpec) -> None:
-    """Entrypoint each broker's `__main__.py` calls.
+def smoke_only() -> bool:
+    """`SSG_AGENTIC_SMOKE_ONLY=1`: an MCP entrypoint prints its health and
+    exits instead of serving stdio, a module-loads-cleanly probe for CI that
+    does not hang on stdin."""
+    return os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1"
 
-    Default transport is stdio (Claude Desktop, most MCP clients). Set
-    `SSG_AGENTIC_SMOKE_ONLY=1` to skip starting the server and just print
-    the health-check dict — useful for module-loads-cleanly probes in CI
-    without hanging on stdin.
-    """
-    if os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1":
+
+def run_stdio(spec: BrokerMCPSpec) -> None:
+    """`python -m agentic.broker <Name>`: serve one broker over stdio, or
+    print its health under `smoke_only()`."""
+    if smoke_only():
         asyncio.run(_smoke_health(spec))
         return
     interaction.set_unattended(True)

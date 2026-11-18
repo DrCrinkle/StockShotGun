@@ -18,7 +18,7 @@ from typing import Any
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from harness import make_core, rsa_router
-from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
+from rsa_domain.ledger import RsaStore
 
 
 def _blind_engine(

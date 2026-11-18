@@ -151,7 +151,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
 
     def _engine(self, servers: dict[str, _FakeBrokerServer]) -> ExecutionEngine:
         return ExecutionEngine(
-            broker_servers=servers,  # type: ignore[arg-type]
+            broker_servers=servers,
             core=self.core,
             provider=PermissiveAccountStatusProvider(),
         )
@@ -231,7 +231,7 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
             ),
         }
         engine = ExecutionEngine(
-            broker_servers=servers,  # type: ignore[arg-type]
+            broker_servers=servers,
             core=self.core,
             provider=PermissiveAccountStatusProvider(),
         )
@@ -268,7 +268,7 @@ class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
 
     def _engine(self, servers):
         return ExecutionEngine(
-            broker_servers=servers,  # type: ignore[arg-type]
+            broker_servers=servers,
             core=self.core,
             provider=PermissiveAccountStatusProvider(),
         )

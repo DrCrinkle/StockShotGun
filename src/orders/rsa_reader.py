@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from execution.engine import UnknownBroker
-from rsa_domain.sweep import BrokerNotRegistered, HoldingsReader  # type: ignore[import-untyped]
+from rsa_domain.sweep import BrokerNotRegistered, HoldingsReader
 
 
 def ledger_reader(engine: Any) -> HoldingsReader:

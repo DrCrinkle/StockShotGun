@@ -22,8 +22,8 @@ from typing import Any
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-from rsa_domain.sweep import SweepStatus  # type: ignore[import-untyped]
+from rsa_domain.ledger import RsaStore
+from rsa_domain.sweep import SweepStatus
 from harness import make_core, rsa_router
 
 

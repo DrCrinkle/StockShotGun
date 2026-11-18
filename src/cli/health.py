@@ -3,9 +3,9 @@ readiness probe), without placing or reading anything."""
 
 from typing import Any
 
-from brokers import registry, session_manager  # type: ignore[import-untyped]
+from brokers import registry, session_manager
 from cli.common import check_brokers
-from cli_runtime import ExitCode  # type: ignore[import-untyped]
+from cli_runtime import ExitCode
 
 
 async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:

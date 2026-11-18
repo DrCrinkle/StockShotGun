@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from rsa_domain.recap import (  # type: ignore[import-untyped]
+from rsa_domain.recap import (
     AutomationRecapStore,
     parse_chat_recap,
 )

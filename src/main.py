@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import interaction
-from enforcement import GateError  # type: ignore[import-untyped]
-from brokers import session_manager  # type: ignore[import-untyped]
+from enforcement import GateError
+from brokers import session_manager
 
-from cli_runtime import (  # type: ignore[import-untyped]
+from cli_runtime import (
     CliRuntimeError,
     ExecutionContext,
     ExitCode,
@@ -537,7 +537,7 @@ def main():
                 )
             # Imported here: the TUI pulls in urwid and the Robinhood SDK,
             # which no CLI command needs.
-            from tui.app import run_tui  # type: ignore[import-untyped]
+            from tui.app import run_tui
 
             try:
                 run_tui()
