@@ -60,16 +60,7 @@ def test_scan_signals_refresh_false_reads_store(engine: ExecutionEngine):
     assert result["counts"] == {"new": 0, "seen": 0, "expired": 0}
 
 
-def test_scan_signals_refresh_true_uses_injected_fetcher(
-    engine: ExecutionEngine, monkeypatch: pytest.MonkeyPatch
-):
-    async def _real_fetcher_should_never_be_called(*args, **kwargs):
-        raise AssertionError("real fetcher called")
-
-    monkeypatch.setattr(
-        "rsa_domain.signals.nasdaq.fetch_splits_calendar", _real_fetcher_should_never_be_called
-    )
-
+def test_scan_signals_refresh_true_uses_injected_fetcher(engine: ExecutionEngine):
     async def fake_fetch():
         return [
             CalendarSignal(

@@ -29,6 +29,17 @@ def _no_live_finra(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_live_nasdaq(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same guard for the Nasdaq splits calendar (api.nasdaq.com)."""
+    from rsa_domain.signals import nasdaq
+
+    async def _blocked(*args, **kwargs):
+        raise RuntimeError("live Nasdaq fetch disabled in tests")
+
+    monkeypatch.setattr(nasdaq, "fetch_splits_calendar", _blocked)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_edgar(monkeypatch: pytest.MonkeyPatch) -> None:
     """Same guard for SEC EDGAR: no test may reach efts.sec.gov or sec.gov
     unless it explicitly restores the real functions (test_signals_edgar)."""
