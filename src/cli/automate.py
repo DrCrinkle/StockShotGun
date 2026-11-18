@@ -1,13 +1,39 @@
 """`automate`: ingest a chat recap, turn due buy signals and pending sell
 triggers into orders, run them through the shared submission flow
-(`orders.submission`), and mark each signal executed once its orders placed."""
+(`orders.submission`), and mark each signal executed once nothing it needs is
+still owed.
 
-from collections import defaultdict
-from datetime import datetime
+A source (a buy signal or a sell trigger) is sent to targets: a broker, or
+one account at an account-scoped broker. What each source needs and what
+placed for it is kept in the RSA store (`RsaService.source_targets`), so a
+run sends a source's order only to targets still owed, and a target that
+placed is never sent it again, whichever process runs next.
+
+- What a source needs: every configured broker any run selected for it
+  (`--broker`, the recap's broker list, else every enabled broker). A
+  narrower `--broker` narrows what a run attempts, never what is needed.
+- A broker that is not configured is never needed; one already needed that
+  is no longer configured is released (given up, said in the run's
+  messages), so no source waits forever on a broker that cannot be reached.
+- Owed and retried next run: a broker that failed pre-flight or account
+  discovery, whose legs failed, whose holdings could not be read, or that
+  reported shares under no account at an account-scoped broker.
+- A source is executed once every broker it needs is done or released, and
+  something placed for it (a broker, or one account at a scoped broker). A sell broker read with nothing left to sell
+  counts as done for that run only: shares may still arrive.
+- A rehearsal (`--dry-run`, `--mock-brokers`) runs against a throwaway copy
+  of the store, so it ingests, plans and sizes like a live run and leaves
+  the store untouched.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any
 
 from cli_runtime import CliRuntimeError, ExitCode
-from rsa_domain.service import RsaService
+from rsa_domain.service import RsaService, SourceTargets, TargetState
 from brokers import holdings as holdings_reader, registry
 from brokers.accounts import is_blind
 from execution.sell_plan import scoped_sell_legs
@@ -25,58 +51,149 @@ from cli.common import (
 from orders.submission import Emit, Order, OrderOutcome
 from rsa_domain.dates import in_year
 
-# Where an order came from: ("buy", buy_signals.id) or ("sell", trigger id).
-Source = tuple[str, int]
-# Where an order must place: (broker, account id), or (broker, None) when
-# the order names no account at that broker.
-Target = tuple[str, str | None]
+
+def _account_scoped(broker: str) -> bool:
+    spec = registry.get(broker)
+    return spec is not None and spec.account_scoped_trade
 
 
-def _targets(order: Order) -> set[Target]:
-    accounts = order.accounts or {}
-    return {
-        (broker, account_id)
-        for broker in order.brokers
-        for account_id in (accounts.get(broker) or [None])
-    }
+@dataclass
+class _SourceRun:
+    """One source in this run: what is recorded for it, what this run sends
+    it, and what came back."""
+
+    kind: str  # "buy" | "sell"
+    source_id: int
+    ticker: str
+    targets: SourceTargets
+    # Broker -> the accounts this run's orders must place in there, or None
+    # for "the broker as a whole" (a blind broker, or a buy at an
+    # account-scoped broker that goes to every account discovery finds).
+    sent: dict[str, set[str] | None] = field(default_factory=dict)
+    # Sell brokers read this run with nothing left to sell.
+    nothing_to_sell: set[str] = field(default_factory=set)
+    placed_now: dict[str, set[str]] = field(default_factory=dict)
+    done_now: set[str] = field(default_factory=set)
+    closed: bool = False
+
+    @property
+    def label(self) -> str:
+        return f"{self.ticker} {self.kind} #{self.source_id}"
+
+    def complete(self, broker: str) -> bool:
+        return (
+            self.targets.brokers.get(broker) in ("done", "released")
+            or broker in self.done_now
+            or broker in self.nothing_to_sell
+        )
+
+    @property
+    def placed_any(self) -> bool:
+        return (
+            self.targets.any_done
+            or any(self.targets.placed_accounts.values())
+            or bool(self.done_now)
+            or any(self.placed_now.values())
+        )
+
+    def closable(self) -> bool:
+        return self.placed_any and all(self.complete(broker) for broker in self.targets.brokers)
+
+    def still_owed(self) -> list[str]:
+        return [b for b in self.targets.owed() if not self.complete(b)]
 
 
-async def _sell_orders(
-    engine: Any, ticker: str, brokers: list[str], say: Emit
-) -> list[Order]:
-    """The sell orders that sell every whole share of `ticker` held at
-    `brokers`; a fraction is not sold here.
+def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]:
+    """The target states one executed order leaves behind, and which brokers
+    it completed. Granularity is the broker's own: a blind broker places one
+    order across its accounts, so any placed leg there means the broker
+    placed; an account-scoped broker places per account."""
+    states: list[TargetState] = []
+    legs_by_broker: dict[str, list[Any]] = {}
+    for leg in outcome.legs:
+        legs_by_broker.setdefault(leg.broker, []).append(leg)
+    for broker, legs in legs_by_broker.items():
+        if broker not in run.sent:
+            continue
+        if not _account_scoped(broker):
+            if any(leg.ok for leg in legs):
+                run.done_now.add(broker)
+            continue
+        placed = run.placed_now.setdefault(broker, set())
+        for leg in legs:
+            if is_blind(leg.account_id):
+                # Only a stand-in engine names no account at a scoped broker.
+                if leg.ok:
+                    placed.add("")
+                continue
+            if leg.ok:
+                placed.add(leg.account_id)
+            states.append((broker, leg.account_id, "placed" if leg.ok else "failed", None))
+        expected = run.sent[broker]
+        if expected is None:
+            if all(leg.ok for leg in legs):
+                run.done_now.add(broker)
+        elif expected <= placed | run.targets.placed_accounts.get(broker, set()):
+            run.done_now.add(broker)
+    states.extend((broker, "", "done", None) for broker in sorted(run.done_now))
+    return states
+
+
+def _sell_selection(trigger_brokers: list[str], requested: list[str] | None, available: list[str]) -> list[str]:
+    if requested:
+        return list(requested)
+    if trigger_brokers:
+        return [b for b in trigger_brokers if b in available]
+    return list(available)
+
+
+async def _plan_sells(engine: Any, run: _SourceRun, brokers: list[str], say: Emit) -> list[Order]:
+    """The sell orders that sell every whole share of the ticker still owed
+    at `brokers`; a fraction is not sold here.
 
     An account-scoped broker sells each account's own whole shares in that
-    account (`scoped_sell_legs`, the sizing `sell_arrived` uses), so an
-    account holding none is never asked to sell. An account-blind broker gets
-    one blind order of its total, which its trade fn places in every account.
-    A broker whose holdings cannot be read is reported and left out.
+    account (`scoped_sell_legs`, the sizing `sell_arrived` uses), skipping
+    accounts that already sold for this trigger; an account holding none is
+    never asked to sell. An account-blind broker gets one blind order of its
+    total, which its trade fn places in every account. A broker whose
+    holdings cannot be read, or that reports shares under no account at an
+    account-scoped broker, is reported and stays owed.
     """
+    ticker = run.ticker
     read = await engine.get_holdings(ticker, brokers)
     orders: list[Order] = []
     for entry in read["brokers"]:
         broker = entry["broker"]
         if not entry.get("ok"):
-            say(f"⚠ Holdings lookup failed for {ticker} on {broker}: {entry.get('error')}")
+            say(f"⚠ Holdings lookup failed for {ticker} on {broker}: {entry.get('error')}; still owed")
             continue
-        spec = registry.get(broker)
-        if spec is not None and spec.account_scoped_trade:
+        if _account_scoped(broker):
+            sold = run.targets.placed_accounts.get(broker, set())
             whole: dict[str, float] = {}
+            unnamed = False
             for account_id, qty in holdings_reader.quantity_by_account(
                 entry["holdings"], ticker
             ).items():
                 if is_blind(account_id):
                     # No account is named, so there is no account to sell in.
-                    say(f"⚠ {broker} reported {ticker} under no account; not sold")
-                    continue
-                whole[account_id] = float(int(qty))
-            for qty, account_ids in scoped_sell_legs(whole).items():
+                    say(f"⚠ {broker} reported {ticker} under no account; not sold, still owed")
+                    unnamed = True
+                elif account_id not in sold:
+                    whole[account_id] = float(int(qty))
+            legs = scoped_sell_legs(whole)
+            for qty, account_ids in legs.items():
                 orders.append(_sell(ticker, int(qty), broker, {broker: account_ids}))
+            if legs:
+                run.sent[broker] = {a for account_ids in legs.values() for a in account_ids}
+            elif not unnamed:
+                run.nothing_to_sell.add(broker)
             continue
         total = int(holdings_reader.total_quantity(entry["holdings"], ticker))
         if total > 0:
             orders.append(_sell(ticker, total, broker, None))
+            run.sent[broker] = None
+        else:
+            run.nothing_to_sell.add(broker)
     return orders
 
 
@@ -91,6 +208,37 @@ def _sell(
         brokers=(broker,),
         accounts=accounts,
     )
+
+
+def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int) -> list[Order]:
+    """One buy order to `brokers`. An account-scoped broker that failed in
+    some accounts before is sent only those accounts; one that placed in
+    every account it was sent to has nothing left to buy."""
+    send: list[str] = []
+    accounts: dict[str, list[str]] = {}
+    for broker in brokers:
+        failed = run.targets.failed_accounts.get(broker)
+        if _account_scoped(broker) and failed:
+            accounts[broker] = sorted(failed)
+            run.sent[broker] = set(failed)
+        elif _account_scoped(broker) and run.targets.placed_accounts.get(broker):
+            run.done_now.add(broker)
+            continue
+        else:
+            run.sent[broker] = None
+        send.append(broker)
+    if not send:
+        return []
+    return [
+        Order(
+            action="buy",
+            quantity=quantity,
+            ticker=run.ticker,
+            price=None,
+            brokers=tuple(send),
+            accounts=accounts or None,
+        )
+    ]
 
 
 async def run_automate(
@@ -118,129 +266,162 @@ async def run_automate(
         raise_parser_error(
             parser, f"today override must be an MM/DD date this year: {exc}", context
         )
-    today_mmdd = today_date.strftime("%m/%d")
-    rsa = RsaService(store_path(args))
-    _, ingestion = rsa.ingest_recap(recap_text, now)
-    due_buys = rsa.due_buys(today_date)
-    pending_sells = rsa.pending_sells()
-    available_brokers = registry.enabled_names()
     buy_brokers = (
-        check_brokers(args.broker, parser, context) if args.broker else available_brokers
+        check_brokers(args.broker, parser, context) if args.broker else registry.enabled_names()
+    )
+    service = RsaService(store_path(args))
+    if is_rehearsal(context):
+        with service.rehearsal() as rehearsal:
+            return await _automate(
+                rehearsal, recap_text, now, today_date, buy_brokers, args, context, brokerage
+            )
+    return await _automate(
+        service, recap_text, now, today_date, buy_brokers, args, context, brokerage
     )
 
+
+async def _automate(
+    rsa: RsaService,
+    recap_text: str,
+    now: datetime,
+    today_date: date,
+    buy_brokers: list[str],
+    args: Any,
+    context: Any,
+    brokerage: Brokerage | None,
+) -> tuple[ExitCode, dict[str, Any]]:
+    today_mmdd = today_date.strftime("%m/%d")
+    _, ingestion = rsa.ingest_recap(recap_text, now)
+    available = registry.enabled_names()
     messages = MessageSink(context)
+    rehearsal = is_rehearsal(context)
+
+    # (kind, id, ticker, brokers this run selects for it)
+    selections: list[tuple[str, int, str, list[str]]] = [
+        ("buy", signal.id, signal.ticker, list(buy_brokers)) for signal in rsa.due_buys(today_date)
+    ] + [
+        ("sell", trigger.id, trigger.ticker, _sell_selection(trigger.brokers, args.broker, available))
+        for trigger in rsa.pending_sells()
+    ]
+    runs: list[_SourceRun] = []
     orders: list[Order] = []
-    sources: list[Source] = []  # index-aligned with `orders`
+    order_runs: list[_SourceRun] = []  # index-aligned with `orders`
 
-    for signal in due_buys:
-        if not buy_brokers:
-            continue
-        orders.append(
-            Order(
-                action="buy",
-                quantity=max(1, args.default_qty),
-                ticker=signal.ticker,
-                price=None,
-                brokers=tuple(buy_brokers),
-            )
-        )
-        sources.append(("buy", signal.id))
-
-    for trigger in pending_sells:
-        if args.broker:
-            selected_brokers = args.broker
-        elif trigger.brokers:
-            selected_brokers = [b for b in trigger.brokers if b in available_brokers]
+    def close(run: _SourceRun) -> None:
+        if run.closed or rehearsal or not run.closable():
+            return
+        if run.kind == "buy":
+            rsa.mark_buy_executed(run.source_id, now)
         else:
-            selected_brokers = available_brokers
+            rsa.mark_sell_executed(run.source_id, now)
+        run.closed = True
 
-        if not selected_brokers:
-            continue
-
-        # A dry run reads real holdings, so the rehearsal sells what the
-        # live run would.
+    if selections:
         brokerage = brokerage or await brokerage_for(context)
-        await brokerage.init_sessions(selected_brokers)
-        for order in await _sell_orders(
-            brokerage.engine, trigger.ticker, selected_brokers, messages
-        ):
-            orders.append(order)
-            sources.append(("sell", trigger.id))
+        configured = await brokerage.configured(
+            sorted({b for *_, brokers in selections for b in brokers})
+        )
+        unconfigured = sorted({b for *_, brokers in selections for b in brokers} - configured)
+        if unconfigured:
+            messages(f"⚠ Not configured, left out: {', '.join(unconfigured)}")
 
-    if not orders:
-        return ExitCode.SUCCESS, {
+        for kind, source_id, ticker, selection in selections:
+            rsa.need_brokers(kind, source_id, [b for b in selection if b in configured], now)
+            targets = rsa.source_targets(kind, source_id)
+            released = [b for b in targets.owed() if b in selection and b not in configured]
+            if released:
+                rsa.set_target_states(
+                    kind,
+                    source_id,
+                    [(b, "", "released", "not configured") for b in released],
+                    now,
+                )
+                targets = rsa.source_targets(kind, source_id)
+            run = _SourceRun(kind, source_id, ticker, targets)
+            runs.append(run)
+            for broker in released:
+                messages(f"⚠ {run.label}: released {broker}, which is no longer configured")
+
+            attempt = [b for b in targets.owed() if b in selection]
+            for broker in targets.owed():
+                if broker not in selection:
+                    messages(f"⚠ {run.label}: still owed at {broker} (not selected this run)")
+            if not targets.brokers:
+                messages(f"⚠ {run.label}: no configured broker to send it to; still pending")
+
+            if kind == "buy":
+                planned = _plan_buy(run, attempt, max(1, args.default_qty))
+            elif attempt:
+                # A dry run reads real holdings, so the rehearsal sells what
+                # the live run would.
+                await brokerage.init_sessions(attempt)
+                planned = await _plan_sells(brokerage.engine, run, attempt, messages)
+            else:
+                planned = []
+            if run.done_now:
+                rsa.set_target_states(
+                    kind, source_id, [(b, "", "done", None) for b in sorted(run.done_now)], now
+                )
+            orders.extend(planned)
+            order_runs.extend(run for _ in planned)
+            close(run)
+
+    def record(outcome: OrderOutcome) -> None:
+        """Runs right after each order executes, so a later order that is
+        rejected or raises cannot lose what this one placed. A rehearsal
+        placed nothing."""
+        if rehearsal or outcome.rejected:
+            return
+        run = order_runs[outcome.index]
+        rsa.set_target_states(run.kind, run.source_id, _record_outcome(run, outcome), now)
+        close(run)
+
+    def envelope(**fields: Any) -> dict[str, Any]:
+        return {
             "automation": True,
-            "message": "No due actions generated from recap",
+            **fields,
             "ingestion": ingestion,
             "today_mmdd": today_mmdd,
-            "generated_orders": 0,
+            "executed_buy_signals": sorted(r.source_id for r in runs if r.closed and r.kind == "buy"),
+            "executed_sell_triggers": sorted(
+                r.source_id for r in runs if r.closed and r.kind == "sell"
+            ),
+            "still_owed": [
+                {"kind": r.kind, "id": r.source_id, "ticker": r.ticker, "brokers": r.still_owed()}
+                for r in runs
+                if not r.closed and r.still_owed()
+            ],
+            "messages": messages.lines,
         }
 
-    # A source is executed once every target it was sent to placed: each
-    # named account, and at least one leg at each broker sent no account.
-    # A sell trigger spans several orders (one per broker, and per quantity
-    # at an account-scoped broker), so the full expected set is known only
-    # across all of its orders.
-    expected: dict[Source, set[Target]] = defaultdict(set)
-    for order, source in zip(orders, sources):
-        expected[source].update(_targets(order))
-    placed: dict[Source, set[Target]] = defaultdict(set)
-    marked: dict[str, list[int]] = {"buy": [], "sell": []}
+    if not orders:
+        return ExitCode.SUCCESS, envelope(
+            message="No due actions generated from recap", generated_orders=0
+        )
 
-    def mark_when_complete(outcome: OrderOutcome) -> None:
-        """Runs right after each order executes, so a later order that is
-        rejected or raises cannot leave this one's signal pending to be
-        placed again on the next run. A rehearsal placed nothing."""
-        if is_rehearsal(context) or outcome.rejected:
-            return
-        source = sources[outcome.index]
-        for leg in outcome.legs:
-            if leg.ok:
-                placed[source].update({(leg.broker, leg.account_id), (leg.broker, None)})
-        kind, source_id = source
-        if source_id in marked[kind] or not expected[source] <= placed[source]:
-            return
-        if kind == "buy":
-            rsa.mark_buy_executed(source_id, now)
-        else:
-            rsa.mark_sell_executed(source_id, now)
-        marked[kind].append(source_id)
-
+    assert brokerage is not None  # orders exist only once a brokerage was chosen
     submission = await submit(
         orders,
-        brokerage=brokerage or await brokerage_for(context),
+        brokerage=brokerage,
         context=context,
-        store_path=store_path(args),
+        store_path=rsa.store_path,
         messages=messages,
-        on_executed=mark_when_complete,
+        on_executed=record,
     )
     validation_skipped = [s.as_dict() for s in submission.validation_skipped]
     # Skips are counted, not listed in the per-order statuses.
     exit_code, results = render_submission(submission, context, nothing_proposed=None)
 
     if not submission.proposed:
-        return exit_code, {
-            "automation": True,
-            "ingestion": ingestion,
-            "today_mmdd": today_mmdd,
-            "generated_orders": len(orders),
-            "executed_buy_signals": [],
-            "executed_sell_triggers": [],
-            "results": results,
-            "validation_skipped": validation_skipped,
-            "messages": messages.lines,
-        }
-
-    return exit_code, {
-        "automation": True,
-        "dry_run": submission.dry_run,
-        "ingestion": ingestion,
-        "today_mmdd": today_mmdd,
-        "generated_orders": len(submission.proposed),
-        "executed_buy_signals": sorted(marked["buy"]),
-        "executed_sell_triggers": sorted(marked["sell"]),
-        "results": results,
-        "validation_skipped": validation_skipped,
-        "discovery_skipped": [s.as_dict() for s in submission.discovery_skipped],
-        "messages": messages.lines,
-    }
+        return exit_code, envelope(
+            generated_orders=len(orders),
+            results=results,
+            validation_skipped=validation_skipped,
+        )
+    return exit_code, envelope(
+        dry_run=submission.dry_run,
+        generated_orders=len(submission.proposed),
+        results=results,
+        validation_skipped=validation_skipped,
+        discovery_skipped=[s.as_dict() for s in submission.discovery_skipped],
+    )

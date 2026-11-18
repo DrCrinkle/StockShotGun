@@ -9,7 +9,7 @@ import sys
 from typing import Any, NoReturn
 
 from brokers import registry
-from orders.shared_engine import get_engine, init_live_sessions
+from orders.shared_engine import configured_brokers, get_engine, init_live_sessions
 from orders.submission import (
     Order,
     OrderOutcome,
@@ -25,14 +25,22 @@ from cli_runtime import (
 from execution.engine import AccountTargetError
 
 
+async def _every_broker(brokers: list[str]) -> set[str]:
+    return set(brokers)
+
+
 @dataclass(frozen=True)
 class Brokerage:
-    """What an order run touches outside the process: the engine, and the
-    broker sessions it must find initialized. Handlers take one so a test can
-    hand in a fake instead of patching module globals."""
+    """What an order run touches outside the process: the engine, the
+    broker sessions it must find initialized, and which brokers are
+    configured at all. Handlers take one so a test can hand in a fake
+    instead of patching module globals."""
 
     engine: Any
     init_sessions: Callable[[list[str]], Awaitable[Any]]
+    # Every broker counts as configured unless the brokerage reaches real
+    # brokers (`configured_brokers`).
+    configured: Callable[[list[str]], Awaitable[set[str]]] = _every_broker
 
 
 async def _no_sessions(brokers: list[str]) -> None:
@@ -47,7 +55,11 @@ async def brokerage_for(context: Any) -> Brokerage:
         from cli.mock import MockEngine
 
         return Brokerage(engine=MockEngine(), init_sessions=_no_sessions)
-    return Brokerage(engine=await get_engine(), init_sessions=init_live_sessions)
+    return Brokerage(
+        engine=await get_engine(),
+        init_sessions=init_live_sessions,
+        configured=configured_brokers,
+    )
 
 
 def is_rehearsal(context: Any) -> bool:
