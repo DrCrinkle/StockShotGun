@@ -61,7 +61,7 @@ class EnforcementCore:
         d.mkdir(parents=True, exist_ok=True)
         return cls(
             proposal_store=ProposalStore(d / "proposals.sqlite"),
-            audit=AuditLog(d / "audit.jsonl"),
+            audit=AuditLog(settings.audit_log_path()),
             breaker=CircuitBreaker(),
         )
 

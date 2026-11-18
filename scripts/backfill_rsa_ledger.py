@@ -197,8 +197,8 @@ async def _live_holdings(broker: str, symbol: str) -> Any:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    ap.add_argument("--audit", default=str(settings.state_dir() / "audit.jsonl"),
-                    help="Audit log to read (default: the enforcement state dir's audit.jsonl)")
+    ap.add_argument("--audit", default=str(settings.audit_log_path()),
+                    help="Audit log to read (default: the enforcement gate's, settings.audit_log_path)")
     ap.add_argument("--db-path", default=None,
                     help="Store to write (default: SSG_DB_PATH, else the project store)")
     ap.add_argument("--date", required=True, help="ISO date prefix, e.g. 2026-08-28")

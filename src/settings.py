@@ -60,6 +60,11 @@ def state_dir() -> Path:
     return _anchored(os.getenv("SSG_STATE_DIR", str(LOGS_DIR)))
 
 
+def audit_log_path() -> Path:
+    """The enforcement gate's tamper-evident audit log, in `state_dir()`."""
+    return state_dir() / "audit.jsonl"
+
+
 def mcp_log_dir() -> Path:
     """Per-day structured tool-call logs (`SSG_MCP_LOG_DIR`)."""
     return _anchored(os.getenv("SSG_MCP_LOG_DIR", str(LOGS_DIR)))
