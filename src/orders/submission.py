@@ -426,8 +426,9 @@ async def submit_orders(
             quantity=order.quantity,
             ticker=order.ticker,
             price=order.price,
-            progress_fn=say,
         )
+        for broker, reason in skipped:
+            say(f"[preflight] ⚠ {broker}: {reason}")
         outcomes.append(
             OrderOutcome(
                 index=index,

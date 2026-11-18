@@ -113,7 +113,7 @@ async def bbaeValidate(broker, side, qty, ticker, price):
         return (False, str(refused))
     if prepared.validation.get("Outcome") == "Success":
         return (True, "")
-    return (False, str(prepared.validation.get("Message", "Validation failed"))[:100])
+    return (False, str(prepared.validation.get("Message", "Validation failed")))
 
 
 async def bbaeGetHoldings(broker, ticker=None):

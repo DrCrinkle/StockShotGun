@@ -52,7 +52,6 @@ class FakeEngine:
         ticker: str,
         price: float | None,
         timeout: float = 15.0,
-        progress_fn: Any = None,
     ) -> tuple[list[str], list[tuple[str, str]]]:
         self.calls.append(
             (
@@ -72,9 +71,6 @@ class FakeEngine:
             for b in selected_brokers
             if b in self.preflight_failures
         ]
-        for broker, reason in skipped:
-            if progress_fn is not None:
-                progress_fn(f"[preflight] ⚠ {broker}: {reason}")
         return validated, skipped
 
     async def propose_order(

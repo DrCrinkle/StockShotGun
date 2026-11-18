@@ -231,15 +231,28 @@ def test_continue_on_rejection_executes_the_orders_after_it():
 # Progress lines.
 # --------------------------------------------------------------------------
 def test_a_failing_progress_sink_never_aborts_the_run():
-    engine = FakeEngine(proposals=[_discovery_skip(), None])
+    engine = FakeEngine(
+        proposals=[_discovery_skip(), None], preflight_failures={"Robinhood": "no shares"}
+    )
 
     def boom(_message):
         raise RuntimeError("panel is gone")
 
-    submission = _submit([_order("TSLA"), _order("AAPL")], engine, emit=boom)
+    submission = _submit(
+        [_order("TSLA", ["Public", "Robinhood"]), _order("AAPL")], engine, emit=boom
+    )
 
     assert len(submission.completed) == 2
     assert len(submission.discovery_skipped) == 1
+    assert [s.broker for s in submission.validation_skipped] == ["Robinhood"]
+
+
+def test_a_preflight_skip_is_reported_with_its_reason():
+    engine = FakeEngine(preflight_failures={"Robinhood": "Insufficient shares (0 available)"})
+    messages: list[str] = []
+    _submit([_order("TSLA", ["Public", "Robinhood"])], engine, messages=messages)
+
+    assert "[preflight] ⚠ Robinhood: Insufficient shares (0 available)" in messages
 
 
 def test_each_leg_is_reported_with_why_it_failed():

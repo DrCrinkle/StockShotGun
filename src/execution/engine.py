@@ -32,6 +32,17 @@ from enforcement import (
 )
 
 
+PREFLIGHT_REASON_LIMIT = 100
+
+
+def preflight_reason(raw: Any) -> str:
+    """A broker's pre-flight refusal as one line of at most
+    `PREFLIGHT_REASON_LIMIT` characters: the first non-blank line of its
+    message, or "validation failed" when it gave none."""
+    lines = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+    return lines[0][:PREFLIGHT_REASON_LIMIT] if lines else "validation failed"
+
+
 class UnknownBroker(LookupError):
     """The engine runs no broker by that name (not registered, or its module
     failed to load): nothing was tried."""
@@ -246,7 +257,6 @@ class ExecutionEngine:
         ticker: str,
         price: float | None,
         timeout: float = 15.0,
-        progress_fn: Any = None,
     ) -> tuple[list[str], list[tuple[str, str]]]:
         """Run broker-SDK-level pre-flight validation concurrently, BEFORE
         proposing/gating. This is not enforcement — it's a fail-fast check
@@ -259,8 +269,12 @@ class ExecutionEngine:
           - validate fn -> (True, _)    -> validated
           - validate fn -> (None, _)    -> validated (no creds; the trade fn handles it)
           - validate fn -> (False, r)   -> skipped (broker, r)
-          - validate fn raises          -> skipped (broker, first-line message, <=100 chars)
+          - validate fn raises          -> skipped (broker, its message)
           - validate fn times out       -> skipped (broker, "Validation timed out")
+
+        Every reason is normalized here, and only here: brokers return or
+        raise their raw message, which becomes one line of at most
+        `PREFLIGHT_REASON_LIMIT` characters.
 
         The validate fns are this engine's own (`validators`, resolved from the
         same specs as its broker servers). Returns (validated, skipped); both
@@ -286,7 +300,7 @@ class ExecutionEngine:
             except asyncio.TimeoutError:
                 return (False, "Validation timed out")
             except Exception as exc:  # noqa: BLE001 — any broker error means "can't validate"
-                return (False, str(exc).split("\n")[0][:100])
+                return (False, str(exc))
 
         if to_validate:
             brokers = list(to_validate)
@@ -296,13 +310,8 @@ class ExecutionEngine:
                 if verdict is True or verdict is None:
                     validated_set.add(broker)
                 else:
-                    reason = result[1] if len(result) > 1 else "validation failed"
-                    skipped_map[broker] = reason
-                    if progress_fn is not None:
-                        try:
-                            progress_fn(f"[preflight] ⚠ {broker}: {reason}")
-                        except Exception:
-                            pass
+                    raw = result[1] if len(result) > 1 else ""
+                    skipped_map[broker] = preflight_reason(raw)
 
         validated = [b for b in selected_brokers if b in validated_set]
         skipped = [(b, skipped_map[b]) for b in selected_brokers if b in skipped_map]

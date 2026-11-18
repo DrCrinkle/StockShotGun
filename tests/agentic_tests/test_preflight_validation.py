@@ -153,3 +153,36 @@ def test_engine_resolves_each_brokers_validate_fn_itself(tmp_path: Path):
     expected = {s.name for s in registry.enabled_specs() if s.validate}
     assert set(engine.validators) == expected
     assert expected, "the registry should declare at least one validate fn"
+
+
+def test_every_refusal_reason_is_normalized_by_the_engine(engine: ExecutionEngine):
+    # Brokers return or raise their raw message; the engine alone makes it
+    # one line of at most PREFLIGHT_REASON_LIMIT characters.
+    from execution.engine import PREFLIGHT_REASON_LIMIT
+
+    long_line = "x" * (PREFLIGHT_REASON_LIMIT + 50)
+
+    async def returns_raw(*a):
+        return (False, f"\n  {long_line}\nsecond line")
+
+    async def returns_blank(*a):
+        return (False, "")
+
+    async def raises_raw(*a):
+        raise RuntimeError(f"{long_line}\nsecond line")
+
+    engine.validators = {"Ret": returns_raw, "Blank": returns_blank, "Raise": raises_raw}
+    _, skipped = asyncio.run(
+        engine.validate_targets(
+            selected_brokers=["Ret", "Blank", "Raise"],
+            action="buy",
+            quantity=1,
+            ticker="TSLA",
+            price=None,
+        )
+    )
+    assert skipped == [
+        ("Ret", long_line[:PREFLIGHT_REASON_LIMIT]),
+        ("Blank", "validation failed"),
+        ("Raise", long_line[:PREFLIGHT_REASON_LIMIT]),
+    ]
