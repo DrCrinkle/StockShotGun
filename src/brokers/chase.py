@@ -750,15 +750,6 @@ class ChaseClient(BrowserBrokerClient):
             broker_event(f"Trading on: {account_name} ({account_id})", logger=logger)
 
             try:
-                dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
-                if dry_run:
-                    broker_event(
-                        f"[DRY RUN] Would {side} {format_qty(qty)} shares of {ticker} ({order_type}) on {account_name}",
-                        logger=logger,
-                    )
-                    success_count += 1
-                    continue
-
                 # ── Step 2a: Prerequisite calls (establish server-side session) ─
                 violations_url = f"{CASH_VIOLATIONS_URL}?digital-account-identifier={account_id}"
                 await self._call_chase_api(violations_url, method="GET")
