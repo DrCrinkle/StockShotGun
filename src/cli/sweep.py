@@ -28,7 +28,7 @@ from rsa_domain.sweep import (
 )
 
 from cli.common import (
-    _raise_parser_error,
+    raise_parser_error,
     brokerage_for,
     check_brokers,
     selected_brokers,
@@ -147,9 +147,9 @@ async def _sweep_ticker(args, parser, context, live: HoldingsReader | None) -> d
     try:
         ratio = parse_ratio(args.ratio)
     except ValueError as exc:
-        _raise_parser_error(parser, str(exc), context)
+        raise_parser_error(parser, str(exc), context)
     if args.pre_qty < 0:
-        _raise_parser_error(parser, "--pre-qty cannot be negative", context)
+        raise_parser_error(parser, "--pre-qty cannot be negative", context)
 
     brokers = selected_brokers(args.broker, parser, context)
     ticker = args.ticker.upper()
@@ -164,17 +164,17 @@ async def _sweep_ticker(args, parser, context, live: HoldingsReader | None) -> d
     }
 
 
-async def _run_sweep(args, parser, context, read_holdings: HoldingsReader | None = None):
+async def run_sweep(args, parser, context, read_holdings: HoldingsReader | None = None):
     if args.from_trade is not None:
         if args.ticker is not None or args.ratio is not None:
-            _raise_parser_error(
+            raise_parser_error(
                 parser,
                 "--from-trade cannot be combined with positional ticker or --ratio",
                 context,
             )
         swept = await _sweep_trade(args, parser, context, read_holdings)
     elif args.ticker is None or args.ratio is None:
-        _raise_parser_error(
+        raise_parser_error(
             parser,
             "sweep requires either --from-trade or both ticker and --ratio",
             context,

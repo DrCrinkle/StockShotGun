@@ -9,6 +9,7 @@ or empty lists; all three read as no positions.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Iterator
 
 Position = dict[str, Any]
@@ -49,3 +50,50 @@ def total_quantity(holdings: Any, ticker: str | None = None) -> float:
     if ticker is not None:
         return sum(quantity_by_account(holdings, ticker).values())
     return sum(quantity(position) for _, position in positions(holdings))
+
+
+# --- display -----------------------------------------------------------------
+
+
+def account_display(account_key: Any) -> str:
+    """An account key as the operator reads it. Webull keys an account
+    `profile:account_id` when it has several logins; that shows as
+    `account_id (Profile: profile)`. Any other key shows as it is."""
+    profile, colon, account_id = str(account_key).partition(":")
+    if not colon:
+        return profile  # no profile prefix: the whole key is the account
+    return f"{account_id} (Profile: {profile})" if profile else account_id
+
+
+@dataclass(frozen=True)
+class PositionDisplay:
+    """One position's fields as text: dollars as `$1.23`, unknown as `N/A`."""
+
+    symbol: str
+    quantity: str
+    cost_basis: str
+    current_value: str
+
+
+def _dollars(value: Any) -> str:
+    try:
+        return f"${float(value):.2f}"
+    except (TypeError, ValueError):
+        return "N/A"
+
+
+def position_display(position: Position) -> PositionDisplay:
+    """A position for display. Its value is `current_value`, else
+    `price` x `quantity` for a broker that reports only a price."""
+    value = position.get("current_value")
+    if value is None and position.get("price") is not None:
+        try:
+            value = float(position["price"]) * quantity(position)
+        except (TypeError, ValueError):
+            value = None
+    return PositionDisplay(
+        symbol=str(position.get("symbol") or "N/A"),
+        quantity=str(position.get("quantity", 0)),
+        cost_basis=_dollars(position.get("cost_basis")),
+        current_value=_dollars(value),
+    )

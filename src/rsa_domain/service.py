@@ -12,6 +12,7 @@ file but keep separate connections: only the ledger turns on foreign keys.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -139,6 +140,24 @@ async def expand_blind_legs(
         expanded.extend({**leg, "account_id": account} for account in accounts)
         notes.append(f"{broker}: expanded 1 leg into {len(accounts)} accounts")
     return expanded, notes
+
+
+@dataclass(frozen=True)
+class DueBuy:
+    """A pending buy signal whose day has come."""
+
+    id: int
+    ticker: str
+
+
+@dataclass(frozen=True)
+class PendingSell:
+    """A stock-back sell trigger not yet executed. `brokers` is the recap's
+    broker list; empty when it named none."""
+
+    id: int
+    ticker: str
+    brokers: list[str]
 
 
 @dataclass(frozen=True)
@@ -439,6 +458,29 @@ class RsaService:
         with self._signals() as store:
             counts = store.record_recap(recap_text, result, now)
         return result, counts
+
+    def due_buys(self, today: date) -> list[DueBuy]:
+        """Pending buy signals due on or before `today`, oldest first."""
+        with self._signals() as store:
+            rows = store.get_due_buy_signals(today)
+        return [DueBuy(int(row["id"]), str(row["ticker"])) for row in rows]
+
+    def pending_sells(self) -> list[PendingSell]:
+        """Sell triggers not yet executed, oldest first."""
+        with self._signals() as store:
+            rows = store.get_pending_sell_triggers()
+        return [
+            PendingSell(int(row["id"]), str(row["ticker"]), list(json.loads(row["brokers_json"])))
+            for row in rows
+        ]
+
+    def mark_buy_executed(self, signal_id: int, now: datetime) -> None:
+        with self._signals() as store:
+            store.mark_buy_signals_executed([signal_id], now)
+
+    def mark_sell_executed(self, trigger_id: int, now: datetime) -> None:
+        with self._signals() as store:
+            store.mark_sell_triggers_executed([trigger_id], now)
 
     # --- calendar signals -------------------------------------------------
 

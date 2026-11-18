@@ -762,7 +762,7 @@ async def webullValidate(session, side, qty, ticker, price):
 
     payload = response.json()
     if isinstance(payload, dict) and payload.get("error_code"):
-        return (False, str(payload.get("message") or payload["error_code"])[:100])
+        return (False, str(payload.get("message") or payload["error_code"]))
     return (True, "")
 
 

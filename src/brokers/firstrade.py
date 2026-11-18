@@ -139,10 +139,10 @@ async def firstradeValidate(ft_ss, side, qty, ticker, price):
             msg = order_conf["error"]
             if isinstance(msg, dict):
                 msg = msg.get("message", str(msg))
-            return (False, str(msg)[:100])
+            return (False, str(msg))
         if order_conf.get("statusCode") and order_conf["statusCode"] != 200:
             msg = order_conf.get("message", "Validation failed")
-            return (False, str(msg)[:100])
+            return (False, str(msg))
 
     return (True, "")
 

@@ -8,8 +8,8 @@ import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import registry, session_manager
-from orders.shared_engine import get_engine
+from brokers import registry
+from orders.shared_engine import get_engine, init_live_sessions
 from orders.submission import (
     Order,
     OrderOutcome,
@@ -36,12 +36,6 @@ class Brokerage:
     init_sessions: Callable[[list[str]], Awaitable[Any]]
 
 
-async def _init_live_sessions(brokers: list[str]) -> Any:
-    # Looked up per call, not bound once, so the session manager stays the
-    # single owner of that entry point.
-    return await session_manager.initialize_selected_sessions(brokers)
-
-
 async def _no_sessions(brokers: list[str]) -> None:
     return None
 
@@ -54,7 +48,7 @@ async def brokerage_for(context: Any) -> Brokerage:
         from cli.mock import MockEngine
 
         return Brokerage(engine=MockEngine(), init_sessions=_no_sessions)
-    return Brokerage(engine=await get_engine(), init_sessions=_init_live_sessions)
+    return Brokerage(engine=await get_engine(), init_sessions=init_live_sessions)
 
 
 def is_rehearsal(context: Any) -> bool:
@@ -74,7 +68,7 @@ def store_path(args) -> str:
     return getattr(args, "db_path", None) or settings.store_path()
 
 
-def _raise_parser_error(parser, message, context) -> NoReturn:
+def raise_parser_error(parser, message, context) -> NoReturn:
     if context.output_format != "json":
         parser.print_usage(sys.stderr)
     raise CliRuntimeError(
@@ -89,7 +83,7 @@ def check_brokers(names, parser, context, among: list[str] | None = None) -> lis
     known = set(registry.enabled_names() if among is None else among)
     for name in names:
         if name not in known:
-            _raise_parser_error(parser, f"Invalid broker specified: {name}", context)
+            raise_parser_error(parser, f"Invalid broker specified: {name}", context)
     return list(names)
 
 
@@ -154,15 +148,16 @@ async def submit(
 
     rejected = submission.rejection
     if rejected is not None:
-        execution = rejected.execution or {}
+        execution = rejected.execution
+        assert execution is not None  # a rejected outcome has executed
         completed = submission.completed
         raise CliRuntimeError(
             f"Execution rejected by enforcement gate "
-            f"({execution.get('reason')}): {execution.get('detail')}",
+            f"({execution.rejection_reason}): {execution.rejection_detail}",
             ExitCode.FULL_BROKER_FAILURE,
             details={
-                "reason": execution.get("reason"),
-                "detail": execution.get("detail"),
+                "reason": execution.rejection_reason,
+                "detail": execution.rejection_detail,
                 "proposal_id": (rejected.proposal or {}).get("proposal_id"),
                 "brokers": rejected.validated,
                 "ticker": rejected.order.ticker,

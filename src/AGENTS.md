@@ -31,8 +31,8 @@ src/
 | Add/change CLI action | `main.py` (`COMMANDS` table) + `cli/` handler | One `Command` entry names the handler, its args, and whether it honors `--account`, accepts `--from-file`, or needs a human |
 | Order submission (every surface) | `orders/submission.py` (`submit_orders`) | sessions → pre-flight → propose every order → execute → RSA ledger for placed buys; returns a `Submission` |
 | Buy/sell flow | `cli/trade.py` (`run_trade`) | Builds one `Order`, runs `cli/common.submit`, renders the envelope |
-| Batch order file flow | `cli/batch.py` (`_validate_batch_orders`, `_run_batch_from_file`) | Validates schema and broker selection before execution |
-| Automation from recap | `cli/automate.py` (`_run_automate_from_recap`) + `rsa_domain/recap.py` | Recap parsing + due-signal execution path |
+| Batch order file flow | `cli/batch.py` (`_validate_batch_orders`, `run_batch`) | Validates schema and broker selection before execution |
+| Automation from recap | `cli/automate.py` (`run_automate`) + `rsa_domain/recap.py` | Recap parsing + due-signal execution path |
 | Sweep / signals / status | `cli/sweep.py`, `cli/signals.py`, `cli/status.py` over `rsa_domain/service.py` (`RsaService`) | The CLI and the router's RSA tools share that service |
 | Runtime envelope/errors | `cli_runtime.py` | Source of truth for machine-readable CLI responses |
 | Order execution + gating | `execution/engine.py` (`ExecutionEngine`), via `orders/shared_engine.py`'s `get_engine()` | `validate_targets` → `propose_order` → `execute_order`; enforcement gate runs inside propose/execute |

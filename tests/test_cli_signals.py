@@ -1,4 +1,4 @@
-"""Tests for the `signals` CLI handler (`cli.signals._run_signals`).
+"""Tests for the `signals` CLI handler (`cli.signals.run_signals`).
 
 The handler follows main.py's uniform contract: it takes
 (args, parser, context), returns (ExitCode, data-dict), and never prints
@@ -10,7 +10,7 @@ import asyncio
 from datetime import datetime
 
 from rsa_domain.recap import AutomationRecapStore
-from cli.signals import _run_signals
+from cli.signals import run_signals
 from cli_runtime import ExecutionContext, ExitCode
 from rsa_domain.service import SignalSource
 from rsa_domain.signals.nasdaq import CalendarSignal
@@ -64,7 +64,7 @@ def _signal(ticker="ABCD", ratio="1:25", effective_date="2026-07-14"):
 
 def test_scan_persists_and_reports_counts(tmp_path):
     exit_code, data = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path),
             None,
             _context(),
@@ -84,7 +84,7 @@ def test_scan_persists_and_reports_counts(tmp_path):
 def test_scan_expires_stale_signals(tmp_path):
     stale = _signal("OLDX", ratio="1:10", effective_date="2026-06-01")
     exit_code, data = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path),
             None,
             _context(),
@@ -100,7 +100,7 @@ def test_scan_expires_stale_signals(tmp_path):
 
 def test_list_reads_without_network(tmp_path):
     asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path),
             None,
             _context(),
@@ -111,7 +111,7 @@ def test_list_reads_without_network(tmp_path):
 
     # list must never touch the network / fetcher at all.
     exit_code, data = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path, action="list"),
             None,
             _context(),
@@ -125,7 +125,7 @@ def test_list_reads_without_network(tmp_path):
 
 def test_list_status_filter(tmp_path):
     asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path),
             None,
             _context(),
@@ -137,7 +137,7 @@ def test_list_status_filter(tmp_path):
     )
 
     _, data = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path, action="list", status="expired"),
             None,
             _context(),
@@ -149,7 +149,7 @@ def test_list_status_filter(tmp_path):
 
     # default `list` (no --status) returns everything
     _, data_all = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path, action="list"),
             None,
             _context(),
@@ -169,7 +169,7 @@ def _failing_fetcher(message):
 
 def test_scan_merges_finra_source(tmp_path):
     exit_code, data = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path),
             None,
             _context(),
@@ -186,7 +186,7 @@ def test_scan_merges_finra_source(tmp_path):
 
 def test_scan_reports_partial_failure_without_failing(tmp_path):
     exit_code, data = asyncio.run(
-        _run_signals(
+        run_signals(
             _args(tmp_path),
             None,
             _context(),
@@ -206,7 +206,7 @@ def test_scan_all_sources_failing_raises(tmp_path):
 
     with pytest.raises(CliRuntimeError, match="every split source"):
         asyncio.run(
-            _run_signals(
+            run_signals(
                 _args(tmp_path),
                 None,
                 _context(),

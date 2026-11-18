@@ -26,7 +26,6 @@ from enforcement.limits import (
 from enforcement.propose_execute import (
     ProposalStore,
     propose_fanout as _propose_fanout,
-    validate_leg_for_execute,
 )
 from enforcement.types import (
     AccountStatusProvider,
@@ -175,26 +174,20 @@ class EnforcementCore:
 
         - For live orders (dry_run=False): the broker MUST supply a valid
           leg_token. The intent supplied is the broker's single-target intent
-          (`targets=(self_leg,)`). validate_leg_for_execute consumes the leg
-          token atomically and confirms the leg's bound intent_hash matches.
+          (`targets=(self_leg,)`). Its token is consumed atomically, and
+          only if the leg's bound intent_hash matches.
         - For dry-run orders: leg_token is optional; if supplied it's
           validated, otherwise a synthetic idempotency_key is derived.
         """
         normalized = intent.normalized()
+        if not normalized.dry_run and not leg_token:
+            raise LiveOrderRequiresConfirmation(
+                "live leg requires a leg confirmation_token from a prior "
+                "propose_order call"
+            )
         consumed: LegProposal | None = None
-        if not normalized.dry_run:
-            if not leg_token:
-                raise LiveOrderRequiresConfirmation(
-                    "live leg requires a leg confirmation_token from a prior "
-                    "propose_order call"
-                )
-            consumed = validate_leg_for_execute(
-                leg_token, normalized, store=self.proposal_store
-            )
-        elif leg_token:
-            consumed = validate_leg_for_execute(
-                leg_token, normalized, store=self.proposal_store
-            )
+        if leg_token:
+            consumed = self.proposal_store.consume_leg(leg_token, intent_hash(normalized))
         self.breaker.check(leg.broker)
         key = idempotency_key(leg_token or "dryrun", leg.broker, leg.account_id)
         return GateDecision(allowed=True, idempotency_key=key), consumed
@@ -211,11 +204,13 @@ class EnforcementCore:
         usd_amount: float | None = None,
     ) -> None:
         normalized = intent.normalized()
-        is_success = result == "ok"
-        if is_success:
-            self.breaker.record_success(leg.broker)
-        else:
-            self.breaker.record_failure(leg.broker, reason or "unknown")
+        # The breaker counts what brokers did; a dry-run leg contacted none,
+        # so it neither clears nor extends a broker's error streak.
+        if not normalized.dry_run:
+            if result == "ok":
+                self.breaker.record_success(leg.broker)
+            else:
+                self.breaker.record_failure(leg.broker, reason or "unknown")
         self.audit.append(
             AuditEntry(
                 ts="",

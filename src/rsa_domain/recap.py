@@ -359,22 +359,6 @@ class AutomationRecapStore:
                 )
         return counts
 
-    def get_active_research_signals(self) -> list[sqlite3.Row]:
-        return list(
-            self.conn.execute(
-                "SELECT * FROM research_signals WHERE status = 'active' "
-                "ORDER BY target_date IS NULL, target_date, ticker"
-            ).fetchall()
-        )
-
-    def get_active_tba_candidates(self) -> list[sqlite3.Row]:
-        return list(
-            self.conn.execute(
-                "SELECT * FROM tba_candidates WHERE status = 'active' "
-                "ORDER BY ratio IS NULL, ticker"
-            ).fetchall()
-        )
-
     def get_due_buy_signals(self, today: date) -> list[sqlite3.Row]:
         rows = self.conn.execute(
             "SELECT * FROM buy_signals WHERE status = 'pending' ORDER BY id ASC"

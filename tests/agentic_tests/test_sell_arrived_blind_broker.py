@@ -17,8 +17,7 @@ from typing import Any
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from execution.in_process import InProcessBroker
-from harness import fake_broker, make_core, rsa_router
-from rsa_domain.ledger import RsaStore
+from harness import fake_broker, make_core, rsa_router, seed_trade
 
 
 def _blind_engine(
@@ -41,17 +40,13 @@ def _blind_engine(
         }
 
     db_path = tmp_path / "rsa.sqlite3"
-    store = RsaStore(str(db_path))
-    trade_id = store.create_trade(
-        ticker="TSLA",
-        split_ratio="1:25",
+    trade_id, _ = seed_trade(
+        db_path,
+        "TSLA",
+        "1:25",
+        [("Blind", account, pre_split_qty) for account, pre_split_qty in ledger.items()],
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
-    for account, pre_split_qty in ledger.items():
-        store.add_position(
-            trade_id=trade_id, broker="Blind", account_id=account, pre_split_qty=pre_split_qty
-        )
-    store.close()
 
     core = make_core(tmp_path)
     spec = fake_broker("Blind", trade_fn=trade, holdings_fn=holdings)

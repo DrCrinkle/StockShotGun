@@ -103,7 +103,7 @@ async def schwabValidate(c, side, qty, ticker, price):
         msg = error_data.get("message", error_data.get("error", f"HTTP {preview.status_code}"))
     except Exception:
         msg = f"HTTP {preview.status_code}"
-    return (False, str(msg)[:100])
+    return (False, str(msg))
 
 
 async def schwabGetHoldings(c, ticker=None):

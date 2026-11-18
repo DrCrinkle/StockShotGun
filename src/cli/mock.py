@@ -38,7 +38,6 @@ class MockEngine:
         ticker: str,
         price: float | None,
         timeout: float = 15.0,
-        progress_fn: Any = None,
     ) -> tuple[list[str], list[tuple[str, str]]]:
         return list(selected_brokers), []
 

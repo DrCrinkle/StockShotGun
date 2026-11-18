@@ -64,7 +64,7 @@ def _print_status(data: dict[str, Any]) -> None:
         print(f"  {label}: {summary}")
 
 
-async def _run_status(
+async def run_status(
     args, parser, context, now: datetime | None = None
 ) -> tuple[ExitCode, dict[str, Any]]:
     now = now or datetime.now()

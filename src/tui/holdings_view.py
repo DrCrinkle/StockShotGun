@@ -1,5 +1,7 @@
 """Holdings view for displaying broker account positions."""
 
+from brokers.holdings import account_display, position_display
+
 
 class HoldingsView:
     """View for navigating and displaying holdings across multiple accounts."""
@@ -23,43 +25,17 @@ class HoldingsView:
         account_id = self.get_current_account()
         positions = self.holdings_data[account_id]
 
-        profile_name = ""
-        display_account_id = str(account_id)
-        if ":" in display_account_id:
-            profile_name, display_account_id = display_account_id.split(":", 1)
-
-        if profile_name:
-            account_header = (
-                f"{self.broker_name} Holdings - Account {display_account_id} "
-                f"(Profile: {profile_name}) ({self.current_index + 1}/{len(self.account_ids)}):\n\n"
-            )
-        else:
-            account_header = (
-                f"{self.broker_name} Holdings - Account {display_account_id} "
-                f"({self.current_index + 1}/{len(self.account_ids)}):\n\n"
-            )
-
-        text = account_header
-
+        text = (
+            f"{self.broker_name} Holdings - Account {account_display(account_id)} "
+            f"({self.current_index + 1}/{len(self.account_ids)}):\n\n"
+        )
         if not positions:
-            text += "No positions\n"
-        else:
-            for position in positions:
-                cost_basis = position.get("cost_basis")
-                if cost_basis is None:
-                    cost_basis_display = "N/A"
-                else:
-                    cost_basis_display = f"${float(cost_basis):.2f}"
-
-                current_value = position.get("current_value")
-                if current_value is None:
-                    current_value_display = "N/A"
-                else:
-                    current_value_display = f"${float(current_value):.2f}"
-
-                text += (
-                    f"{position['symbol']}: {position['quantity']} shares\n"
-                    f"  Cost Basis: {cost_basis_display}\n"
-                    f"  Current Value: {current_value_display}\n\n"
-                )
+            return text + "No positions\n"
+        for position in positions:
+            shown = position_display(position)
+            text += (
+                f"{shown.symbol}: {shown.quantity} shares\n"
+                f"  Cost Basis: {shown.cost_basis}\n"
+                f"  Current Value: {shown.current_value}\n\n"
+            )
         return text

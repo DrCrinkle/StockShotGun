@@ -273,12 +273,3 @@ def propose_fanout(
     store.insert(proposal)
     return proposal
 
-
-def validate_leg_for_execute(
-    leg_token: str,
-    single_leg_intent: OrderIntent,
-    *,
-    store: ProposalStore,
-) -> LegProposal:
-    """Consume one leg's token and confirm it binds to its single-leg intent."""
-    return store.consume_leg(leg_token, intent_hash(single_leg_intent))

@@ -10,7 +10,7 @@ from brokers import registry
 from cli.common import (
     Brokerage,
     MessageSink,
-    _raise_parser_error,
+    raise_parser_error,
     brokerage_for,
     check_brokers,
     render_submission,
@@ -131,7 +131,7 @@ def _validate_batch_orders(file_path):
     return normalized_orders, sorted(selected_union)
 
 
-async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | None = None):
+async def run_batch(args, parser, context, brokerage: Brokerage | None = None):
     orders, brokers_to_use = _validate_batch_orders(args.from_file)
     if args.broker:
         brokers_to_use = check_brokers(args.broker, parser, context)

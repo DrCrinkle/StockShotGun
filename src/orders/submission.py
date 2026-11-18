@@ -6,6 +6,10 @@ initializes the brokers' sessions, runs each broker's pre-flight check,
 proposes every order before executing any (so a gate refusal stops the run
 before anything is placed), executes, writes the RSA ledger for every placed
 buy, and returns a `Submission` the surface only renders.
+
+The agent CLI (`agentic.cli`) runs the same flow in its two steps:
+`propose_orders` for `propose`, `execute_stored_proposal` for `execute`
+(which may run in another process), and `submit_orders` for `dry-run`.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import Any
 from brokers.accounts import is_blind
 from enforcement import GateError
 from execution.engine import AccountTargetError
+from execution.ports import ExecutionResult, PlaceResult
 from orders.rsa_reader import ledger_reader
 from rsa_domain.service import RsaService, TradeRefused
 
@@ -77,7 +82,7 @@ def leg_label(broker: str, account_id: str | None) -> str:
     return f"{broker}:{account_id}"
 
 
-def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
+def render_execution_result(execution: ExecutionResult) -> dict[str, Any]:
     """Render one `ExecutionEngine.execute_order` result as the
     `{successful, failed, skipped, statuses}` dict that
     `cli_runtime.compute_trade_exit_code` and the printers read.
@@ -87,30 +92,23 @@ def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
     no skipped leg at execute time (skips happen at pre-flight and propose),
     so `skipped` is always 0, and dry-run renders like live.
 
-    The rejection variant (`rejected: True`, `results: []`) has no legs, so
-    it renders 0/0/0 with its `reason`/`detail` on the status entry; read
-    alone, that is SUCCESS to `compute_trade_exit_code`, which is why
-    `OrderOutcome.rendered` handles a rejection before calling this.
+    A rejected execution has no legs, so it renders 0/0/0 with its
+    `reason`/`detail` on the status entry; read alone, that is SUCCESS to
+    `compute_trade_exit_code`, which is why `OrderOutcome.rendered` handles
+    a rejection before calling this.
     """
-    legs = execution.get("results") or []
-    successful = [
-        leg_label(leg.get("broker", ""), leg.get("account_id")) for leg in legs if leg.get("ok")
-    ]
-    failed = [
-        leg_label(leg.get("broker", ""), leg.get("account_id"))
-        for leg in legs
-        if not leg.get("ok")
-    ]
+    successful = [leg_label(leg.broker, leg.account_id) for leg in execution.legs if leg.ok]
+    failed = [leg_label(leg.broker, leg.account_id) for leg in execution.legs if not leg.ok]
     status: dict[str, Any] = {
-        "ticker": execution.get("ticker"),
-        "action": execution.get("side"),
+        "ticker": execution.ticker,
+        "action": execution.side,
         "successful": successful,
         "failed": failed,
         "skipped": [],
     }
-    if execution.get("rejected"):
-        status["reason"] = execution.get("reason")
-        status["detail"] = execution.get("detail")
+    if execution.is_rejected:
+        status["reason"] = execution.rejection_reason
+        status["detail"] = execution.rejection_detail
     return {
         "successful": len(successful),
         "failed": len(failed),
@@ -131,7 +129,7 @@ def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any
 
 @dataclass
 class OrderOutcome:
-    """What became of one order. `execution` is the engine's raw result."""
+    """What became of one order. `execution` is the engine's result."""
 
     index: int  # position in the list handed to `submit_orders`
     order: Order
@@ -139,7 +137,7 @@ class OrderOutcome:
     validation_skipped: list[Skip]
     discovery_skipped: list[Skip] = field(default_factory=list)
     proposal: dict[str, Any] | None = None
-    execution: dict[str, Any] | None = None
+    execution: ExecutionResult | None = None
 
     @property
     def executed(self) -> bool:
@@ -147,16 +145,16 @@ class OrderOutcome:
 
     @property
     def rejected(self) -> bool:
-        return bool(self.execution and self.execution.get("rejected"))
+        return self.execution is not None and self.execution.is_rejected
 
     @property
-    def legs(self) -> list[dict[str, Any]]:
-        return list((self.execution or {}).get("results") or [])
+    def legs(self) -> tuple[PlaceResult, ...]:
+        return self.execution.legs if self.execution is not None else ()
 
     @property
     def placed_brokers(self) -> set[str]:
         """Bare broker names with at least one placed leg (never `Broker:acct`)."""
-        return {str(leg.get("broker")) for leg in self.legs if leg.get("ok")}
+        return {leg.broker for leg in self.legs if leg.ok}
 
     def rendered(self) -> dict[str, Any]:
         """This executed order as a `{successful, failed, skipped, statuses}`
@@ -165,8 +163,10 @@ class OrderOutcome:
         A rejected order carries no legs, yet nothing was placed at any broker
         it was proposed to, so it renders as failed at each of them.
         """
-        execution = self.execution or {}
-        if not self.rejected:
+        execution = self.execution
+        if execution is None:
+            raise ValueError(f"order {self.index} never executed; nothing to render")
+        if not execution.is_rejected:
             return render_execution_result(execution)
         return {
             "successful": 0,
@@ -179,8 +179,8 @@ class OrderOutcome:
                     "successful": [],
                     "failed": list(self.validated),
                     "skipped": [],
-                    "reason": execution.get("reason"),
-                    "detail": execution.get("detail"),
+                    "reason": execution.rejection_reason,
+                    "detail": execution.rejection_detail,
                 }
             ],
         }
@@ -287,12 +287,12 @@ def _one_line(text: Any) -> str:
     return squashed
 
 
-def _leg_line(leg: dict[str, Any]) -> str:
-    label = leg_label(leg.get("broker", ""), leg.get("account_id"))
-    detail = _one_line(leg.get("detail") or leg.get("error"))
-    if leg.get("ok"):
+def _leg_line(leg: PlaceResult) -> str:
+    label = leg_label(leg.broker, leg.account_id)
+    detail = _one_line(leg.detail)
+    if leg.ok:
         return f"✓ {label}: {detail or 'placed'}"
-    why = " - ".join(part for part in (leg.get("reason"), detail) if part)
+    why = " - ".join(part for part in (leg.reason, detail) if part)
     return f"✗ {label}: {why or 'failed'}"
 
 
@@ -349,7 +349,7 @@ async def record_buy(
     execution = outcome.execution
     if order.action != "buy" or execution is None:
         return
-    if execution.get("dry_run") or outcome.rejected or not outcome.placed_brokers:
+    if execution.dry_run or outcome.rejected or not outcome.placed_brokers:
         return
     if terms.unreadable is not None:
         say(f"⚠ {order.ticker} placed but RSA ledger write failed: {terms.unreadable}")
@@ -368,7 +368,7 @@ async def record_buy(
         recorded = await RsaService(store_path).record_trade(
             ticker=order.ticker,
             split_ratio=ratio,
-            execution=execution,
+            execution=execution.as_dict(),
             read_holdings=ledger_reader(engine),
             expected_split_date=terms.split_date,
             signal_id=terms.signal_id,
@@ -387,29 +387,32 @@ async def record_buy(
         say(f"   {note}")
 
 
-async def submit_orders(
+
+def _report_execution(executed: ExecutionResult, label: str, say: Emit) -> None:
+    if executed.is_rejected:
+        say(
+            f"✗ {label} rejected by enforcement gate "
+            f"({executed.rejection_reason}): {executed.rejection_detail}"
+        )
+        return
+    for leg in executed.legs:
+        say(_leg_line(leg))
+
+
+async def propose_orders(
     orders: Sequence[Order],
     *,
     engine: Any,
     init_sessions: Callable[[list[str]], Awaitable[Any]],
-    store_path: str,
     dry_run: bool,
     emit: Emit,
-    stop_on_rejection: bool,
-    on_executed: Callable[[OrderOutcome], None] | None = None,
-) -> Submission:
-    """Run `orders` through the engine and return what became of each.
+) -> list[OrderOutcome]:
+    """The first half of the flow: initialize every broker's session, run
+    each broker's pre-flight check, and propose every order that has a broker
+    left. Nothing executes; an outcome whose `proposal` is None was dropped
+    at pre-flight.
 
-    `stop_on_rejection` is the one policy the surfaces differ on: an
-    execute-time rejection (expired or unknown proposal, dry-run mismatch)
-    either stops the run there or is recorded and the next order executes.
-    `on_executed` is called right after each order executes, rejected or
-    not, before the next one runs: anything that must not be lost if a later
-    order raises (marking a signal executed) belongs there. Placed buys are
-    written to the RSA ledger once executing stops, under split terms read
-    before the first order executed.
-
-    Raises `OrderRefused` when the gate refuses any order at propose time.
+    Raises `OrderRefused` when the gate refuses any order.
     """
     say = _best_effort(emit)
     if dry_run:
@@ -426,8 +429,9 @@ async def submit_orders(
             quantity=order.quantity,
             ticker=order.ticker,
             price=order.price,
-            progress_fn=say,
         )
+        for broker, reason in skipped:
+            say(f"[preflight] ⚠ {broker}: {reason}")
         outcomes.append(
             OrderOutcome(
                 index=index,
@@ -456,7 +460,32 @@ async def submit_orders(
         outcome.discovery_skipped = _discovery_skips(outcome.proposal)
         for skip in outcome.discovery_skipped:
             say(f"[discovery] ⚠ {skip.broker} skipped for {order.label}: {skip.reason}")
+    return outcomes
 
+
+async def execute_proposed(
+    outcomes: list[OrderOutcome],
+    *,
+    engine: Any,
+    store_path: str,
+    dry_run: bool,
+    emit: Emit,
+    stop_on_rejection: bool,
+    on_executed: Callable[[OrderOutcome], None] | None = None,
+) -> Submission:
+    """The second half of the flow: execute every proposed outcome in order,
+    then write the RSA ledger for each placed buy.
+
+    `stop_on_rejection` is the one policy the surfaces differ on: an
+    execute-time rejection (expired or unknown proposal, dry-run mismatch)
+    either stops the run there or is recorded and the next order executes.
+    `on_executed` is called right after each order executes, rejected or
+    not, before the next one runs: anything that must not be lost if a later
+    order raises (marking a signal executed) belongs there. Placed buys are
+    written to the ledger once executing stops, under split terms read
+    before the first order executed.
+    """
+    say = _best_effort(emit)
     terms = {
         o.index: ledger_terms(o.order, store_path)
         for o in outcomes
@@ -472,15 +501,8 @@ async def submit_orders(
                 f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
             executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
-            outcome.execution = executed.as_dict()
-            if outcome.rejected:
-                say(
-                    f"✗ {outcome.order.label} rejected by enforcement gate "
-                    f"({outcome.execution.get('reason')}): {outcome.execution.get('detail')}"
-                )
-            else:
-                for leg in outcome.legs:
-                    say(_leg_line(leg))
+            outcome.execution = executed
+            _report_execution(executed, outcome.order.label, say)
             if on_executed is not None:
                 on_executed(outcome)
             if outcome.rejected and stop_on_rejection:
@@ -495,3 +517,79 @@ async def submit_orders(
                 await record_buy(engine, outcome, terms[outcome.index], store_path, say)
 
     return Submission(dry_run=dry_run, outcomes=outcomes)
+
+
+async def submit_orders(
+    orders: Sequence[Order],
+    *,
+    engine: Any,
+    init_sessions: Callable[[list[str]], Awaitable[Any]],
+    store_path: str,
+    dry_run: bool,
+    emit: Emit,
+    stop_on_rejection: bool,
+    on_executed: Callable[[OrderOutcome], None] | None = None,
+) -> Submission:
+    """Run `orders` through the engine and return what became of each:
+    `propose_orders`, then `execute_proposed`.
+
+    Raises `OrderRefused` when the gate refuses any order at propose time,
+    before anything executes.
+    """
+    outcomes = await propose_orders(
+        orders, engine=engine, init_sessions=init_sessions, dry_run=dry_run, emit=emit
+    )
+    return await execute_proposed(
+        outcomes,
+        engine=engine,
+        store_path=store_path,
+        dry_run=dry_run,
+        emit=emit,
+        stop_on_rejection=stop_on_rejection,
+        on_executed=on_executed,
+    )
+
+
+async def execute_stored_proposal(
+    proposal_id: str,
+    *,
+    engine: Any,
+    store_path: str,
+    dry_run: bool,
+    emit: Emit,
+    split_ratio: str | None = None,
+) -> ExecutionResult:
+    """Execute a proposal minted earlier, possibly by another process (the
+    agent CLI's two-step propose / execute), and write the RSA ledger for a
+    placed buy as every other surface does.
+
+    No `Order` survives between the two steps, so the order is read back
+    from the execution itself, and its split terms (`split_ratio`, else a
+    staged signal) are read once it has executed. Nothing in this path marks
+    a signal, so reading them afterwards finds the same terms.
+    """
+    say = _best_effort(emit)
+    say(f"executing proposal {proposal_id[:12]}…")
+    executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
+    _report_execution(executed, f"proposal {proposal_id[:12]}…", say)
+    if executed.is_rejected or executed.side != "buy" or executed.dry_run:
+        return executed
+
+    assert executed.ticker is not None and executed.qty is not None  # set on every non-rejected result
+    order = Order(
+        action="buy",
+        quantity=executed.qty,
+        ticker=executed.ticker,
+        price=None,
+        brokers=tuple(dict.fromkeys(leg.broker for leg in executed.legs)),
+        split_ratio=split_ratio,
+    )
+    outcome = OrderOutcome(
+        index=0,
+        order=order,
+        validated=list(order.brokers),
+        validation_skipped=[],
+        execution=executed,
+    )
+    await record_buy(engine, outcome, ledger_terms(order, store_path), store_path, say)
+    return executed

@@ -55,20 +55,6 @@ class RsaStore:
     def __init__(self, db_path: str) -> None:
         self.conn = db.open_ledger(db_path)
 
-    def create_trade(
-        self,
-        ticker: str,
-        split_ratio: str,
-        expected_split_date: str | None = None,
-        signal_id: int | None = None,
-        notes: str | None = None,
-        now: datetime | None = None,
-    ) -> int:
-        with self.conn:
-            return self._insert_trade(
-                ticker, split_ratio, expected_split_date, signal_id, notes, now
-            )
-
     def record_trade(
         self,
         ticker: str,
@@ -81,9 +67,7 @@ class RsaStore:
         """A trade and its `(broker, account_id, pre_split_qty)` positions,
         written together or not at all."""
         with self.conn:
-            trade_id = self._insert_trade(
-                ticker, split_ratio, expected_split_date, signal_id, None, now
-            )
+            trade_id = self._insert_trade(ticker, split_ratio, expected_split_date, signal_id, now)
             for broker, account_id, pre_split_qty in positions:
                 self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
         return trade_id
@@ -94,31 +78,19 @@ class RsaStore:
         split_ratio: str,
         expected_split_date: str | None,
         signal_id: int | None,
-        notes: str | None,
         now: datetime | None,
     ) -> int:
         created_at = (now or datetime.now()).isoformat()
         cursor = self.conn.execute(
             """
-            INSERT INTO rsa_trades(ticker, split_ratio, expected_split_date, signal_id, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO rsa_trades(ticker, split_ratio, expected_split_date, signal_id, created_at)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (ticker, split_ratio, expected_split_date, signal_id, notes, created_at),
+            (ticker, split_ratio, expected_split_date, signal_id, created_at),
         )
         trade_id = cursor.lastrowid
         assert trade_id is not None
         return trade_id
-
-    def add_position(
-        self,
-        trade_id: int,
-        broker: str,
-        account_id: str | None,
-        pre_split_qty: int,
-        now: datetime | None = None,
-    ) -> int:
-        with self.conn:
-            return self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
 
     def _insert_position(
         self,
@@ -200,13 +172,6 @@ class RsaStore:
         return self.conn.execute(
             "SELECT id, ticker, split_ratio, expected_split_date, signal_id, notes, created_at "
             "FROM rsa_trades ORDER BY id DESC"
-        ).fetchall()
-
-    def get_raw_positions(self, trade_id: int) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT id, trade_id, broker, account_id, pre_split_qty, created_at "
-            "FROM rsa_positions WHERE trade_id = ? ORDER BY id",
-            (trade_id,),
         ).fetchall()
 
     def list_positions(self, trade_id: int) -> list[sqlite3.Row]:

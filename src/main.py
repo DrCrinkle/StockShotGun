@@ -19,14 +19,14 @@ from cli_runtime import (
     build_response_envelope,
 )
 
-from cli.common import _raise_parser_error
-from cli.automate import _run_automate_from_recap
+from cli.common import raise_parser_error
+from cli.automate import run_automate
 from cli.credentials import run_fidelity_login, run_setup, run_webull_token
 from cli.health import run_health
-from cli.signals import _run_signals
-from cli.status import _run_status
-from cli.sweep import _run_sweep
-from cli.batch import _run_batch_from_file
+from cli.signals import run_signals
+from cli.status import run_status
+from cli.sweep import run_sweep
+from cli.batch import run_batch
 from cli.holdings import run_holdings
 from cli.trade import run_trade
 
@@ -133,10 +133,55 @@ def _emit_log_event(context, level, event, details=None):
 Handler = Callable[[Any, Any, Any], Awaitable[tuple[ExitCode, dict[str, Any]]]]
 
 
+# A flag both the root parser and a subcommand declare: `--db-path` and
+# `--split-ratio` must also parse before any subcommand, for the batch path
+# (`--from-file` takes none). A subcommand's copy defaults to SUPPRESS, since
+# a subparser default would overwrite the value the root already parsed.
+def _db_path_arg(parser: argparse.ArgumentParser, default: Any = argparse.SUPPRESS) -> None:
+    parser.add_argument(
+        "--db-path",
+        default=default,
+        help="SQLite path for automation state and dedupe (default: SSG_DB_PATH, else logs/automation.sqlite3 under the project root)",
+    )
+
+
+def _split_ratio_arg(parser: argparse.ArgumentParser, default: Any = argparse.SUPPRESS) -> None:
+    parser.add_argument(
+        "--split-ratio",
+        default=default,
+        help=(
+            "Reverse-split ratio for RSA ledger capture on a buy (e.g. 1:100). "
+            "Omit to resolve it from a pending buy signal for the ticker."
+        ),
+    )
+
+
 def _trade_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("quantity", type=int, help="Quantity to trade")
     parser.add_argument("ticker", help="Ticker symbol")
     parser.add_argument("price", nargs="?", type=float, help="Price for limit order (optional)")
+    _db_path_arg(parser)
+    _split_ratio_arg(parser)
+
+
+def _automate_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--recap-file",
+        default="",
+        help="Path to chat recap text file for automate action",
+    )
+    parser.add_argument(
+        "--default-qty",
+        type=int,
+        default=1,
+        help="Default quantity used for generated buy/sell orders",
+    )
+    parser.add_argument(
+        "--today-mmdd",
+        default="",
+        help="Override current date in MM/DD for automation evaluation",
+    )
+    _db_path_arg(parser)
 
 
 def _holdings_args(parser: argparse.ArgumentParser) -> None:
@@ -169,6 +214,7 @@ def _sweep_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Load ticker, ratio, expected_split_date, and per-broker positions from rsa_trades by id",
     )
+    _db_path_arg(parser)
 
 
 def _signals_args(parser: argparse.ArgumentParser) -> None:
@@ -183,10 +229,15 @@ def _signals_args(parser: argparse.ArgumentParser) -> None:
         choices=["new", "promoted", "dismissed", "expired"],
         help="Filter listed signals by status (new, promoted, dismissed, expired)",
     )
+    _db_path_arg(parser)
 
 
 def _no_args(parser: argparse.ArgumentParser) -> None:
     return None
+
+
+def _status_args(parser: argparse.ArgumentParser) -> None:
+    _db_path_arg(parser)
 
 
 @dataclass(frozen=True)
@@ -248,24 +299,32 @@ COMMANDS: dict[str, Command] = {
         ),
         Command("holdings", "Fetch holdings for one broker", run_holdings, _holdings_args),
         Command("health", "Check broker configuration health", run_health),
-        Command("automate", "Run automation from recap state", _run_automate_from_recap),
         Command(
-            "sweep", "Detect post-reverse-split shares across brokers", _run_sweep, _sweep_args
+            "automate",
+            "Run automation from recap state",
+            run_automate,
+            _automate_args,
+        ),
+        Command(
+            "sweep", "Detect post-reverse-split shares across brokers", run_sweep, _sweep_args
         ),
         Command(
             "signals",
             "Scan/list reverse-split signals from the Nasdaq calendar",
-            _run_signals,
+            run_signals,
             _signals_args,
         ),
         Command(
-            "status", "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)", _run_status
+            "status",
+            "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)",
+            run_status,
+            _status_args,
         ),
     )
 }
 
 
-def _reject_unhonored_account(args) -> None:
+def reject_unhonored_account(args) -> None:
     """Refuse `--account` on any path that does not honor it.
 
     Only the commands that honor it declare `--account`, so argparse rejects
@@ -296,12 +355,12 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     command = COMMANDS.get(args.action)
     if args.from_file:
         if command is not None and not command.accepts_from_file:
-            _raise_parser_error(
+            raise_parser_error(
                 parser,
                 f"--from-file runs a batch of buy/sell orders; it cannot be combined with {args.action}",
                 context,
             )
-        return await _run_batch_from_file(args, parser, context)
+        return await run_batch(args, parser, context)
     if command is None:
         raise CliRuntimeError("An action is required", ExitCode.INVALID_ARGS)
     if command.interactive_only and context.non_interactive:
@@ -314,12 +373,13 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
 
 
 def _add_shared_cli_args(parser, suppress_defaults: bool = False):
+    """The flags every command takes, on the root parser and (with SUPPRESS
+    defaults, so they never overwrite a root value) on every subcommand. A
+    flag only some commands read is declared by those commands alone."""
     default = argparse.SUPPRESS if suppress_defaults else None
     text_default = argparse.SUPPRESS if suppress_defaults else "text"
     false_default = argparse.SUPPRESS if suppress_defaults else False
     empty_default = argparse.SUPPRESS if suppress_defaults else ""
-    default_qty_default = argparse.SUPPRESS if suppress_defaults else 1
-    db_default = argparse.SUPPRESS if suppress_defaults else None
 
     parser.add_argument(
         "--broker",
@@ -372,45 +432,19 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
         default=empty_default,
         help="Load and execute batch orders from a JSON file",
     )
-    parser.add_argument(
-        "--recap-file",
-        default=empty_default,
-        help="Path to chat recap text file for automate action",
-    )
-    parser.add_argument(
-        "--db-path",
-        default=db_default,
-        help="SQLite path for automation state and dedupe (default: SSG_DB_PATH, else logs/automation.sqlite3 under the project root)",
-    )
-    parser.add_argument(
-        "--default-qty",
-        type=int,
-        default=default_qty_default,
-        help="Default quantity used for generated buy/sell orders",
-    )
-    parser.add_argument(
-        "--split-ratio",
-        default=empty_default,
-        help=(
-            "Reverse-split ratio for RSA ledger capture on a buy (e.g. 1:100). "
-            "Omit to resolve it from a pending buy signal for the ticker."
-        ),
-    )
-    parser.add_argument(
-        "--today-mmdd",
-        default=empty_default,
-        help="Override current date in MM/DD for automation evaluation",
-    )
 
 
-def _build_parser():
+def build_parser():
     parser = RuntimeArgumentParser(
         description="A one click solution to submitting an order across multiple brokers"
     )
     _add_shared_cli_args(parser)
+    # The batch path (`--from-file`) has no subcommand to declare these.
+    _db_path_arg(parser, default=None)
+    _split_ratio_arg(parser, default="")
     # Declared at the ROOT only so the batch path (`--from-file`, which takes
     # no subcommand) and a pre-subcommand `--account` parse cleanly enough to
-    # be REFUSED BY NAME at dispatch — see `_reject_unhonored_account`.
+    # be REFUSED BY NAME at dispatch — see `reject_unhonored_account`.
     # Without it argparse swallows the value as the `action` positional and
     # reports an invalid-choice error that never mentions --account.
     parser.add_argument(
@@ -476,7 +510,7 @@ def _shutdown_sessions_best_effort():
 
 
 def main():
-    parser = _build_parser()
+    parser = build_parser()
     args = parser.parse_args()
 
     context = ExecutionContext(
@@ -509,7 +543,7 @@ def main():
 
         # Before the TUI branch: the TUI has no account selector either, and
         # `run_cli` is never reached on that path.
-        _reject_unhonored_account(args)
+        reject_unhonored_account(args)
 
         if not any([args.action, args.quantity, args.ticker, args.from_file]):
             # The TUI always places live orders at live brokers: a rehearsal
@@ -535,8 +569,7 @@ def main():
                     "Action is required when using --output json",
                     ExitCode.INVALID_ARGS,
                 )
-            # Imported here: the TUI pulls in urwid and the Robinhood SDK,
-            # which no CLI command needs.
+            # Imported here: the TUI pulls in urwid, which no CLI command needs.
             from tui.app import run_tui
 
             try:

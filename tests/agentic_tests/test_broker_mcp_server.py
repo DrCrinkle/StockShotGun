@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -378,3 +379,34 @@ def test_trade_fn_returning_none_is_not_recorded_as_placed(core: EnforcementCore
 def test_trade_fn_returning_true_succeeds(core: EnforcementCore):
     result = _place_live(core, _returning_spec(True))
     assert result.ok is True
+
+
+def test_dry_run_leg_does_not_reset_the_breakers_error_streak(tmp_path: Path):
+    # A dry-run leg reaches no broker, so recording it as a success wiped the
+    # streak: two real failures, a rehearsal, and the third failure never
+    # tripped a threshold-3 breaker.
+    core = make_core(tmp_path, threshold=3)
+    spec = _returning_spec(False, name="StreakBroker")
+    server = InProcessBroker(spec, core=core)
+
+    for _ in range(2):
+        assert _place_live(core, spec).ok is False
+    rehearsal = asyncio.run(
+        server.place_at_broker(
+            ticker="TSLA",
+            qty=10.0,
+            side="buy",
+            price=5.0,
+            account_id="acc1",
+            dry_run=True,
+            confirmation_token="",
+        )
+    )
+    assert rehearsal.ok and rehearsal.dry_run
+    assert _place_live(core, spec).ok is False
+
+    with pytest.raises(CircuitOpen):
+        core.breaker.check(spec.name)
+    rows = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    dry_rows = [r for r in rows if r["kind"] == "execute" and r["dry_run"]]
+    assert len(dry_rows) == 1  # the rehearsal still leaves its audit row

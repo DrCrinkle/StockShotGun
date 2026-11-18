@@ -15,7 +15,7 @@ from rsa_domain.recap import (
     AutomationRecapStore,
     parse_chat_recap,
 )
-from harness import make_core, rsa_router
+from harness import make_core, rows, rsa_router
 
 
 SAMPLE_RECAP = """ -Stocks Back and Latest-
@@ -116,21 +116,22 @@ def test_chatter_and_notices_sections_produce_no_signals():
 
 
 def test_record_recap_persists_research_and_tba(tmp_path: Path):
-    store = AutomationRecapStore(str(tmp_path / "automation.sqlite3"))
+    db = tmp_path / "automation.sqlite3"
+    store = AutomationRecapStore(str(db))
     result = parse_chat_recap(SAMPLE_RECAP)
     counts = store.record_recap(SAMPLE_RECAP, result, datetime.now())
+    store.close()
     assert counts["new_research"] == 4
     assert counts["new_tba"] == 12
 
-    research_rows = store.get_active_research_signals()
+    research_rows = rows(db, "SELECT ticker FROM research_signals WHERE status = 'active'")
     assert {r["ticker"] for r in research_rows} == {"BIS", "SLXN", "SCYX", "ATHE"}
 
-    tba_rows = store.get_active_tba_candidates()
+    tba_rows = rows(db, "SELECT ticker FROM tba_candidates WHERE status = 'active'")
     assert {t["ticker"] for t in tba_rows} == {
         "AERT", "AREB", "ASNS", "DD", "ENZN", "GGR",
         "IPSC", "PSNT", "SDIG", "SLGD", "SNYR", "WETO",
     }
-    store.close()
 
 
 def test_record_recap_deduplicates_on_replay(tmp_path: Path):

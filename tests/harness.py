@@ -6,6 +6,8 @@ them too.
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from enforcement.circuit_breaker import CircuitBreaker
 from execution.engine import ExecutionEngine
 from brokers.registry import BrokerSpec, HoldingsFn, TradeFn, ValidateFn
 from execution.in_process import ListAccountsFn, ResolvedBroker
+from rsa_domain.ledger import RsaStore
 
 # `fake_broker` hands its functions over directly, so the spec's refs are
 # never resolved.
@@ -91,6 +94,47 @@ def fake_broker(
         validate_fn=validate_fn,
         **({"list_accounts_fn": list_accounts_fn} if list_accounts_fn else {}),
     )
+
+
+def seed_trade(
+    store_path: str | Path,
+    ticker: str,
+    split_ratio: str,
+    positions: list[tuple[str, str, int]],
+    *,
+    expected_split_date: str | None = None,
+    signal_id: int | None = None,
+    now: datetime | None = None,
+) -> tuple[int, list[int]]:
+    """A ledger trade written the way production writes one
+    (`RsaStore.record_trade`), from `(broker, account_id, pre_split_qty)`
+    positions. Returns `(trade_id, position ids in the order given)`."""
+    store = RsaStore(str(store_path))
+    try:
+        trade_id = store.record_trade(
+            ticker,
+            split_ratio,
+            positions,
+            expected_split_date=expected_split_date,
+            signal_id=signal_id,
+            now=now,
+        )
+        trade = store.load_trade(trade_id)
+    finally:
+        store.close()
+    assert trade is not None
+    return trade_id, [p.id for p in trade.positions]
+
+
+def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
+    """Raw rows from the store, for a test that must see exactly what was
+    written. Production code reads through the stores, never this."""
+    conn = sqlite3.connect(str(store_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
 
 
 def holdings_spec(

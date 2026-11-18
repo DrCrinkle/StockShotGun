@@ -1,4 +1,4 @@
-"""Tests for the `status` CLI handler (`cli.status._run_status`).
+"""Tests for the `status` CLI handler (`cli.status.run_status`).
 
 Follows main.py's uniform contract: (args, parser, context) in,
 (ExitCode, data-dict) out. JSON envelope emission happens centrally in
@@ -9,8 +9,9 @@ import argparse
 import asyncio
 from datetime import datetime
 
-from cli.status import _run_status
+from cli.status import run_status
 from cli_runtime import ExecutionContext, ExitCode
+from harness import seed_trade
 from rsa_domain.ledger import RsaStore
 from rsa_domain.signals.nasdaq import CalendarSignal
 from rsa_domain.recap import AutomationRecapStore
@@ -21,7 +22,7 @@ NOW = datetime(2026, 7, 1, 12, 0, 0)
 
 def _run(tmp_path, output_format="json"):
     return asyncio.run(
-        _run_status(_args(tmp_path), None, _context(output_format), now=NOW)
+        run_status(_args(tmp_path), None, _context(output_format), now=NOW)
     )
 
 
@@ -36,11 +37,10 @@ def _context(output_format="json"):
 def test_seeded_snapshot(tmp_path):
     db_path = str(tmp_path / "automation.sqlite3")
 
-    rsa_store = RsaStore(db_path)
-    trade_id = rsa_store.create_trade(
-        "ABCD", "1:25", expected_split_date="2026-07-14", now=NOW
+    trade_id, (position_id,) = seed_trade(
+        db_path, "ABCD", "1:25", [("Fennel", "acct1", 1)], expected_split_date="2026-07-14", now=NOW
     )
-    position_id = rsa_store.add_position(trade_id, "Fennel", "acct1", 1, now=NOW)
+    rsa_store = RsaStore(db_path)
     rsa_store.record_sweep(
         position_id, SweepStatus.AWAITING_SPLIT, 1.0, 1, NOW.isoformat()
     )
@@ -97,12 +97,9 @@ def test_empty_db(tmp_path):
 def test_never_swept_position(tmp_path):
     db_path = str(tmp_path / "automation.sqlite3")
 
-    rsa_store = RsaStore(db_path)
-    trade_id = rsa_store.create_trade(
-        "WXYZ", "1:10", expected_split_date="2026-08-01", now=NOW
+    seed_trade(
+        db_path, "WXYZ", "1:10", [("Tradier", "acct2", 2)], expected_split_date="2026-08-01", now=NOW
     )
-    rsa_store.add_position(trade_id, "Tradier", "acct2", 2, now=NOW)
-    rsa_store.close()
 
     exit_code, data = _run(tmp_path)
 
@@ -118,12 +115,9 @@ def test_never_swept_position(tmp_path):
 def test_text_output_includes_ticker_and_never_swept(tmp_path, capsys):
     db_path = str(tmp_path / "automation.sqlite3")
 
-    rsa_store = RsaStore(db_path)
-    trade_id = rsa_store.create_trade(
-        "WXYZ", "1:10", expected_split_date="2026-08-01", now=NOW
+    seed_trade(
+        db_path, "WXYZ", "1:10", [("Tradier", "acct2", 2)], expected_split_date="2026-08-01", now=NOW
     )
-    rsa_store.add_position(trade_id, "Tradier", "acct2", 2, now=NOW)
-    rsa_store.close()
 
     exit_code, _ = _run(tmp_path, output_format="text")
 

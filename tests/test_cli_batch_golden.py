@@ -1,4 +1,4 @@
-"""Golden tests for the `--from-file` batch path (`cli.batch._run_batch_from_file`).
+"""Golden tests for the `--from-file` batch path (`cli.batch.run_batch`).
 
 Pinned: one propose and one execute per order; every order proposed before
 any executes, so the first gate rejection aborts the batch before fan-out;
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.batch import _run_batch_from_file
+from cli.batch import run_batch
 from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
@@ -42,7 +42,7 @@ def _batch(tmp_path, orders, engine, context=None, broker=None):
     path.write_text(json.dumps({"orders": orders}), encoding="utf-8")
     args = SimpleNamespace(action="buy", from_file=str(path), broker=broker)
     return asyncio.run(
-        _run_batch_from_file(
+        run_batch(
             args,
             parser=None,
             context=context or _ctx(),

@@ -1,4 +1,4 @@
-"""Golden tests for the `automate` path (`cli.automate._run_automate_from_recap`).
+"""Golden tests for the `automate` path (`cli.automate.run_automate`).
 
 Due buy signals and pending sell triggers from the recap store become
 orders; every order is proposed before any executes, the first gate
@@ -19,11 +19,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.automate import _run_automate_from_recap
+from cli.automate import run_automate
 from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from enforcement import GateError
+from harness import rows
 from execution.ports import ExecutionResult, PlaceResult
 from rsa_domain.recap import AutomationRecapStore
 
@@ -93,7 +94,7 @@ def _automate(recap_file, db, engine, context=None, broker=("Public",), default_
         broker=list(broker) if broker else None,
     )
     return asyncio.run(
-        _run_automate_from_recap(
+        run_automate(
             args,
             parser=None,
             context=context or _ctx(),
@@ -147,7 +148,7 @@ def test_a_mock_run_reaches_no_broker_and_marks_nothing_executed(recap_file, db)
 
     # No brokerage handed in: the command selects the mock one itself.
     exit_code, data = asyncio.run(
-        _run_automate_from_recap(args, parser=None, context=_ctx(mock_brokers=True))
+        run_automate(args, parser=None, context=_ctx(mock_brokers=True))
     )
 
     assert exit_code == ExitCode.SUCCESS
@@ -396,9 +397,7 @@ def test_automate_stores_every_recap_tier(tmp_path, db):
         "new_research": 1,
         "new_tba": 1,
     }
-    store = AutomationRecapStore(db)
-    assert [r["ticker"] for r in store.get_active_research_signals()] == ["ABCD"]
-    assert [(r["ticker"], r["ratio"]) for r in store.get_active_tba_candidates()] == [
-        ("ENZN", "1:100")
-    ]
-    store.close()
+    research = rows(db, "SELECT ticker FROM research_signals WHERE status = 'active'")
+    tba = rows(db, "SELECT ticker, ratio FROM tba_candidates WHERE status = 'active'")
+    assert [r["ticker"] for r in research] == ["ABCD"]
+    assert [(r["ticker"], r["ratio"]) for r in tba] == [("ENZN", "1:100")]

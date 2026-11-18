@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
@@ -131,6 +132,14 @@ async def _submit_order_for_account(
     except Exception as exc:
         print(f"Failed to {side} {ticker} on Robinhood account {account_number}: {exc}")
         return False
+
+
+def redirect_output(stream: Any) -> Callable[[], None]:
+    """robin_stocks prints to a stream of its own, not sys.stdout: send it to
+    `stream`. Returns the call that puts its previous stream back."""
+    previous = rh.get_output()
+    rh.set_output(stream)
+    return lambda: rh.set_output(previous)
 
 
 def _open_positions(account_number: str) -> List[dict]:

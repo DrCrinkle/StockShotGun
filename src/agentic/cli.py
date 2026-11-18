@@ -1,50 +1,91 @@
-"""Gated CLI — every order-placing code path here runs through the `ExecutionEngine`'s gate.
+"""The agent-facing CLI: JSON output and an explicit propose-then-execute.
 
-Operator-facing CLI that uses the in-process `ExecutionEngine` for fan-out, the
-`EnforcementCore` for safety gates, and the audit log for tamper-evident
-history. Live order placement is a deliberate two-step propose-then-execute
-flow; single-call live orders are explicitly forbidden (ISC-18).
-
-This is the agent-facing CLI (JSON output, explicit propose-then-execute).
-`main.py`'s CLI drives the same `ExecutionEngine` for the operator.
+Orders run through the same submission flow as every other surface
+(`orders.submission`): sessions, each broker's pre-flight check, the
+enforcement gate at propose, and the RSA ledger for every placed buy. Live
+placement is deliberately two steps; a single-call live order is forbidden
+(ISC-18).
 
 Subcommands:
   list-brokers                          — per-broker health, MFA, fractional flags
   holdings [TICKER] [--broker B ...]    — fan-out get_holdings across selected brokers
   propose SIDE QTY TICKER [--brokers ...] [--price P] [--dry-run/--live]
-                                        — mint a fan-out proposal; prints proposal_id
-                                          + per-broker estimated cost; requires
-                                          an explicit follow-up `execute` to fire
-  execute PROPOSAL_ID [--live]          — execute a previously minted proposal;
+                                        — pre-flight, then mint a proposal; prints
+                                          proposal_id + estimate. Nothing fires
+                                          until a follow-up `execute`.
+  execute PROPOSAL_ID [--live] [--split-ratio N:D]
+                                        — execute a previously minted proposal;
                                           dry-run by default — must pass --live
-                                          to place real orders
+                                          to place real orders. A placed buy is
+                                          written to the RSA ledger under
+                                          --split-ratio, else a staged signal's.
   dry-run SIDE QTY TICKER [--brokers ...] [--price P]
-                                        — convenience: propose + dry-execute in one
-                                          call; returns the same shape as `execute`
-                                          with `dry_run=True`. Never fires live.
-  audit-verify                          — walk the tamper-evident audit log; reports
-                                          chain integrity status
+                                        — propose + dry-execute in one call. Never
+                                          fires live.
+  audit-verify                          — walk the tamper-evident audit log
 
 Live order placement requires the two-step flow:
   $ python -m agentic.cli propose buy 10 TSLA --brokers Fennel,Tradier --price 5.0 --live
   Proposed: <proposal_id>  estimated_usd=100.00  expires=...
   $ python -m agentic.cli execute <proposal_id> --live
 
-All commands honor `--json` for machine-readable output.
+Exit codes follow `cli_runtime.ExitCode`, as the operator CLI's do: 0 every
+leg placed, 5 some legs failed, 6 every leg failed or the execution was
+rejected, 3 pre-flight left no broker to propose to, 2 the gate refused the
+order, 10 an unexpected error (its traceback on stderr). `audit-verify` exits
+1 when the chain is broken.
+
+All commands honor `--json`; with it stdout carries only the JSON payload,
+and progress lines go in its `messages`.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import sys
+import traceback
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from execution.engine import ExecutionEngine
+import settings
+from cli_runtime import ExitCode, compute_trade_exit_code
+from enforcement import GateError
+from execution.engine import AccountTargetError, ExecutionEngine
+from execution.ports import ExecutionResult
+from orders.shared_engine import init_live_sessions, shutdown_sessions
+from orders.submission import (
+    Order,
+    OrderRefused,
+    execute_stored_proposal,
+    propose_orders,
+    render_execution_result,
+    submit_orders,
+)
 
-OK = 0
-ERR = 1
+AUDIT_CHAIN_BROKEN = 1
+
+Result = tuple[int, Any]
+
+
+class _Progress:
+    """Progress lines: printed as they come in text mode, collected for the
+    payload's `messages` in JSON mode."""
+
+    def __init__(self, as_json: bool) -> None:
+        self._json = as_json
+        self.lines: list[str] = []
+
+    def __call__(self, message: str) -> None:
+        if self._json:
+            self.lines.append(message)
+        else:
+            print(message)
+
+    def attach(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return {**payload, "messages": self.lines} if self._json else payload
 
 
 def _print(payload: Any, as_json: bool) -> None:
@@ -61,7 +102,7 @@ def _print(payload: Any, as_json: bool) -> None:
         print(payload)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentic.cli",
         description="Gated multi-broker CLI — every order routes through the enforcement core",
@@ -94,6 +135,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e = sub.add_parser("execute", help="execute a previously minted proposal")
     p_e.add_argument("proposal_id")
     p_e.add_argument("--live", dest="dry_run", action="store_false", default=True)
+    p_e.add_argument(
+        "--split-ratio",
+        default=None,
+        help="reverse-split ratio a placed buy is recorded under in the RSA ledger "
+        "(e.g. 1:100); omit to use a staged signal's",
+    )
 
     p_d = sub.add_parser(
         "dry-run", help="convenience: propose + dry-execute (never fires live)"
@@ -115,83 +162,103 @@ def _parse_broker_list(raw: str | list[str] | None) -> list[str] | None:
     return [b.strip() for b in raw.split(",") if b.strip()]
 
 
-async def _cmd_list_brokers(router: ExecutionEngine, args: argparse.Namespace) -> int:
-    out = await router.list_brokers()
-    _print(out, args.json)
-    return OK
-
-
-async def _cmd_holdings(router: ExecutionEngine, args: argparse.Namespace) -> int:
-    brokers = _parse_broker_list(args.brokers)
-    out = await router.get_holdings(ticker=args.ticker, brokers=brokers)
-    _print(out, args.json)
-    return OK
-
-
-async def _cmd_propose(router: ExecutionEngine, args: argparse.Namespace) -> int:
-    brokers = _parse_broker_list(args.brokers)
-    try:
-        out = await router.propose_order(
-            ticker=args.ticker,
-            qty=args.qty,
-            side=args.side,
-            brokers=brokers,
-            price=args.price,
-            dry_run=args.dry_run,
-        )
-    except Exception as e:  # GateError + any unexpected — surface to operator
-        _print(
-            {"ok": False, "error": str(e), "reason": getattr(e, "reason", "error")},
-            args.json,
-        )
-        return ERR
-    _print(out, args.json)
-    return OK
-
-
-async def _cmd_execute(router: ExecutionEngine, args: argparse.Namespace) -> int:
-    out = await router.execute_order(proposal_id=args.proposal_id, dry_run=args.dry_run)
-    _print(out.as_dict(), args.json)
-    return OK if out.success_count > 0 else ERR
-
-
-async def _cmd_dry_run(router: ExecutionEngine, args: argparse.Namespace) -> int:
-    brokers = _parse_broker_list(args.brokers)
-    try:
-        proposal = await router.propose_order(
-            ticker=args.ticker,
-            qty=args.qty,
-            side=args.side,
-            brokers=brokers,
-            price=args.price,
-            dry_run=True,
-        )
-    except Exception as e:
-        _print(
-            {"ok": False, "error": str(e), "reason": getattr(e, "reason", "error")},
-            args.json,
-        )
-        return ERR
-    out = await router.execute_order(proposal_id=proposal["proposal_id"], dry_run=True)
-    _print({"proposal": proposal, "execution": out.as_dict()}, args.json)
-    return OK
-
-
-async def _cmd_audit_verify(router: ExecutionEngine, args: argparse.Namespace) -> int:
-    ok, lines, msg = router.core.audit.verify()
-    _print(
-        {
-            "ok": ok,
-            "lines_checked": lines,
-            "first_break": msg,
-            "path": str(router.core.audit.path),
-        },
-        args.json,
+def _order(engine: ExecutionEngine, args: argparse.Namespace) -> Order:
+    brokers = _parse_broker_list(args.brokers) or list(engine.broker_servers)
+    return Order(
+        action=args.side,
+        quantity=args.qty,
+        ticker=args.ticker,
+        price=args.price,
+        brokers=tuple(brokers),
     )
-    return OK if ok else ERR
 
 
-HANDLERS = {
+def _execution_exit_code(execution: ExecutionResult) -> int:
+    if execution.is_rejected:
+        return int(ExitCode.FULL_BROKER_FAILURE)
+    return int(compute_trade_exit_code(render_execution_result(execution)))
+
+
+async def _cmd_list_brokers(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    return int(ExitCode.SUCCESS), await engine.list_brokers()
+
+
+async def _cmd_holdings(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    brokers = _parse_broker_list(args.brokers)
+    return int(ExitCode.SUCCESS), await engine.get_holdings(ticker=args.ticker, brokers=brokers)
+
+
+async def _cmd_propose(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    progress = _Progress(args.json)
+    (outcome,) = await propose_orders(
+        [_order(engine, args)],
+        engine=engine,
+        init_sessions=init_live_sessions,
+        dry_run=args.dry_run,
+        emit=progress,
+    )
+    skipped = [s.as_dict() for s in outcome.validation_skipped]
+    if outcome.proposal is None:
+        return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(
+            {
+                "ok": False,
+                "reason": "preflight_failed",
+                "error": "every broker failed pre-flight; nothing was proposed",
+                "validation_skipped": skipped,
+            }
+        )
+    return int(ExitCode.SUCCESS), progress.attach(
+        {**outcome.proposal, "validation_skipped": skipped}
+    )
+
+
+async def _cmd_execute(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    progress = _Progress(args.json)
+    executed = await execute_stored_proposal(
+        args.proposal_id,
+        engine=engine,
+        store_path=settings.store_path(),
+        dry_run=args.dry_run,
+        emit=progress,
+        split_ratio=args.split_ratio,
+    )
+    return _execution_exit_code(executed), progress.attach(executed.as_dict())
+
+
+async def _cmd_dry_run(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    progress = _Progress(args.json)
+    submission = await submit_orders(
+        [_order(engine, args)],
+        engine=engine,
+        init_sessions=init_live_sessions,
+        store_path=settings.store_path(),
+        dry_run=True,
+        emit=progress,
+        stop_on_rejection=True,
+    )
+    (outcome,) = submission.outcomes
+    payload = {
+        "proposal": outcome.proposal,
+        "execution": outcome.execution.as_dict() if outcome.execution is not None else None,
+        "validation_skipped": [s.as_dict() for s in outcome.validation_skipped],
+    }
+    if outcome.execution is None:
+        return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(payload)
+    return _execution_exit_code(outcome.execution), progress.attach(payload)
+
+
+async def _cmd_audit_verify(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    ok, lines, msg = engine.core.audit.verify()
+    payload = {
+        "ok": ok,
+        "lines_checked": lines,
+        "first_break": msg,
+        "path": str(engine.core.audit.path),
+    }
+    return (int(ExitCode.SUCCESS) if ok else AUDIT_CHAIN_BROKEN), payload
+
+
+HANDLERS: dict[str, Callable[[ExecutionEngine, argparse.Namespace], Awaitable[Result]]] = {
     "list-brokers": _cmd_list_brokers,
     "holdings": _cmd_holdings,
     "propose": _cmd_propose,
@@ -201,17 +268,48 @@ HANDLERS = {
 }
 
 
-def run(argv: list[str] | None = None, *, router: ExecutionEngine | None = None) -> int:
-    """Entrypoint. `router` lets tests inject a fixture-bound ExecutionEngine; CLI builds
-    a default ExecutionEngine (in-process, every enabled broker in the registry, real audit
-    log) when called
-    from `python -m agentic.cli`.
+async def _run_and_shutdown(handler, engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    try:
+        return await handler(engine, args)
+    finally:
+        await shutdown_sessions()
+
+
+def run(argv: list[str] | None = None, *, engine: ExecutionEngine | None = None) -> int:
+    """Entrypoint. `engine` is the engine to run against; `python -m
+    agentic.cli` builds one over every enabled broker with the real audit log.
+
+    A gate refusal is an answer (exit 2, `reason` names the gate); anything
+    else that raises is an error (exit 10, traceback on stderr), never
+    reported as a refusal.
     """
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    r = router if router is not None else ExecutionEngine.from_all_brokers()
+    args = build_parser().parse_args(argv)
     handler = HANDLERS[args.cmd]
-    return asyncio.run(handler(r, args))
+    # With --json, stdout carries only the payload: broker SDKs and session
+    # setup print to stdout, so that output goes to stderr while it runs.
+    quiet = contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()
+    try:
+        with quiet:
+            code, payload = asyncio.run(
+                _run_and_shutdown(
+                    handler, engine or ExecutionEngine.from_all_brokers(), args
+                )
+            )
+    except OrderRefused as refused:
+        code, payload = _refusal(refused.cause)
+    except (GateError, AccountTargetError) as refused:
+        code, payload = _refusal(refused)
+    except Exception as exc:  # noqa: BLE001 — reported as an error, never as a refusal
+        traceback.print_exc(file=sys.stderr)
+        code = int(ExitCode.INTERNAL_ERROR)
+        payload = {"ok": False, "reason": "internal_error", "error": f"{type(exc).__name__}: {exc}"}
+    _print(payload, args.json)
+    return code
+
+
+def _refusal(cause: GateError | AccountTargetError) -> Result:
+    reason = cause.reason if isinstance(cause, GateError) else "invalid_account_target"
+    return int(ExitCode.INVALID_ARGS), {"ok": False, "error": str(cause), "reason": reason}
 
 
 if __name__ == "__main__":
