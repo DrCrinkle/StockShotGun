@@ -6,6 +6,7 @@ from typing import Any
 from brokers import registry
 from cli.common import check_brokers
 from cli_runtime import ExitCode
+from execution.in_process import BrokerUnavailable, load_broker
 
 
 async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
@@ -24,12 +25,19 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         missing_env_vars = spec.missing_credentials()
         credentials_present = not missing_env_vars
         broker_details: dict[str, Any] = {}
-        # Every enabled spec names a trade and a holdings fn.
-        has_trade = has_holdings = broker_name in enabled
+        # Every enabled spec names a trade and a holdings fn; one whose
+        # module fails to load has neither (the engine holds it unavailable,
+        # through the same `load_broker`). `--mock-brokers` loads nothing.
+        unavailable: str | None = None
+        if broker_name in enabled and not context.mock_brokers:
+            loaded = load_broker(spec)
+            if isinstance(loaded, BrokerUnavailable):
+                unavailable = str(loaded)
+        has_trade = has_holdings = broker_name in enabled and unavailable is None
         ready = credentials_present and has_trade
 
         summary_lines: list[str] = []
-        probe = registry.resolve_health(broker_name)
+        probe = None if unavailable else registry.resolve_health(broker_name)
         if probe and credentials_present:
             probe_ready, broker_details, summary_lines = await probe(mock=context.mock_brokers)
             ready = ready and probe_ready
@@ -52,6 +60,7 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 "missing_env_vars": missing_env_vars,
                 "has_trade": has_trade,
                 "has_holdings": has_holdings,
+                "unavailable": unavailable,
                 "details": broker_details,
             }
         )
@@ -62,6 +71,8 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         for item in broker_health:
             status = "READY" if item["ready"] else "NOT READY"
             print(f"- {item['broker']}: {status}")
+            if item["unavailable"]:
+                print(f"  {item['unavailable']}")
             if item["missing_env_vars"]:
                 print(f"  missing credentials: {', '.join(item['missing_env_vars'])}")
             for line in summaries.get(item["broker"], []):
