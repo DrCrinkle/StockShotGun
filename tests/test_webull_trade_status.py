@@ -248,13 +248,7 @@ class WebullTradeStatusTest(unittest.IsolatedAsyncioTestCase):
 
     async def _trade_with(self, response):
         session = {"token": "tok", "account_ids": ["A1"]}
-        with (
-            mock.patch.object(webull, "_request", return_value=response),
-            mock.patch(
-                "brokers.session_manager.session_manager.get_session",
-                return_value=session,
-            ),
-        ):
+        with mock.patch.object(webull, "_request", return_value=response):
             return await webull.webullTrade(session, "buy", 1, "TSLA", None)
 
     async def test_error_code_body_is_not_success(self):
@@ -387,13 +381,7 @@ class WebullMultiProfileFanoutTest(unittest.IsolatedAsyncioTestCase):
             )
             return _FakeResponse(200, {"order_id": "O"})
 
-        with (
-            mock.patch.object(webull, "_request", side_effect=fake_request),
-            mock.patch(
-                "brokers.session_manager.session_manager.get_session",
-                return_value=session,
-            ),
-        ):
+        with mock.patch.object(webull, "_request", side_effect=fake_request):
             result = await webull.webullTrade(session, "buy", 1, "TSLA", None)
 
         self.assertTrue(result)
@@ -413,13 +401,7 @@ class WebullMultiProfileFanoutTest(unittest.IsolatedAsyncioTestCase):
         async def fake_request(method, uri, **kwargs):
             return _FakeResponse(200, [{"symbol": "TSLA", "quantity": "1"}])
 
-        with (
-            mock.patch.object(webull, "_request", side_effect=fake_request),
-            mock.patch(
-                "brokers.session_manager.session_manager.get_session",
-                return_value=session,
-            ),
-        ):
+        with mock.patch.object(webull, "_request", side_effect=fake_request):
             holdings = await webull.webullGetHoldings(session)
 
         # Same account id under two logins must not collapse into one key.
