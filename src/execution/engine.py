@@ -183,7 +183,7 @@ class ExecutionEngine:
         )
 
     def _resolve_brokers(self, brokers: list[str] | str | None) -> list[str]:
-        if brokers is None or brokers == "all" or brokers == ["all"]:
+        if brokers is None:
             return list(self.broker_servers.keys())
         if isinstance(brokers, str):
             brokers = [brokers]

@@ -111,7 +111,7 @@ signals explicitly approved.
 ## Step 7 — Stage, then execute
 
 ```
-propose_order(ticker=<ticker>, qty=1, side="buy", brokers=<enabled_brokers or None for all>, dry_run=false)
+propose_order(ticker=<ticker>, qty=1, side="buy", brokers=<the enabled_brokers list, or None when it is `all`>, dry_run=false)
 ```
 
 Present `estimated_usd`, `leg_count`, and `skipped_brokers` with reasons (a broker whose
