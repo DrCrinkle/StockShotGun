@@ -398,8 +398,10 @@ def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..
 
     Broker functions take their session as the first argument. Every
     trade/holdings/validate call goes through here, whichever surface makes
-    it, so the limit is paid exactly once and a broker with no session is
-    skipped in one place (returning `skipped`) rather than in each function.
+    it, so the limit is paid exactly once and a broker that is not configured
+    is skipped in one place (returning `skipped`) rather than in each
+    function. A broker whose login failed raises `BrokerLoginFailed` from
+    here, so the caller records an error, never a skip.
     """
     key = (spec.name, ref, repr(skipped))
     cached = _call_cache.get(key)

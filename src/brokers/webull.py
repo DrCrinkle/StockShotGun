@@ -596,39 +596,52 @@ async def _fetch_accounts(profile, token):
     return account_ids
 
 
+async def _login_profile(profile):
+    """One login's session entry; raises when it cannot be used."""
+    token = await ensure_token(profile, interactive=False)
+    if not token:
+        raise RuntimeError("no verified token (run `./stockshotgun webull-token`)")
+    accounts = await _fetch_accounts(profile, token)
+    if accounts is None:
+        raise RuntimeError("account list could not be read")
+    allowlist = profile.get("account_ids") or []
+    if allowlist:
+        accounts = [a for a in accounts if a in allowlist]
+    return {"name": profile["name"], "token": token, "account_ids": accounts, "profile": profile}
+
+
 async def get_webull_session():
-    """Initialize every configured Webull login and cache its account list."""
+    """Log in every configured Webull login and list its accounts.
+
+    Raises when no login can be used. A login that fails while another works
+    is recorded under ``"failed"``: trades still go to the working logins, but
+    a holdings read raises, because the failed login's accounts are unread.
+    """
+    profiles = load_profiles()
+    if not profiles:
+        raise RuntimeError(
+            "no usable Webull app_key/app_secret pair (WEBULL_PROFILES, or "
+            "WEBULL_APP_KEY/WEBULL_APP_SECRET)"
+        )
     ready = []
-    for profile in load_profiles():
+    failed = {}
+    for profile in profiles:
         try:
-            token = await ensure_token(profile, interactive=False)
-            if not token:
-                print(
-                    f"✗ Webull profile {profile['name']} has no verified "
-                    "token (run `./stockshotgun webull-token`)"
-                )
-                continue
-            accounts = await _fetch_accounts(profile, token)
-            if accounts is None:
-                continue
-            allowlist = profile.get("account_ids") or []
-            if allowlist:
-                accounts = [a for a in accounts if a in allowlist]
-            ready.append(
-                {"name": profile["name"], "token": token, "account_ids": accounts, "profile": profile}
-            )
+            ready.append(await _login_profile(profile))
         except Exception as e:
-            print(f"✗ Error initializing Webull profile {profile['name']}: {e}")
+            failed[profile["name"]] = str(e)
+            print(f"✗ Webull profile {profile['name']}: {e}")
 
     if not ready:
-        return None
+        reasons = "; ".join(f"{name}: {why}" for name, why in failed.items())
+        raise RuntimeError(f"no Webull login could be used ({reasons})")
     total_accounts = sum(len(p["account_ids"]) for p in ready)
     plural = "s" if total_accounts != 1 else ""
     profile_note = f" across {len(ready)} profiles" if len(ready) > 1 else ""
     print(f"✓ Webull OpenAPI initialized ({total_accounts} account{plural}{profile_note})")
     return {
         "profiles": ready,
-        # Flat view so single-profile callers keep working.
+        "failed": failed,
         "token": ready[0]["token"],
         "account_ids": [account for p in ready for account in p["account_ids"]],
     }
@@ -893,10 +906,8 @@ async def webullHealth(mock: bool = False):
         )
         if not mock:
             try:
-                if session_manager.sessions.get("webull") is None:
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        await session_manager.initialize_selected_sessions(["Webull"])
-                webull_session = session_manager.sessions.get("webull")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    webull_session = await session_manager.get_session(BROKER_NAME)
                 if webull_session:
                     details["accounts_discovered"] = len(webull_session.get("account_ids") or [])
                 else:

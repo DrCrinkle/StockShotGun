@@ -12,6 +12,7 @@ from enum import StrEnum
 from typing import Any
 
 from brokers import holdings as holdings_reader
+from brokers.errors import BrokerLoginFailed
 from rsa_domain.ratio import SplitRatio
 
 
@@ -281,6 +282,8 @@ async def _read_broker(
 
 
 def _failure_outcome(exc: Exception) -> HoldingsOutcome:
+    if isinstance(exc, BrokerLoginFailed):
+        return HoldingsOutcome.AUTH_FAILURE
     message = str(exc).lower()
     auth_markers = ("auth", "login", "credential", "unauthorized", "forbidden")
     if any(marker in message for marker in auth_markers):
