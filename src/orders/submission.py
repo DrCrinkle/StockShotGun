@@ -290,7 +290,7 @@ def _discovery_skips(proposal: dict[str, Any]) -> list[Skip]:
     return [
         Skip(str(s.get("broker", "")), str(s.get("detail") or s.get("reason", "")))
         for s in (proposal.get("skipped_brokers") or [])
-        if s.get("reason") == "account_discovery_failed"
+        if s.get("reason") == NoBrokerDiscovered.reason
     ]
 
 

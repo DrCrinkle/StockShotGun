@@ -545,7 +545,7 @@ class ExecutionEngine:
                 {
                     "broker": b,
                     "account_id": "",
-                    "reason": "account_discovery_failed",
+                    "reason": NoBrokerDiscovered.reason,
                     "detail": d,
                 }
                 for (b, d) in discovery_skips

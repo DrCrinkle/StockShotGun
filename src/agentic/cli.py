@@ -53,11 +53,12 @@ from typing import Any
 import settings
 from cli_runtime import ExitCode, compute_trade_exit_code
 from enforcement import GateError
-from execution.engine import AccountTargetError, ExecutionEngine
+from execution.engine import AccountTargetError, ExecutionEngine, NoBrokerDiscovered
 from execution.ports import ExecutionResult
 from orders.shared_engine import init_live_sessions, shutdown_sessions
 from orders.submission import (
     Order,
+    OrderOutcome,
     OrderRefused,
     execute_stored_proposal,
     propose_orders,
@@ -197,21 +198,25 @@ async def _cmd_propose(engine: ExecutionEngine, args: argparse.Namespace) -> Res
         dry_run=args.dry_run,
         emit=progress,
     )
-    skipped = [s.as_dict() for s in outcome.validation_skipped]
     if outcome.proposal is None:
-        undiscovered = [s.as_dict() for s in outcome.discovery_skipped]
-        return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(
-            {
-                "ok": False,
-                "reason": "account_discovery_failed" if undiscovered else "preflight_failed",
-                "error": "every broker failed pre-flight or account discovery; nothing was proposed",
-                "validation_skipped": skipped,
-                "discovery_skipped": undiscovered,
-            }
-        )
+        return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(_nothing_proposed(outcome))
     return int(ExitCode.SUCCESS), progress.attach(
-        {**outcome.proposal, "validation_skipped": skipped}
+        {**outcome.proposal, "validation_skipped": [s.as_dict() for s in outcome.validation_skipped]}
     )
+
+
+def _nothing_proposed(outcome: OrderOutcome) -> dict[str, Any]:
+    """Why an order was dropped before it was proposed: every broker failed
+    pre-flight or sat out account discovery. `propose` and `dry-run` both
+    report it this way."""
+    undiscovered = [s.as_dict() for s in outcome.discovery_skipped]
+    return {
+        "ok": False,
+        "reason": NoBrokerDiscovered.reason if undiscovered else "preflight_failed",
+        "error": "every broker failed pre-flight or account discovery; nothing was proposed",
+        "validation_skipped": [s.as_dict() for s in outcome.validation_skipped],
+        "discovery_skipped": undiscovered,
+    }
 
 
 async def _cmd_execute(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
@@ -239,14 +244,17 @@ async def _cmd_dry_run(engine: ExecutionEngine, args: argparse.Namespace) -> Res
         stop_on_rejection=True,
     )
     (outcome,) = submission.outcomes
-    payload = {
-        "proposal": outcome.proposal,
-        "execution": outcome.execution.as_dict() if outcome.execution is not None else None,
-        "validation_skipped": [s.as_dict() for s in outcome.validation_skipped],
-    }
     if outcome.execution is None:
-        return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(payload)
-    return _execution_exit_code(outcome.execution), progress.attach(payload)
+        return int(ExitCode.CONFIG_CREDENTIAL_MISSING), progress.attach(
+            {"proposal": None, "execution": None, **_nothing_proposed(outcome)}
+        )
+    return _execution_exit_code(outcome.execution), progress.attach(
+        {
+            "proposal": outcome.proposal,
+            "execution": outcome.execution.as_dict(),
+            "validation_skipped": [s.as_dict() for s in outcome.validation_skipped],
+        }
+    )
 
 
 async def _cmd_audit_verify(engine: ExecutionEngine, args: argparse.Namespace) -> Result:

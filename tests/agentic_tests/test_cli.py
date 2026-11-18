@@ -230,6 +230,39 @@ def test_dry_run_with_every_broker_failing_preflight_executes_nothing(router):
     assert log == []
 
 
+@pytest.mark.parametrize("command", ["propose", "dry-run"])
+def test_an_order_every_broker_sat_out_at_discovery_is_reported_alike(tmp_path: Path, command):
+    """The seventh audit's probe: `dry-run` built its own nothing-proposed
+    payload and dropped why (no `reason`, no `discovery_skipped`). Both
+    commands now say it the one way."""
+    async def trade(side, qty, ticker, price):
+        raise AssertionError("nothing may be placed")
+
+    async def holdings(ticker=None):
+        return {}
+
+    async def accounts():
+        raise RuntimeError("token refresh in flight")
+
+    core = make_core(tmp_path)
+    broker = fake_broker("Public", trade_fn=trade, holdings_fn=holdings, list_accounts_fn=accounts)
+    engine = ExecutionEngine(
+        broker_servers={"Public": InProcessBroker(broker, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+    rc, out = _capture(["--json", command, "buy", "1", "TSLA", "--price", "5.0"], engine)
+
+    payload = json.loads(out)
+    assert rc == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert payload["ok"] is False
+    assert payload["reason"] == "account_discovery_failed"
+    assert payload["discovery_skipped"] == [
+        {"broker": "Public", "reason": "RuntimeError: token refresh in flight"}
+    ]
+    assert payload["validation_skipped"] == []
+
+
 def test_a_live_sell_is_never_written_to_the_ledger(router, tmp_path: Path):
     r, _ = router
     rc, out = _capture(
