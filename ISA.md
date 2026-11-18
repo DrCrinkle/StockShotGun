@@ -283,6 +283,7 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
   - ISC-13/14: a market order is valued at the engine's 0.0 reference price, so it never counts toward the dollar caps (one `leg_usd` rule now; policy open for Taylor).
   - ISC-4.1 / "fail loudly, individually": a broker that did not place an order (no session, bailed before sending) is no longer recorded as placed; holdings that cannot be read raise instead of reading as "nothing held".
   - MCP servers now run unattended (`interaction.set_unattended`): a login needing a human raises instead of reading the protocol's stdin.
+- **2026-11-17 — Untangle: order flow, tests, verify gate.** All order surfaces (buy/sell, batch, automate, TUI) run one flow (`cli/submission.py`), which writes the RSA ledger for every placed buy into the run's store. The registry's per-operation broker-call cache is keyed by (broker, ref, skipped value). Test suite pruned to 730 tests that each fail on a regression (mutation-checked); `scripts/verify.sh` passes end to end (mypy clean on 147 files) for the first time. Test directories renamed `tests/agentic_tests`, `tests/enforcement_tests`; older entries above name the previous paths.
 
 ## Changelog
 
