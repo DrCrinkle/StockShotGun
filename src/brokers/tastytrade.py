@@ -15,6 +15,24 @@ from tastytrade.order import (
 from .base import retry_operation
 
 
+async def _build_order(session, side, qty, ticker, price) -> NewOrder:
+    """The one order Trade places and Validate dry-runs."""
+    symbol = await Equity.get(session, ticker)
+    action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
+    leg = symbol.build_leg(Decimal(qty), action)
+    # TastyTrade signs a limit price by cash flow: negative to pay, positive
+    # to receive.
+    price_value = None
+    if price:
+        price_value = Decimal(f"-{price}") if side == "buy" else Decimal(f"{price}")
+    return NewOrder(
+        time_in_force=OrderTimeInForce.DAY,
+        order_type=OrderType.LIMIT if price else OrderType.MARKET,
+        legs=[leg],
+        price=price_value,
+    )
+
+
 async def tastyTrade(session, side, qty, ticker, price):
     """Execute a trade on TastyTrade.
 
@@ -28,24 +46,7 @@ async def tastyTrade(session, side, qty, ticker, price):
 
     try:
         accounts = await Account.get(session)
-        symbol = await Equity.get(session, ticker)
-        action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
-
-        leg = symbol.build_leg(Decimal(qty), action)
-        order_type = OrderType.LIMIT if price else OrderType.MARKET
-        price_value = (
-            Decimal(f"-{price}")
-            if price and side == "buy"
-            else Decimal(f"{price}")
-            if price
-            else None
-        )
-        order = NewOrder(
-            time_in_force=OrderTimeInForce.DAY,
-            order_type=order_type,
-            legs=[leg],
-            price=price_value,
-        )
+        order = await _build_order(session, side, qty, ticker, price)
 
         for account in accounts:
             try:
@@ -91,24 +92,7 @@ async def tastyValidate(session, side, qty, ticker, price):
         if not accounts:
             return (False, "No accounts found")
 
-        symbol = await Equity.get(session, ticker)
-        action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
-        leg = symbol.build_leg(Decimal(qty), action)
-        order_type = OrderType.LIMIT if price else OrderType.MARKET
-        price_value = (
-            Decimal(f"-{price}")
-            if price and side == "buy"
-            else Decimal(f"{price}")
-            if price
-            else None
-        )
-        order = NewOrder(
-            time_in_force=OrderTimeInForce.DAY,
-            order_type=order_type,
-            legs=[leg],
-            price=price_value,
-        )
-
+        order = await _build_order(session, side, qty, ticker, price)
         await accounts[0].place_order(session, order, dry_run=True)
         return (True, "")
     except Exception as e:

@@ -4,6 +4,7 @@ import settings
 import asyncio
 import os
 import traceback
+from dataclasses import dataclass
 
 from bbae_invest_api import BBAEAPI
 
@@ -11,6 +12,46 @@ import interaction
 from brokers.base import format_qty
 
 _NAME = "BBAE"
+
+
+class _OrderRefused(Exception):
+    """The order cannot be sent; the message says why."""
+
+
+@dataclass(frozen=True)
+class _PreparedOrder:
+    account_number: str
+    validation: dict  # BBAE's validate_buy / validate_sell reply
+
+
+async def _prepare_order(broker, side, qty, ticker) -> _PreparedOrder:
+    """The one preparation Trade sends and Validate reports on: the account,
+    the shares available to sell, and BBAE's own validation of the order.
+    Raises `_OrderRefused` when the order cannot be sent."""
+    if side not in ("buy", "sell"):
+        raise _OrderRefused(f"Invalid trade side: {side}")
+    account_info = await asyncio.to_thread(broker.get_account_info)
+    account_number = (account_info.get("Data") or {}).get("accountNumber")
+    if not account_number:
+        raise _OrderRefused(f"No {_NAME} account found")
+
+    if side == "buy":
+        validation = await asyncio.to_thread(
+            broker.validate_buy, ticker, qty, 1, account_number
+        )
+    else:
+        holdings_response = await asyncio.to_thread(
+            broker.check_stock_holdings, ticker, account_number
+        )
+        available_qty = (holdings_response.get("Data") or {}).get("enableAmount", 0)
+        if int(available_qty) < qty:
+            raise _OrderRefused(
+                f"Not enough shares to sell. Available: {available_qty}, Requested: {qty}"
+            )
+        validation = await asyncio.to_thread(
+            broker.validate_sell, ticker, qty, account_number
+        )
+    return _PreparedOrder(account_number=account_number, validation=validation)
 
 
 async def bbaeTrade(broker, side, qty, ticker, price):
@@ -21,66 +62,45 @@ async def bbaeTrade(broker, side, qty, ticker, price):
         False: Trade failed on all accounts
     """
 
-    success_count = 0
-    failure_count = 0
-
     try:
-        account_info = await asyncio.to_thread(broker.get_account_info)
-        account_number = account_info.get("Data").get("accountNumber")
-
-        if not account_number:
-            print(f"Failed to retrieve account number from {_NAME}.")
-            return False
-
+        prepared = await _prepare_order(broker, side, qty, ticker)
         if side == "buy":
-
-            def _validate_and_buy():
-                v = broker.validate_buy(ticker, qty, 1, account_number)
-                return broker.execute_buy(
-                    ticker, qty, account_number, dry_run=False, validation_response=v
-                )
-
-            response = await asyncio.to_thread(_validate_and_buy)
-        elif side == "sell":
-            holdings_response = await asyncio.to_thread(
-                broker.check_stock_holdings, ticker, account_number
+            # execute_buy hands back a failed validation without buying.
+            response = await asyncio.to_thread(
+                broker.execute_buy,
+                ticker,
+                qty,
+                prepared.account_number,
+                dry_run=False,
+                validation_response=prepared.validation,
             )
-            available_qty = holdings_response.get("Data").get("enableAmount", 0)
-
-            if int(available_qty) < qty:
-                print(
-                    f"Not enough shares to sell. Available: {available_qty}, Requested: {qty}"
-                )
-                return False
-
-            def _validate_and_sell():
-                broker.validate_sell(ticker, qty, account_number)
-                return broker.execute_sell(
-                    ticker, qty, account_number, price, dry_run=False
-                )
-
-            response = await asyncio.to_thread(_validate_and_sell)
         else:
-            print(f"Invalid trade side: {side}")
-            return False
+            response = await asyncio.to_thread(
+                broker.execute_sell,
+                ticker,
+                qty,
+                prepared.account_number,
+                price,
+                dry_run=False,
+            )
 
         if response.get("Outcome") == "Success":
             action_str = "Bought" if side == "buy" else "Sold"
             print(f"{action_str} {format_qty(qty)} shares of {ticker} on {_NAME}.")
-            success_count += 1
-        else:
-            print(f"Failed to {side} {ticker}: {response.get('Message')}")
-            failure_count += 1
+            return True
+        print(f"Failed to {side} {ticker}: {response.get('Message')}")
+        return False
+    except _OrderRefused as refused:
+        print(f"{_NAME} {side} {ticker} not sent: {refused}")
+        return False
     except Exception as e:
         print(f"Error trading {ticker} on {_NAME}: {str(e)}")
         traceback.print_exc()
-        failure_count += 1
-
-    return success_count > 0
+        return False
 
 
 async def bbaeValidate(broker, side, qty, ticker, price):
-    """Validate order via broker dry-run.
+    """Validate order via BBAE's own order validation.
 
     Returns:
         (True, ""): Order is valid
@@ -88,42 +108,14 @@ async def bbaeValidate(broker, side, qty, ticker, price):
     """
 
     try:
-        account_info = await asyncio.to_thread(broker.get_account_info)
-        account_number = account_info.get("Data", {}).get("accountNumber")
-        if not account_number:
-            return (False, "No account found")
-
-        if side == "buy":
-
-            def _validate_and_dry_run():
-                v = broker.validate_buy(ticker, qty, 1, account_number)
-                return broker.execute_buy(
-                    ticker, qty, account_number, dry_run=True, validation_response=v
-                )
-
-            response = await asyncio.to_thread(_validate_and_dry_run)
-        else:
-            holdings_response = await asyncio.to_thread(
-                broker.check_stock_holdings, ticker, account_number
-            )
-            available_qty = holdings_response.get("Data", {}).get("enableAmount", 0)
-            if int(available_qty) < qty:
-                return (False, f"Insufficient shares ({available_qty} available)")
-            validation = await asyncio.to_thread(
-                broker.validate_sell, ticker, qty, account_number
-            )
-            if validation.get("Outcome") != "Success":
-                return (
-                    False,
-                    validation.get("Message", "Sell validation failed")[:100],
-                )
-            return (True, "")
-
-        if response.get("Outcome") == "Success":
-            return (True, "")
-        return (False, response.get("Message", "Validation failed")[:100])
+        prepared = await _prepare_order(broker, side, qty, ticker)
+    except _OrderRefused as refused:
+        return (False, str(refused))
     except Exception as e:
         return (False, str(e).split("\n")[0][:100])
+    if prepared.validation.get("Outcome") == "Success":
+        return (True, "")
+    return (False, str(prepared.validation.get("Message", "Validation failed"))[:100])
 
 
 async def bbaeGetHoldings(broker, ticker=None):

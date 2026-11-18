@@ -4,8 +4,51 @@ import settings
 import interaction
 import asyncio
 import os
+from dataclasses import dataclass
+from typing import Any
+
 from firstrade import account as ft_account, order, symbols
 from brokers.base import retry_operation
+
+
+@dataclass(frozen=True)
+class _FirstradeOrder:
+    """What Trade places and Validate dry-runs, minus the account."""
+
+    params: dict[str, Any]  # place_order keyword arguments
+    # Shares bought only to meet the sub-$1 minimum, sold straight back.
+    excess_qty: float
+    last: float  # the quote the order was priced from
+
+
+async def _build_order(ft_ss, ft_accounts, side, qty, ticker, price) -> _FirstradeOrder:
+    """Firstrade refuses market orders under $1 and buys under $1 in lots of
+    at least 100 shares, so a sub-$1 order is a limit one cent through the
+    last price, and a small buy is topped up to 100 with the excess resold."""
+    symbol_data = await asyncio.to_thread(
+        symbols.SymbolQuote, ft_ss, ft_accounts.account_numbers[0], ticker
+    )
+    last = symbol_data.last
+    quantity = qty
+    excess_qty = 0
+    if last < 1.00:
+        if side == "buy":
+            quantity = max(qty, 100)
+            excess_qty = quantity - qty
+        price_type = order.PriceType.LIMIT
+        if price is None:
+            price = last + 0.01 if side == "buy" else last - 0.01
+    else:
+        price_type = order.PriceType.MARKET if price is None else order.PriceType.LIMIT
+    params = {
+        "symbol": ticker,
+        "price_type": price_type,
+        "order_type": order.OrderType.BUY if side == "buy" else order.OrderType.SELL,
+        "quantity": quantity,
+        "duration": order.Duration.DAY,
+        "price": price,
+    }
+    return _FirstradeOrder(params=params, excess_qty=excess_qty, last=last)
 
 
 async def firstradeTrade(ft_ss, side, qty, ticker, price):
@@ -17,46 +60,17 @@ async def firstradeTrade(ft_ss, side, qty, ticker, price):
     """
 
     ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
-
-    symbol_data = await asyncio.to_thread(
-        symbols.SymbolQuote, ft_ss, ft_accounts.account_numbers[0], ticker
-    )
-
-    adjusted_qty = qty
-    sell_qty = 0
-
-    if symbol_data.last < 1.00:
-        if side == "buy":
-            adjusted_qty = max(qty, 100)
-            sell_qty = adjusted_qty - qty
-        price_type = order.PriceType.LIMIT
-        if price is None:
-            if side == "buy":
-                price = symbol_data.last + 0.01
-            else:
-                price = symbol_data.last - 0.01
-    else:
-        price_type = order.PriceType.MARKET if price is None else order.PriceType.LIMIT
+    built = await _build_order(ft_ss, ft_accounts, side, qty, ticker, price)
+    adjusted_qty = built.params["quantity"]
+    sell_qty = built.excess_qty
 
     ft_order = await asyncio.to_thread(order.Order, ft_ss)
 
     success_count = 0
-    failure_count = 0
 
     for account_number in ft_accounts.account_numbers:
         try:
-            order_params = {
-                "account": account_number,
-                "symbol": ticker,
-                "price_type": price_type,
-                "order_type": order.OrderType.BUY
-                if side == "buy"
-                else order.OrderType.SELL,
-                "quantity": adjusted_qty,
-                "duration": order.Duration.DAY,
-                "price": price,
-                "dry_run": False,
-            }
+            order_params = {**built.params, "account": account_number, "dry_run": False}
 
             order_conf = await asyncio.to_thread(ft_order.place_order, **order_params)
 
@@ -72,7 +86,7 @@ async def firstradeTrade(ft_ss, side, qty, ticker, price):
                         **order_params,
                         "order_type": order.OrderType.SELL,
                         "quantity": sell_qty,
-                        "price": symbol_data.last - 0.01,
+                        "price": built.last - 0.01,
                     }
 
                     sell_conf = await asyncio.to_thread(
@@ -94,12 +108,10 @@ async def firstradeTrade(ft_ss, side, qty, ticker, price):
             else:
                 print(f"Failed to place order for {ticker} on Firstrade account {account_number}.")
                 print(order_conf)
-                failure_count += 1
         except Exception as e:
             print(
                 f"An error occurred while placing order for {ticker} on Firstrade account {account_number}: {e}"
             )
-            failure_count += 1
 
     return success_count > 0
 
@@ -114,30 +126,13 @@ async def firstradeValidate(ft_ss, side, qty, ticker, price):
 
     try:
         ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
-        symbol_data = await asyncio.to_thread(
-            symbols.SymbolQuote, ft_ss, ft_accounts.account_numbers[0], ticker
-        )
-
-        adjusted_qty = qty
-        if symbol_data.last < 1.00 and side == "buy":
-            adjusted_qty = max(qty, 100)
-            price_type = order.PriceType.LIMIT
-            if price is None:
-                price = symbol_data.last + 0.01
-        else:
-            price_type = order.PriceType.MARKET if price is None else order.PriceType.LIMIT
-
+        built = await _build_order(ft_ss, ft_accounts, side, qty, ticker, price)
         ft_order = await asyncio.to_thread(order.Order, ft_ss)
         order_conf = await asyncio.to_thread(
             ft_order.place_order,
             account=ft_accounts.account_numbers[0],
-            symbol=ticker,
-            price_type=price_type,
-            order_type=order.OrderType.BUY if side == "buy" else order.OrderType.SELL,
-            quantity=adjusted_qty,
-            duration=order.Duration.DAY,
-            price=price,
             dry_run=True,
+            **built.params,
         )
 
         if isinstance(order_conf, dict):

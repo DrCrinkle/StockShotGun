@@ -13,6 +13,24 @@ from schwab.orders.equities import (
 from .base import retry_operation, format_qty
 
 
+_ORDER_TEMPLATES = {
+    ("buy", True): equity_buy_limit,
+    ("buy", False): equity_buy_market,
+    ("sell", True): equity_sell_limit,
+    ("sell", False): equity_sell_market,
+}
+
+
+def _build_order(side, qty, ticker, price):
+    """The one order Trade places and Validate previews."""
+    template = _ORDER_TEMPLATES.get((side.lower(), bool(price)))
+    if template is None:
+        raise ValueError(f"Invalid side for a Schwab order: {side!r}")
+    if price:
+        return template(ticker, qty, price)  # type: ignore[call-arg]
+    return template(ticker, qty)  # type: ignore[call-arg]
+
+
 async def schwabTrade(c, side, qty, ticker, price):
     """Execute a trade on Schwab.
 
@@ -26,27 +44,11 @@ async def schwabTrade(c, side, qty, ticker, price):
 
     try:
         accounts = await asyncio.to_thread(c.get_account_numbers)
-
-        order_types = {
-            ("buy", True): equity_buy_limit,
-            ("buy", False): equity_buy_market,
-            ("sell", True): equity_sell_limit,
-            ("sell", False): equity_sell_market,
-        }
-
-        order_function = order_types.get((side.lower(), bool(price)))
-        if not order_function:
-            print(f"Invalid combination of side: {side} and price: {price}")
-            return False
+        order_spec = _build_order(side, qty, ticker, price)
 
         for account in accounts.json():
             account_hash = account["hashValue"]
             try:
-                order_spec = (
-                    order_function(ticker, qty, price)  # type: ignore[call-arg]
-                    if price
-                    else order_function(ticker, qty)  # type: ignore[call-arg]
-                )
                 order = await asyncio.to_thread(
                     c.place_order,
                     account_hash,
@@ -94,23 +96,7 @@ async def schwabValidate(c, side, qty, ticker, price):
             return (False, "No accounts found")
 
         account_hash = account_list[0]["hashValue"]
-
-        order_types = {
-            ("buy", True): equity_buy_limit,
-            ("buy", False): equity_buy_market,
-            ("sell", True): equity_sell_limit,
-            ("sell", False): equity_sell_market,
-        }
-        order_function = order_types.get((side.lower(), bool(price)))
-        if not order_function:
-            return (False, "Invalid side/price combination")
-
-        order_spec = (
-            order_function(ticker, qty, price)  # type: ignore[call-arg]
-            if price
-            else order_function(ticker, qty)  # type: ignore[call-arg]
-        )
-
+        order_spec = _build_order(side, qty, ticker, price)
         preview = await asyncio.to_thread(c.preview_order, account_hash, order_spec)
 
         if preview.status_code in (200, 201):
