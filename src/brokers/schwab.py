@@ -144,10 +144,10 @@ async def schwabGetHoldings(c, ticker=None):
         )
 
         if positions_response.status_code != 200:
-            print(
-                f"Error getting positions for account {account_number}: {positions_response.text}"
+            raise RuntimeError(
+                f"Schwab positions for account {account_number}: HTTP "
+                f"{positions_response.status_code}: {positions_response.text[:200]}"
             )
-            continue
 
         positions_data = positions_response.json()
         securities_account = positions_data.get("securitiesAccount", {})

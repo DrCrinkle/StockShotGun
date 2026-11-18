@@ -125,25 +125,24 @@ async def tradierGetHoldings(session, ticker=None):
         )
 
         if response.status_code != 200:
-            print(f"Error getting positions for account {account_id}: {response.text}")
-            continue
-
-        # Parse JSON response - Tradier sometimes returns strings or non-dict responses
+            raise RuntimeError(
+                f"Tradier positions for account {account_id}: HTTP "
+                f"{response.status_code}: {response.text[:200]}"
+            )
         try:
             data = response.json()
-            if not isinstance(data, dict):
-                print(
-                    f"Unexpected response format from Tradier for account {account_id}: {data}"
-                )
-                continue
-            positions = data.get("positions", {}).get("position", [])
-        except (ValueError, AttributeError) as e:
-            print(
-                f"Error parsing Tradier response for account {account_id}: {e}. Response: {response.text[:200]}"
+        except ValueError as e:
+            raise RuntimeError(
+                f"Tradier positions for account {account_id} are not JSON: {response.text[:200]}"
+            ) from e
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Tradier positions for account {account_id} have an unexpected shape: {str(data)[:200]}"
             )
-            continue
+        # An account with no positions comes back as {"positions": "null"}.
+        wrapper = data.get("positions")
+        positions = wrapper.get("position", []) if isinstance(wrapper, dict) else []
 
-        # Handle case where positions is None (no positions)
         if not positions:
             holdings_data[account_id] = []
             continue

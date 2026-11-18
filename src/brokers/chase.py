@@ -593,12 +593,7 @@ class ChaseClient(BrowserBrokerClient):
 
             if not api_response or "error" in api_response:
                 error_msg = api_response.get("error", "Unknown") if api_response else "No response"
-                broker_event(
-                    f"Positions API failed for {account_id}: {error_msg}",
-                    level="warning",
-                    logger=logger,
-                )
-                return holdings
+                raise RuntimeError(f"Positions API failed for {account_id}: {error_msg}")
 
             for pos in api_response.get("positions", []):
                 try:
@@ -648,13 +643,7 @@ class ChaseClient(BrowserBrokerClient):
                     continue
 
         except Exception as e:
-            broker_event(
-                f"Error fetching holdings for account {account_id}: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
+            raise RuntimeError(f"Error fetching holdings for account {account_id}: {e}") from e
 
         return holdings
 

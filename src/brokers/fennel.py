@@ -98,10 +98,10 @@ async def fennelGetHoldings(fennel_session, ticker=None):
             )
 
             if response.status_code != 200:
-                print(
-                    f"Failed to get holdings for Fennel account {account_id}: {response.text}"
+                raise RuntimeError(
+                    f"Fennel positions for account {account_id}: HTTP "
+                    f"{response.status_code}: {response.text[:200]}"
                 )
-                continue
 
             response_data = response.json()
             positions = response_data.get("positions", [])

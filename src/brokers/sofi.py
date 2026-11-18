@@ -728,7 +728,10 @@ async def sofiGetHoldings(session, ticker=None):
             )
 
             if holdings_response.status_code != 200:
-                continue
+                raise RuntimeError(
+                    f"SoFi holdings for account {account_number}: HTTP "
+                    f"{holdings_response.status_code}"
+                )
 
             holdings_json = holdings_response.json()
             formatted_positions = []

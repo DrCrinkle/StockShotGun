@@ -281,10 +281,11 @@ async def robinGetHoldings(session, ticker=None):
         return holdings_data
 
     account_results = await asyncio.gather(*account_tasks, return_exceptions=True)
-    for result in account_results:
+    for account, result in zip(all_accounts, account_results):
         if isinstance(result, BaseException):
-            print(f"Failed to load holdings for a Robinhood account: {result}")
-            continue
+            raise RuntimeError(
+                f"Robinhood holdings for account {account.get('account_number')}: {result}"
+            ) from result
 
         account_number, formatted_positions = result
         if formatted_positions is not None:

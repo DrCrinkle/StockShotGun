@@ -713,6 +713,12 @@ def _parse_position(position, ticker=None):
 async def webullGetHoldings(session, ticker=None):
     """Get holdings across every configured Webull login."""
 
+    failed = session.get("failed") or {}
+    if failed:
+        raise RuntimeError(
+            "Webull logins could not be read: "
+            + "; ".join(f"{name}: {why}" for name, why in failed.items())
+        )
     entries = _session_profiles(session)
     if not entries:
         raise RuntimeError("No Webull accounts found.")
@@ -729,17 +735,16 @@ async def webullGetHoldings(session, ticker=None):
                 profile=entry.get("profile"),
             )
             if response.status_code != 200:
-                print(
-                    f"Error getting Webull positions for {account_id} "
-                    f"(HTTP {response.status_code}): {response.text[:200]}"
+                raise RuntimeError(
+                    f"Webull positions for {account_id}: HTTP "
+                    f"{response.status_code}: {response.text[:200]}"
                 )
-                continue
-
             try:
                 payload = response.json()
-            except ValueError:
-                print(f"Error parsing Webull positions for {account_id}")
-                continue
+            except ValueError as e:
+                raise RuntimeError(
+                    f"Webull positions for {account_id} are not JSON: {response.text[:200]}"
+                ) from e
 
             if isinstance(payload, list):
                 records = payload

@@ -261,8 +261,9 @@ async def publicGetHoldings(session, ticker=None):
                     headers["Authorization"] = f"Bearer {new_token}"
                     response = await http_client.get(url, headers=headers)
                 else:
-                    print("Failed to refresh token for holdings fetch")
-                    continue
+                    raise RuntimeError(
+                        f"Public token refresh failed reading account {account_id}"
+                    )
 
             response.raise_for_status()
             data = response.json()
