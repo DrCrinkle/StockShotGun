@@ -163,8 +163,8 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
 
     if context.output_format != "json":
         print(
-            f"\nBATCH RUN: {len(orders)} order(s) across {len(brokers_to_use)} "
-            f"broker(s): {', '.join(brokers_to_use)}\n"
+            f"\n{'DRY RUN ' if context.dry_run else ''}BATCH RUN: {len(orders)} order(s) "
+            f"across {len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
         )
     messages = MessageSink(context)
     submission = await submit(

@@ -88,6 +88,12 @@ async def run_trade(
             "messages": ["Mock mode: no live broker calls were executed"],
         }
 
+    if context.output_format != "json":
+        print(
+            f"\n{'DRY RUN ' if context.dry_run else ''}{args.action.upper()} "
+            f"{args.quantity} {ticker} @ ${args.price if args.price else 'market'} "
+            f"across {len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
+        )
     messages = MessageSink(context)
     submission = await submit(
         [

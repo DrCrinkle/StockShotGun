@@ -182,6 +182,14 @@ def test_a_lower_case_ticker_is_traded_upper_case():
     assert data["order"]["ticker"] == "XYZ"
 
 
+def test_dry_run_banner_prints_once_in_text_mode(capsys):
+    _trade(_args(broker=["Public"]), _ctx(dry_run=True, output_format="text"), FakeEngine())
+
+    out = capsys.readouterr().out
+    assert out.count("DRY RUN — full pipeline rehearsal, no orders placed") == 1
+    assert "DRY RUN BUY 1 XYZ @ $market across 1 broker(s): Public" in out
+
+
 def test_sessions_are_initialized_for_the_selected_brokers_before_any_engine_call():
     engine = FakeEngine()
     initialized: list = []
