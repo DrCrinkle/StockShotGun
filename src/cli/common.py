@@ -8,7 +8,6 @@ modules never need to import from each other in a way that creates a cycle.
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date
 import settings
 import sys
 from typing import Any, NoReturn
@@ -18,7 +17,6 @@ from brokers.registry import broker_functions_map  # type: ignore[import-untyped
 
 # Per-broker functions derived from the broker registry (ADR 0004).
 BROKER_FUNCTIONS = broker_functions_map()
-from rsa_domain.service import RsaService  # type: ignore[import-untyped]
 from cli.submission import (
     Order,
     OrderOutcome,
@@ -226,97 +224,3 @@ def print_summary(results: dict[str, Any]) -> None:
     if results["skipped"] > 0:
         print(f"  ⚠️  Skipped brokers: {results['skipped']}")
     print(f"{'=' * 60}")
-
-
-def extract_discovery_skips(proposal: dict[str, Any]) -> list[dict[str, str]]:
-    """Pull the account-discovery skips out of a `propose_order` result.
-
-    The engine drops a broker whose `multi_account=True` session yields no
-    real account_ids (ADR 0007's guard — typically an expired token, since
-    several session initializers swallow an auth failure into
-    `sessions[key] = None`) and reports it in `skipped_brokers` rather than
-    aborting the whole order. That is only half a fix: a returned field is
-    silent unless the calling surface renders it, and a broker dropped from a
-    real-money fan-out with no trace is exactly the silent degradation the
-    raise used to prevent. Every propose call site must surface these.
-
-    `skipped_brokers` also carries the enforcement gate's own pre-existing
-    skips (insufficient settled cash, breaker open, ...), which surfaces
-    already handle; only `account_discovery_failed` entries come back here.
-    """
-    return [
-        {
-            "broker": s.get("broker", ""),
-            "reason": s.get("detail") or s.get("reason", ""),
-        }
-        for s in (proposal.get("skipped_brokers") or [])
-        if s.get("reason") == "account_discovery_failed"
-    ]
-
-
-async def capture_rsa_trade(
-    engine: Any,
-    *,
-    action: str,
-    ticker: str,
-    execution: dict[str, Any],
-    split_ratio: str | None,
-    respond: Any,
-) -> dict[str, Any] | None:
-    """Write the RSA ledger rows for a completed buy.
-
-    ``record_rsa_trade`` has existed on the engine since the agent-capture work
-    but only the MCP router ever called it, so every CLI and TUI buy left
-    ``rsa_trades``/``rsa_positions`` empty and the sweep could not see the play
-    (``status`` reported "No RSA trades on record" after a day of real fills).
-
-    Without ``split_ratio`` the terms come from a staged signal
-    (`RsaService.split_terms`). Never silent: if the ledger is skipped, say
-    why and say how to fix it. Never raises: the order is already placed.
-    Returns the engine's result dict, or None when nothing was recorded.
-    """
-    if action != "buy":
-        return None
-    if execution.get("dry_run") or execution.get("rejected"):
-        return None
-    if not any(leg.get("ok") for leg in execution.get("results", [])):
-        return None
-
-    resolved_date = None
-    signal_id = None
-    try:
-        if not split_ratio:
-            terms = RsaService(engine.store_path).split_terms(ticker, date.today())
-            if terms is not None:
-                split_ratio = terms.ratio
-                resolved_date = terms.expected_split_date
-                signal_id = terms.signal_id
-
-        if not split_ratio:
-            respond(
-                f"⚠ {ticker} NOT recorded in the RSA ledger: no split ratio. "
-                f"The sweep cannot sell what it cannot see. "
-                f"Re-run with --split-ratio (e.g. --split-ratio 1:100), or ingest "
-                f"the recap so a buy signal supplies it."
-            )
-            return None
-
-        result = await engine.record_rsa_trade(
-            ticker=ticker,
-            split_ratio=split_ratio,
-            execution=execution,
-            expected_split_date=resolved_date,
-            signal_id=signal_id,
-        )
-    except Exception as exc:  # ledger failure must never lose a placed order
-        respond(f"⚠ {ticker} placed but RSA ledger write failed: {exc}")
-        return None
-
-    if result.get("ok"):
-        respond(
-            f"📒 RSA ledger: trade #{result.get('trade_id')} {ticker} "
-            f"{split_ratio} with {result.get('position_count', 0)} position(s)"
-        )
-    else:
-        respond(f"⚠ {ticker} not added to the RSA ledger: {result.get('error')}")
-    return result

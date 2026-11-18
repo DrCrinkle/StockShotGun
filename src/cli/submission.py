@@ -322,6 +322,8 @@ async def record_buy(
         f"📒 RSA ledger: trade #{recorded.trade_id} {order.ticker} {ratio} "
         f"with {recorded.position_count} position(s)"
     )
+    for note in recorded.expansion_notes:
+        say(f"   {note}")
 
 
 async def submit_orders(

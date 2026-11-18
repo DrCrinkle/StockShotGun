@@ -185,27 +185,3 @@ class FakeEngine:
     async def read_holdings(self, broker: str, symbol: str) -> Any:
         self.calls.append(("read_holdings", {"broker": broker, "symbol": symbol}))
         return self.holdings.get(broker, {})
-
-    async def record_rsa_trade(
-        self,
-        *,
-        ticker: str,
-        split_ratio: str,
-        execution: dict[str, Any],
-        expected_split_date: str | None = None,
-        signal_id: int | None = None,
-    ) -> dict[str, Any]:
-        self.calls.append(
-            (
-                "record_rsa_trade",
-                {
-                    "ticker": ticker,
-                    "split_ratio": split_ratio,
-                    "execution": execution,
-                    "expected_split_date": expected_split_date,
-                    "signal_id": signal_id,
-                },
-            )
-        )
-        placed = [leg for leg in execution.get("results", []) if leg.get("ok")]
-        return {"ok": True, "trade_id": 1, "position_count": len(placed)}
