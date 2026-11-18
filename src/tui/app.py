@@ -314,23 +314,27 @@ def run_tui():
             response_box.add_response("Please select a broker first!")
             return
 
-        broker = selected_brokers[0]
-
-        try:
+        ticker_filter = current_order.get("ticker")
+        # One broker at a time, so a login that asks the operator something
+        # never shares the prompt with another broker's.
+        holdings_by_broker = {}
+        for broker in selected_brokers:
             response_box.add_response(f"Fetching {broker} holdings...")
             loop.draw_screen()
+            try:
+                engine = await get_engine()
+                holdings_by_broker[broker] = await engine.read_holdings(broker, ticker_filter)
+            except Exception as e:
+                # A broker that could not be read is said so, never shown as
+                # holding nothing.
+                response_box.add_response(f"Error checking {broker} holdings: {e}")
+                loop.draw_screen()
 
-            ticker_filter = current_order.get("ticker")
-            engine = await get_engine()
-            holdings = await engine.read_holdings(broker, ticker_filter)
+        if not holdings_by_broker:
+            return
 
-            if not holdings:
-                response_box.add_response(
-                    f"No holdings found or error accessing {broker} account"
-                )
-                return
-
-            holdings_view, key_handler = create_holdings_screen(holdings, broker)
+        try:
+            holdings_view, key_handler = create_holdings_screen(holdings_by_broker)
             frame.body = holdings_view
 
             original_unhandled_input = loop.unhandled_input
@@ -487,8 +491,8 @@ def run_tui():
             handle_key,
         )
 
-    def create_holdings_screen(holdings_data, broker_name):
-        holdings_view = HoldingsView(holdings_data, broker_name)
+    def create_holdings_screen(holdings_by_broker):
+        holdings_view = HoldingsView(holdings_by_broker)
         text_widget = urwid.Text("")
 
         def update_display():

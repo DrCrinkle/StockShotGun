@@ -1,4 +1,4 @@
-"""`holdings`: one broker's positions, read through the engine."""
+"""`holdings`: the positions at every `--broker`, read through the engine."""
 
 from typing import Any
 
@@ -27,31 +27,51 @@ def print_holdings(holdings: Any) -> None:
 async def run_holdings(
     args, parser, context, brokerage: Brokerage | None = None
 ) -> tuple[ExitCode, dict[str, Any]]:
+    """Every `--broker`'s holdings, read one broker at a time so a login that
+    asks the operator something never shares the prompt with another's.
+
+    Any broker that cannot be read fails the command (exit 4): a broker left
+    out would read as holding nothing. The ones that were read are kept in
+    the error's details."""
     if not args.broker:
         raise_parser_error(parser, "--broker is required for holdings action", context)
-    broker = args.broker[0]
-    if broker not in registry.enabled_names():
+    enabled = registry.enabled_names()
+    if any(broker not in enabled for broker in args.broker):
         raise_parser_error(parser, "Invalid broker specified for holdings", context)
+    brokers = list(dict.fromkeys(args.broker))
 
     brokerage = brokerage or await brokerage_for(context)
-    try:
-        await brokerage.init_sessions([broker])
-        holdings = await brokerage.engine.read_holdings(broker, args.ticker)
-    except interaction.InteractionRequired:
-        raise
-    except Exception as exc:
-        raise CliRuntimeError(
-            f"Failed to fetch holdings for {broker}: {exc}",
-            ExitCode.AUTH_SESSION_FAILURE,
-            details={"broker": broker},
-        ) from exc
+    text = context.output_format != "json"
+    holdings: dict[str, Any] = {}
+    failures: dict[str, str] = {}
+    for broker in brokers:
+        try:
+            await brokerage.init_sessions([broker])
+            holdings[broker] = await brokerage.engine.read_holdings(broker, args.ticker)
+        except interaction.InteractionRequired:
+            raise
+        except Exception as exc:
+            failures[broker] = str(exc)
+            continue
+        if text:
+            if len(brokers) > 1:
+                print(f"\n=== {broker} ===")
+            print_holdings(holdings[broker])
 
-    if context.output_format != "json":
-        print_holdings(holdings)
+    if failures:
+        details: dict[str, Any] = {"broker": next(iter(failures))}
+        if len(brokers) > 1:
+            details.update(failed_brokers=list(failures), holdings=holdings)
+        raise CliRuntimeError(
+            "; ".join(f"Failed to fetch holdings for {b}: {e}" for b, e in failures.items()),
+            ExitCode.AUTH_SESSION_FAILURE,
+            details=details,
+        )
 
     return ExitCode.SUCCESS, {
         "mock": context.mock_brokers,
-        "broker": broker,
+        "brokers": brokers,
         "ticker": args.ticker,
+        # broker -> {account_id: [position, ...]}
         "holdings": holdings,
     }

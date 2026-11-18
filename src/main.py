@@ -297,7 +297,7 @@ COMMANDS: dict[str, Command] = {
             ),
             interactive_only="interactive sign-in in a headed browser",
         ),
-        Command("holdings", "Fetch holdings for one broker", run_holdings, _holdings_args),
+        Command("holdings", "Fetch holdings for every --broker", run_holdings, _holdings_args),
         Command("health", "Check broker configuration health", run_health),
         Command(
             "automate",
