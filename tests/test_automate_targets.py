@@ -184,16 +184,105 @@ def test_a_recap_that_edits_only_a_buy_lines_notes_buys_once(tmp_path):
     assert _statuses(db, "buy_signals") == {1: "executed"}
 
 
-def test_a_leg_with_no_account_at_a_scoped_broker_fails_loudly(tmp_path):
-    """The engine never gives an account-scoped broker the blind placeholder,
-    so such a leg is a broken engine: refused, never read as a placement."""
+def _broker_states(db, kind):
+    return {
+        r["broker"]: r["state"]
+        for r in rows(
+            db,
+            "SELECT broker, state FROM automation_targets"
+            " WHERE kind = ? AND account_id = '' ORDER BY broker",
+            kind,
+        )
+    }
+
+
+def test_a_placed_leg_naming_no_account_at_a_scoped_broker_is_recorded_not_raised(tmp_path):
+    """Recording runs after the order placed, so it never raises. A leg with
+    no account at a scoped broker (no engine sends one) is read at the
+    broker's level: placed, so the broker is done and the buy executed once.
+    Round 6 raised here, inside on_executed, after the placement: nothing
+    was recorded and every later run bought again."""
     db = str(tmp_path / "s.sqlite3")
     _seed_buy(db)
     engine = FakeEngine(executions=[_execution("p1", "buy", [("Robinhood", "primary", True)])])
-    with pytest.raises(RuntimeError, match="account-scoped"):
-        _run(tmp_path, db, engine, broker=("Robinhood",))
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    _, data = _run(tmp_path, db, engine, broker=("Robinhood",))
+
+    assert data["executed_buy_signals"] == [1]
+    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert _broker_states(db, "buy") == {"Robinhood": "done"}
     assert _account_states(db, "buy") == {}
+
+
+def test_a_failed_leg_naming_no_account_at_a_scoped_broker_stays_owed(tmp_path):
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    engine = FakeEngine(executions=[_execution("p1", "buy", [("Robinhood", "primary", False)])])
+    _, data = _run(tmp_path, db, engine, broker=("Robinhood",))
+
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _broker_states(db, "buy") == {"Robinhood": "owed"}
+    assert data["still_owed"] == [
+        {"kind": "buy", "id": 1, "ticker": "TSLA", "brokers": ["Robinhood"]}
+    ]
+
+
+def _engine_over(tmp_path, broker):
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import InProcessBroker
+    from harness import make_core
+
+    core = make_core(tmp_path)
+    return ExecutionEngine(
+        broker_servers={broker.spec.name: InProcessBroker(broker, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+
+
+def test_automate_reads_scoping_from_the_engine_that_made_the_legs(tmp_path):
+    """The seventh audit's midway probe, as far as it can still be built: a
+    broker named Robinhood that this engine runs account-blind (the registry
+    says scoped). The engine sends it one blind leg; automate reads the legs
+    the engine's way, records the broker done, and the next run places
+    nothing. Round 6 asked the registry, raised after the placement, and
+    bought again every run."""
+    from harness import fake_broker
+
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    placed: list[str | None] = []
+
+    async def trade(side, qty, ticker, price, account_id=None):
+        placed.append(account_id)
+        return True
+
+    async def holdings(ticker=None):
+        return {}
+
+    blind = fake_broker("Robinhood", trade_fn=trade, holdings_fn=holdings)
+    for run in (1, 2):
+        engine = _engine_over(tmp_path / f"e{run}", blind)
+        _run(tmp_path, db, engine, broker=("Robinhood",))
+
+    assert placed == [None]
+    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert _broker_states(db, "buy") == {"Robinhood": "done"}
+
+
+def test_a_scoped_broker_discovering_only_the_blind_placeholder_places_nothing(tmp_path):
+    """The other half of the probe: a scoped broker whose discovery yields
+    only the blind placeholder sits the order out (discovery skip), so no
+    leg is sent, nothing raises, and the buy stays owed there."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    for run in (1, 2):
+        engine, placed = _real_estate(tmp_path / f"e{run}", ["primary"])
+        _, data = _run(tmp_path, db, engine, broker=("Robinhood",))
+        assert placed == []
+        assert [s["broker"] for s in data["discovery_skipped"]] == ["Robinhood"]
+
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _broker_states(db, "buy") == {"Robinhood": "owed"}
 
 
 def _real_estate(

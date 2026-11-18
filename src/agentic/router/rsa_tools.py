@@ -371,7 +371,7 @@ class RsaTools:
                 for (broker, symbol), holdings in reads.items()
                 if symbol == ticker
             },
-            lambda broker: self.engine.broker_servers[broker].account_scoped,
+            self.engine.account_scoped,
         )
 
         proposals: list[dict[str, Any]] = []
@@ -392,7 +392,7 @@ class RsaTools:
                     accounts={
                         broker: ids
                         for broker, ids in accounts.items()
-                        if self.engine.broker_servers[broker].account_scoped
+                        if self.engine.account_scoped(broker)
                     },
                 )
             except (GateError, AccountTargetError) as e:

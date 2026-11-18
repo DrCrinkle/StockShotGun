@@ -12,6 +12,7 @@ from __future__ import annotations
 from itertools import count
 from typing import Any
 
+from brokers import registry
 from brokers.accounts import BLIND_ACCOUNT_ID
 from execution.ports import ExecutionResult, PlaceResult
 
@@ -92,6 +93,11 @@ class MockEngine:
                 for account_id in ids
             ),
         )
+
+    def account_scoped(self, broker: str) -> bool:
+        """The registry's flag, so a mock run plans as the live estate would."""
+        spec = registry.get(broker)
+        return spec is not None and spec.account_scoped
 
     async def read_holdings(self, broker: str, symbol: str | None) -> Any:
         return mock_holdings(broker, symbol)

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Callable
 
 from cli_runtime import CliRuntimeError, ExitCode
 from rsa_domain.service import RsaService, SourceTargets, TargetState
@@ -52,10 +52,10 @@ from execution.engine import UnknownAccountError
 from orders.submission import Emit, Order, OrderOutcome, OrderRefused
 from rsa_domain.dates import in_year
 
-
-def _account_scoped(broker: str) -> bool:
-    spec = registry.get(broker)
-    return spec is not None and spec.account_scoped
+# Whether a broker is sent one leg per account: the engine's answer
+# (`ExecutionEngine.account_scoped`), the same flag that made the legs, so
+# what automate records always matches what was sent.
+Scoped = Callable[[str], bool]
 
 
 @dataclass
@@ -107,28 +107,34 @@ class _SourceRun:
         return [b for b in self.targets.owed() if not self.complete(b)]
 
 
-def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]:
+def _record_outcome(run: _SourceRun, outcome: OrderOutcome, scoped: Scoped) -> list[TargetState]:
     """The target states one executed order leaves behind, and which brokers
     it completed. Granularity is the broker's own: a blind broker places one
     order across its accounts, so any placed leg there means the broker
-    placed; an account-scoped broker places per account."""
+    placed; an account-scoped broker places per account.
+
+    Total by design: it runs after the order placed, so it never raises. A
+    leg that names no account at a scoped broker (the engine never sends one,
+    `ExecutionEngine._discover_accounts`) is read at the broker's level, as a
+    blind broker's would be: placed means the broker is done and is never
+    sent this source again."""
     states: list[TargetState] = []
     legs_by_broker: dict[str, list[Any]] = {}
     for leg in outcome.legs:
-        if _account_scoped(leg.broker) and is_blind(leg.account_id):
-            # Discovery never gives a scoped broker the blind placeholder
-            # (AccountDiscoveryError), so there is no account to record.
-            raise RuntimeError(
-                f"{leg.broker} is account-scoped but a leg came back for account "
-                f"{leg.account_id!r}; not recorded"
-            )
         legs_by_broker.setdefault(leg.broker, []).append(leg)
     for broker, legs in legs_by_broker.items():
         if broker not in run.sent:
             continue
-        if not _account_scoped(broker):
+        blind_legs = [leg for leg in legs if is_blind(leg.account_id)]
+        if not scoped(broker) or blind_legs:
             if any(leg.ok for leg in legs):
                 run.done_now.add(broker)
+            if scoped(broker):
+                states.extend(
+                    (broker, leg.account_id, "placed" if leg.ok else "failed", None)
+                    for leg in legs
+                    if not is_blind(leg.account_id)
+                )
             continue
         placed = run.placed_now.setdefault(broker, set())
         for leg in legs:
@@ -175,7 +181,7 @@ async def _plan_sells(engine: Any, run: _SourceRun, brokers: list[str], say: Emi
         if not entry.get("ok"):
             say(f"⚠ Holdings lookup failed for {ticker} on {broker}: {entry.get('error')}; still owed")
             continue
-        if _account_scoped(broker):
+        if engine.account_scoped(broker):
             sold = run.targets.placed_accounts.get(broker, set()) | run.targets.released_accounts.get(
                 broker, set()
             )
@@ -219,7 +225,7 @@ def _sell(
     )
 
 
-def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int) -> list[Order]:
+def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int, scoped: Scoped) -> list[Order]:
     """One buy order to `brokers`. An account-scoped broker that failed in
     some accounts before is sent only those accounts; one that placed in
     every account it was sent to has nothing left to buy."""
@@ -227,10 +233,10 @@ def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int) -> list[Order]
     accounts: dict[str, list[str]] = {}
     for broker in brokers:
         failed = run.targets.failed_accounts.get(broker)
-        if _account_scoped(broker) and failed:
+        if scoped(broker) and failed:
             accounts[broker] = sorted(failed)
             run.sent[broker] = set(failed)
-        elif _account_scoped(broker) and run.targets.placed_accounts.get(broker):
+        elif scoped(broker) and run.targets.placed_accounts.get(broker):
             run.done_now.add(broker)
             continue
         else:
@@ -386,7 +392,9 @@ async def _automate(
                 messages(f"⚠ {run.label}: no configured broker to send it to; still pending")
 
             if kind == "buy":
-                planned = _plan_buy(run, attempt, max(1, args.default_qty))
+                planned = _plan_buy(
+                    run, attempt, max(1, args.default_qty), brokerage.engine.account_scoped
+                )
             elif attempt:
                 # A dry run reads real holdings, so the rehearsal sells what
                 # the live run would.
@@ -408,8 +416,10 @@ async def _automate(
         placed nothing."""
         if rehearsal or outcome.rejected:
             return
+        assert brokerage is not None  # an order executed, so a brokerage ran it
         run = order_runs[outcome.index]
-        rsa.set_target_states(run.kind, run.source_id, _record_outcome(run, outcome), now)
+        states = _record_outcome(run, outcome, brokerage.engine.account_scoped)
+        rsa.set_target_states(run.kind, run.source_id, states, now)
         close(run)
 
     def envelope(**fields: Any) -> dict[str, Any]:

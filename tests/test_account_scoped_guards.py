@@ -176,6 +176,28 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
         # The survivor still fans out normally.
         self.assertEqual(proposal["accounts_by_broker"], {"Good": ["A1"]})
 
+    def test_a_scoped_port_is_never_given_a_blind_leg_whatever_it_reports(self):
+        """The engine holds the invariant itself, for any port: a scoped
+        broker reporting only the blind placeholder (or nothing) sits the
+        order out, and one reporting it beside real ids gets only the real
+        ids. No such port can hand automate a leg with no account."""
+        def scoped(name: str, accounts: list[str]) -> _FakeBrokerServer:
+            server = _FakeBrokerServer(name, accounts=accounts)
+            server.account_scoped = True
+            return server
+
+        engine = self._engine(
+            {
+                "Blind": scoped("Blind", ["primary"]),
+                "Empty": scoped("Empty", []),
+                "Mixed": scoped("Mixed", ["primary", "M1"]),
+            }
+        )
+        accounts, skips = asyncio.run(engine._discover_accounts(["Blind", "Empty", "Mixed"]))
+        self.assertEqual(accounts, {"Mixed": ["M1"]})
+        self.assertEqual([broker for broker, _ in skips], ["Blind", "Empty"])
+        self.assertIn("account-scoped", skips[0][1])
+
     def test_reports_an_ordinary_exception_from_one_broker_as_a_skip(self):
         """Any failure drops only that broker, and says so: a broker that
         vanished from an order without a word is the silent degradation the

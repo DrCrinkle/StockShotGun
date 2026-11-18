@@ -86,7 +86,14 @@ def _discovery_skip(broker="Fennel"):
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "method",
-    ["validate_targets", "propose_order", "execute_order", "get_holdings", "read_holdings"],
+    [
+        "validate_targets",
+        "propose_order",
+        "execute_order",
+        "get_holdings",
+        "read_holdings",
+        "account_scoped",
+    ],
 )
 def test_fake_engine_methods_take_the_real_engines_parameters(method):
     def shape(fn):
