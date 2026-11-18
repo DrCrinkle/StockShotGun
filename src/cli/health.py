@@ -27,17 +27,16 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         broker_details: dict[str, Any] = {}
         # Every enabled spec names a trade and a holdings fn; one whose
         # module fails to load has neither (the engine holds it unavailable,
-        # through the same `load_broker`). `--mock-brokers` loads nothing.
-        unavailable: str | None = None
-        if broker_name in enabled and not context.mock_brokers:
-            loaded = load_broker(spec)
-            if isinstance(loaded, BrokerUnavailable):
-                unavailable = str(loaded)
-        has_trade = has_holdings = broker_name in enabled and unavailable is None
+        # through the same `load_broker`). Loaded under `--mock-brokers` too:
+        # its readiness probe is resolved only for a broker that loaded, the
+        # one decision whatever the mode.
+        loaded = load_broker(spec) if broker_name in enabled else None
+        unavailable = str(loaded) if isinstance(loaded, BrokerUnavailable) else None
+        has_trade = has_holdings = loaded is not None and unavailable is None
         ready = credentials_present and has_trade
 
         summary_lines: list[str] = []
-        probe = None if unavailable else registry.resolve_health(broker_name)
+        probe = registry.resolve_health(broker_name) if has_trade else None
         if probe and credentials_present:
             probe_ready, broker_details, summary_lines = await probe(mock=context.mock_brokers)
             ready = ready and probe_ready

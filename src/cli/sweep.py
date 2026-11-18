@@ -114,8 +114,14 @@ async def _sweep_trade(args, parser, context, brokerage: Brokerage | None) -> di
         raise CliRuntimeError(
             f"Trade {args.from_trade} has no positions", ExitCode.INVALID_ARGS
         )
-    brokers = check_brokers(
-        args.broker or sorted({p.broker for p in trade.positions}), parser, context
+    # Only names the operator typed are checked. The ledger's own names go to
+    # the reader as they are, so a position at a broker the registry no
+    # longer enables is reported on its own (`broker_not_registered`) while
+    # the rest sweep, as the router's `run_sweep` does.
+    brokers = (
+        check_brokers(args.broker, parser, context)
+        if args.broker
+        else sorted({p.broker for p in trade.positions})
     )
     try:
         sweep = await rsa.sweep_trade(
