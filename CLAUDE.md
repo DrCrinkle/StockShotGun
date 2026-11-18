@@ -93,7 +93,7 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 
    **Trade outcomes today:** that is the contract new broker code must meet, not what every broker does. Robinhood, Tradier, Public, Firstrade, Schwab, TastyTrade, Webull, BBAE, Fennel and SoFi each catch an exception raised while placing and report that account as not placed (`False`, or counted out of `success_count > 0`), so a `False` from them can still be an order that went through. Chase and Wells Fargo wrap `BrowserBrokerClient.trade`, whose `_trade_impl` paths still return `False` for some post-submit outcomes (the untangle log, `docs/refactor/untangle-log.md`, lists Chase's order left open and Wells Fargo's missing confirmation). Fidelity is the one that raises `FidelityOrderAmbiguous` for an unknown outcome.
 
-6. **Account scoping**: `multi_account=True` plus `account_scoped_trade=True` (Robinhood and Fennel) means the engine sends one leg per real account id and the trade function places exactly one order for its `account_id`. Every other broker is account-blind: it gets one "blind" leg (`accounts.BLIND_ACCOUNT_ID`) and fans out across its own accounts. A leg addressed to a real account on an account-blind broker fails with `account_scoped_dispatch_unsupported` (ADR 0007).
+6. **Account scoping**: `account_scoped=True` (Robinhood and Fennel) means the engine sends one leg per real account id and the trade function places exactly one order for its `account_id`. Every other broker is account-blind: it gets one "blind" leg (`accounts.BLIND_ACCOUNT_ID`) and fans out across its own accounts. The engine never sends a scoped broker a blind leg, and a leg addressed to a real account on an account-blind broker fails with `account_scoped_dispatch_unsupported` (ADR 0007). It is one flag: the trade fn's `account_id` keyword, the session's real `account_ids` and the per-account legs are one fact. Callers that reason about legs ask `ExecutionEngine.account_scoped`.
 
 ### Concurrency & Async Patterns
 
@@ -267,7 +267,7 @@ For brokers requiring browser automation, subclass `BrowserBrokerClient` (`src/b
 1. **Add ONE `BrokerSpec(...)` to the `_SPECS` tuple in `src/brokers/registry.py`** (single source of truth — ADR 0004):
    - `name`, `credentials` (each `Credential(env, label, required=True)`, which is also the setup prompt), `rate_limit` (requests per second), and the lazy `"module:symbol"` refs `trade`, `holdings`, `session_getter` and optionally `validate`, `authenticate`, `health`, `setup`
    - `session_key` is derived from the name (`name.lower()`), and `session_getter` must be `brokers.<session_key>:get_<session_key>_session` (`tests/test_broker_registry.py` checks it)
-   - Optional: `credential_alternatives` (env sets that each satisfy the credential check, like Webull's `WEBULL_PROFILES`), `paces_own_requests`, and the flags `requires_mfa`, `supports_fractional`, `multi_account` + `account_scoped_trade` (set together, never singly), `enabled`, `notes`
+   - Optional: `credential_alternatives` (env sets that each satisfy the credential check, like Webull's `WEBULL_PROFILES`), `paces_own_requests`, and the flags `requires_mfa`, `supports_fractional`, `account_scoped` (one flag: trade fn takes `account_id`, session publishes `account_ids`), `enabled`, `notes`
    - The session manager, rate limiter, setup wizard, `health`, the CLI/TUI and the engine (`resolve_enabled_brokers` in `src/execution/engine.py`, which builds a `ResolvedBroker` from each spec) all derive from the spec: no `BrokerConfig`, no `BROKER_LIMITS` table and no setup dict to edit
 
 2. **Add the broker to the RSA domain's tables**: `BROKER_PROFILES` in `src/rsa_domain/sweep.py` and, if chat recaps name it, `BROKER_ALIAS_MAP` in `src/rsa_domain/recap.py`. `tests/test_sweep.py` holds both to the registry's enabled brokers.
@@ -281,12 +281,12 @@ The following 13 brokers are currently integrated and enabled (canonical order =
 
 | Broker | Auth Method | Required Env Vars | MFA/Special Notes |
 |--------|-------------|-------------------|-------------------|
-| **Robinhood** | Username/Password | `ROBINHOOD_USER`, `ROBINHOOD_PASS`, `ROBINHOOD_MFA` | Device-approval push, not a TOTP prompt; approve promptly, the window can be under a minute. `multi_account` + `account_scoped_trade` since 2026-09-03 (ADR 0007), so `--account Robinhood:<id>` targets one account |
+| **Robinhood** | Username/Password | `ROBINHOOD_USER`, `ROBINHOOD_PASS`, `ROBINHOOD_MFA` | Device-approval push, not a TOTP prompt; approve promptly, the window can be under a minute. `account_scoped` since 2026-09-03 (ADR 0007), so `--account Robinhood:<id>` targets one account |
 | **Tradier** | API Token | `TRADIER_ACCESS_TOKEN` | Simple token auth |
 | **TastyTrade** | OAuth 2.0 | `TASTY_CLIENT_SECRET`, `TASTY_REFRESH_TOKEN`, optional: `TASTY_CLIENT_ID` | SDK-based (`tastytrade`); `./stockshotgun setup` runs a guided OAuth flow (`brokers/tastytrade_setup.py`) |
 | **Public** | API Token | `PUBLIC_API_SECRET` | Simple token auth |
 | **Firstrade** | Username/Password | `FIRSTRADE_USER`, `FIRSTRADE_PASS`, `FIRSTRADE_MFA` | Requires MFA code |
-| **Fennel** | Personal Access Token | `FENNEL_ACCESS_TOKEN` | Get from Fennel dashboard; `multi_account` + `account_scoped_trade` (one gated leg per live order) |
+| **Fennel** | Personal Access Token | `FENNEL_ACCESS_TOKEN` | Get from Fennel dashboard; `account_scoped` (one gated leg per live order) |
 | **Schwab** | OAuth 2.0 | `SCHWAB_API_KEY`, `SCHWAB_API_SECRET`, `SCHWAB_CALLBACK_URL`, `SCHWAB_TOKEN_PATH` | Token cached in `tokens/` |
 | **BBAE** | Username/Password | `BBAE_USER`, `BBAE_PASS` | May require CAPTCHA/OTP |
 | **SoFi** | Username/Password | `SOFI_USER`, `SOFI_PASS`, optional: `SOFI_TOTP` | No SDK. Holdings and orders go over `curl_cffi` with `impersonate="chrome"` (TLS fingerprint); zendriver runs once per process to log in and harvest cookies to `tokens/sofi_cookies.pkl` |
@@ -300,8 +300,8 @@ function (all but Public, Fennel, Wells Fargo, and Chase) — `resolve_validate(
 returns `None` for those, and `validate_targets(...)` lets them pass through
 pre-flight.
 
-Account scoping: Robinhood and Fennel are account-scoped (`multi_account` and
-`account_scoped_trade`); the other eleven are account-blind and are dispatched
+Account scoping: Robinhood and Fennel are account-scoped (`account_scoped`);
+the other eleven are account-blind and are dispatched
 one blind leg.
 
 ## Common Patterns
