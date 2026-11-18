@@ -1,6 +1,6 @@
 """BrokerPort — the broker contract the engine depends on (ADR 0006 step 2).
 
-Both `InProcessBroker` (execution/in_process.py) and `SubprocessBrokerProxy`
+`InProcessBroker` (execution/in_process.py) and `SubprocessBrokerProxy`
 (agentic/_subprocess.py) satisfy this protocol structurally. The engine
 annotates its broker map as `dict[str, BrokerPort]`, so it depends on the
 contract — not on whether a broker runs in-process or as an isolated
@@ -10,10 +10,21 @@ subprocess. That decoupling is what lets the in-process / subprocess choice
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
 
-if TYPE_CHECKING:
-    from execution.in_process import PlaceResult
+
+@dataclass
+class PlaceResult:
+    ok: bool
+    broker: str
+    account_id: str
+    idempotency_key: str
+    dry_run: bool
+    reason: str | None = None
+    detail: str | None = None
+    fill_qty: float | None = None
+    fill_price: float | None = None
 
 
 @runtime_checkable
@@ -36,4 +47,4 @@ class BrokerPort(Protocol):
         account_id: str,
         dry_run: bool,
         confirmation_token: str,
-    ) -> "PlaceResult": ...
+    ) -> PlaceResult: ...

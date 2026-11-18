@@ -25,7 +25,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
-from execution.in_process import PlaceResult
+from execution.ports import PlaceResult
 
 
 @dataclass

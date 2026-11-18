@@ -29,6 +29,7 @@ from enforcement import (
     OrderSide,
 )
 from enforcement.limits import leg_usd
+from execution.ports import PlaceResult
 from execution.telemetry import logged_tool
 
 # Blind shape: (side, qty, ticker, price) — the common contract every trade
@@ -178,19 +179,6 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
         supports_fractional=spec.supports_fractional,
         notes=spec.notes,
     )
-
-
-@dataclass
-class PlaceResult:
-    ok: bool
-    broker: str
-    account_id: str
-    idempotency_key: str
-    dry_run: bool
-    reason: str | None = None
-    detail: str | None = None
-    fill_qty: float | None = None
-    fill_price: float | None = None
 
 
 class InProcessBroker:

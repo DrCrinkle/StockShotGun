@@ -7,7 +7,8 @@ import os
 from typing import Any
 
 import interaction
-from execution.in_process import BrokerMCPSpec, InProcessBroker, PlaceResult
+from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.ports import PlaceResult
 
 
 def _result_to_dict(r: PlaceResult) -> dict[str, Any]:
