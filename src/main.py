@@ -453,7 +453,6 @@ def build_parser():
         default=None,
         help=argparse.SUPPRESS,
     )
-    parser.set_defaults(quantity=None, ticker=None, price=None, force=False)
 
     shared_parent = argparse.ArgumentParser(add_help=False)
     _add_shared_cli_args(shared_parent, suppress_defaults=True)
@@ -530,7 +529,7 @@ def main():
         # `run_cli` is never reached on that path.
         reject_unhonored_account(args)
 
-        if not any([args.action, args.quantity, args.ticker, args.from_file]):
+        if not (args.action or args.from_file):
             # The TUI always places live orders at live brokers: a rehearsal
             # flag there would be accepted and dropped, on a real-money path.
             rehearsal = [
