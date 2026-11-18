@@ -431,10 +431,11 @@ async def propose_orders(
             continue
         order = outcome.order
         # A broker dropped at pre-flight takes its account selection with it;
-        # left in, the engine refuses it as a broker outside the order.
-        accounts = {
-            b: ids for b, ids in (order.accounts or {}).items() if b in outcome.validated
-        }
+        # left in, the engine refuses it as a broker outside the order. A
+        # selection naming a broker that was never in the order stays, and is
+        # refused.
+        dropped = {skip.broker for skip in outcome.validation_skipped}
+        accounts = {b: ids for b, ids in (order.accounts or {}).items() if b not in dropped}
         try:
             outcome.proposal = await engine.propose_order(
                 ticker=order.ticker,

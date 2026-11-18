@@ -373,6 +373,48 @@ def test_an_account_at_a_broker_that_fails_preflight_does_not_refuse_the_order(t
     assert data["validation_skipped"] == [{"broker": "Robinhood", "reason": "quote unavailable"}]
 
 
+def test_the_flow_still_refuses_a_selection_naming_a_broker_outside_the_order(tmp_path):
+    """Only a broker dropped at pre-flight loses its selection. One the order
+    never had is a mistake, refused before anything is minted, and not as an
+    account the broker stopped listing."""
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider, UnknownAccountError
+    from execution.in_process import InProcessBroker
+    from harness import fake_broker
+    from orders.submission import Order, OrderRefused, propose_orders
+
+    async def trade(side, qty, ticker, price):
+        raise AssertionError("nothing may be placed")
+
+    async def holdings(ticker=None):
+        return {}
+
+    async def init_sessions(brokers):
+        return None
+
+    core = make_core(tmp_path)
+    public = fake_broker("Public", trade_fn=trade, holdings_fn=holdings)
+    engine = ExecutionEngine(
+        broker_servers={"Public": InProcessBroker(public, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+    order = Order(
+        action="buy", quantity=1, ticker="KAPA", price=None, brokers=("Public",),
+        accounts={"Robinhood": ["R1"]},
+    )
+    with pytest.raises(OrderRefused) as refused:
+        asyncio.run(
+            propose_orders(
+                [order], engine=engine, init_sessions=init_sessions, dry_run=True,
+                emit=lambda line: None,
+            )
+        )
+
+    assert isinstance(refused.value.cause, AccountTargetError)
+    assert not isinstance(refused.value.cause, UnknownAccountError)
+    assert "not in this order's broker set" in str(refused.value.cause)
+
+
 def test_account_naming_a_broker_outside_broker_flag_is_rejected():
     """Both flags given and disagreeing is an error, not a silent union or drop."""
     engine = FakeEngine()
