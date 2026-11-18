@@ -8,6 +8,7 @@ from enforcement.account_checks import (
     check_reconciliation,
     filter_eligible_accounts,
 )
+from enforcement import safety_settings
 from enforcement.audit_log import AuditEntry, AuditLog
 from enforcement.circuit_breaker import CircuitBreaker
 from enforcement.errors import (
@@ -56,6 +57,7 @@ class EnforcementCore:
 
     @classmethod
     def from_default_paths(cls) -> "EnforcementCore":
+        safety_settings.check_all()
         d = settings.state_dir()
         d.mkdir(parents=True, exist_ok=True)
         return cls(
