@@ -11,6 +11,7 @@ from typing import cast
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from .browser_utils import (
     BrowserBrokerClient,
+    headless_from_env,
     create_browser,
     get_page_url,
     get_page_title,
@@ -1077,7 +1078,7 @@ async def get_wellsfargo_session():
     client = WellsFargoClient(
         username=os.getenv("WELLSFARGO_USER"),
         password=os.getenv("WELLSFARGO_PASS"),
-        headless=os.getenv("HEADLESS", "false").lower() == "true",
+        headless=headless_from_env(default=False),
     )
     broker_event("✓ Wells Fargo credentials loaded", logger=logger)
     return {"client": client}

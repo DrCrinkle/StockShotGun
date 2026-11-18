@@ -260,8 +260,7 @@ async def _sofi_authenticate(session_info):
     collector = _CookieCollector()
 
     try:
-        headless = os.getenv("HEADLESS", "true").lower() == "true"
-        browser = await create_browser(headless=headless)
+        browser = await create_browser()
 
         # Try to load existing cookies
         try:

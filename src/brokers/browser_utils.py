@@ -9,6 +9,12 @@ from zendriver import Browser
 
 logger = logging.getLogger(__name__)
 
+def headless_from_env(default: bool) -> bool:
+    """HEADLESS=true/false; unset uses the broker's default (headed where CAPTCHAs are common)."""
+    raw = os.getenv("HEADLESS")
+    return default if raw is None else raw.lower() == "true"
+
+
 
 async def create_browser(headless=None, user_agent=None, browser_args=None):
     """Create a zendriver browser instance with standard configuration.
@@ -23,7 +29,7 @@ async def create_browser(headless=None, user_agent=None, browser_args=None):
         Browser instance.
     """
     if headless is None:
-        headless = os.getenv("HEADLESS", "true").lower() == "true"
+        headless = headless_from_env(default=True)
 
     args = list(browser_args or [])
     if user_agent:

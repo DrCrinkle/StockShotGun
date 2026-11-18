@@ -6,7 +6,7 @@ import asyncio
 import logging
 import traceback
 import uuid
-from brokers.browser_utils import BrowserBrokerClient, create_browser, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
+from brokers.browser_utils import BrowserBrokerClient, create_browser, headless_from_env, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
 from brokers.base import broker_event, format_qty
 
 # Chase API base
@@ -971,7 +971,7 @@ async def get_chase_session():
     client = ChaseClient(
         username=os.getenv("CHASE_USER"),
         password=os.getenv("CHASE_PASS"),
-        headless=os.getenv("HEADLESS", "false").lower() == "true",
+        headless=headless_from_env(default=False),
     )
     broker_event("✓ Chase credentials loaded", logger=logger)
     return {"client": client}
