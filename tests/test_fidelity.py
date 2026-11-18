@@ -1101,7 +1101,7 @@ class TestRealRejectionContract:
         return http, asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
     def test_a_200_rejection_is_reported_as_failure_not_success(
-        self, fake_http, seeded_session
+        self, fake_http, seeded_session, capsys
     ):
         http, ok = self._sell(fake_http, self.REJECTION)
         assert ok is False, (
@@ -1109,6 +1109,9 @@ class TestRealRejectionContract:
             "is the exact bug that reported nine unplaced orders as placed."
         )
         assert not http.posts_to("orderStatus"), "a rejection is not re-read as placed"
+        assert "unable to process" in capsys.readouterr().out.lower(), (
+            "the operator must see Fidelity's own rejection text"
+        )
 
     def test_an_unrecognised_place_body_is_ambiguous_not_success(
         self, fake_http, seeded_session
