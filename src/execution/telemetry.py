@@ -18,7 +18,7 @@ Each call to a router method or broker-MCP method emits one JSONL line to
 Token-shaped args (`confirmation_token`, `leg_token`, `proposal_id`,
 `idempotency_key`) are logged as the first 8 chars + ellipsis so a log
 audit can correlate calls without enabling replay. Credential-shaped keys
-in any arg dict are dropped entirely via the same `sanitize_holdings`
+in any arg dict are dropped entirely via `execution.redaction`
 helper the router uses at its MCP boundary (defense in depth).
 
 The log file is one per UTC day. Rotation is filename-driven — no
@@ -34,6 +34,8 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+from execution.redaction import is_credential_key
 from typing import Any, Awaitable, Callable
 
 # Argument keys whose values must be truncated, not logged in full. The
@@ -46,20 +48,6 @@ _TRUNCATE_TOKEN_KEYS = (
     "token",
 )
 
-_CREDENTIAL_KEY_STEMS = (
-    "password",
-    "_secret",
-    "oauth_token",
-    "refresh_token",
-    "access_token",
-    "session_cookie",
-    "session_id",
-    "api_key",
-    "bearer_token",
-    "mfa_code",
-    "otp_code",
-    "cookie",
-)
 
 
 def _truncate(token: Any) -> str:
@@ -75,7 +63,7 @@ def _redact(value: Any) -> Any:
         out: dict[Any, Any] = {}
         for k, v in value.items():
             ks = str(k).lower()
-            if any(stem in ks for stem in _CREDENTIAL_KEY_STEMS):
+            if is_credential_key(ks):
                 continue
             if ks in _TRUNCATE_TOKEN_KEYS:
                 out[k] = _truncate(v) if v else v

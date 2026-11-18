@@ -21,6 +21,7 @@ from execution.in_process import (
     build_broker_mcp_spec,
 )
 from execution.ports import BrokerPort
+from execution.redaction import strip_credentials
 from execution.telemetry import logged_tool
 from enforcement import (
     AccountStatusProvider,
@@ -52,41 +53,6 @@ class PermissiveAccountStatusProvider:
 
     def get_observed_qty(self, broker: str, account_id: str, ticker: str) -> float:
         return 0.0
-
-
-_CREDENTIAL_KEY_STEMS = (
-    "password",
-    "_secret",
-    "oauth_token",
-    "refresh_token",
-    "access_token",
-    "session_cookie",
-    "session_id",
-    "api_key",
-    "bearer_token",
-    "mfa_code",
-    "otp_code",
-    "cookie",
-)
-
-
-def sanitize_holdings(payload: Any) -> Any:
-    """Strip credential-shaped keys from broker holdings before they cross the
-    MCP boundary (ISC-16). Recurses into nested dicts; lists are walked. The
-    broker SDK may internally hold credential-shaped fields but the agentic
-    response MUST NOT echo them.
-    """
-    if isinstance(payload, dict):
-        cleaned: dict[Any, Any] = {}
-        for k, v in payload.items():
-            key_str = str(k).lower()
-            if any(stem in key_str for stem in _CREDENTIAL_KEY_STEMS):
-                continue
-            cleaned[k] = sanitize_holdings(v)
-        return cleaned
-    if isinstance(payload, list):
-        return [sanitize_holdings(item) for item in payload]
-    return payload
 
 
 
@@ -1137,7 +1103,7 @@ class ExecutionEngine:
                 # ISC-16: scrub credential-shaped keys from broker SDK payload
                 # before crossing the MCP boundary.
                 per_broker.append(
-                    {"broker": name, "ok": True, "holdings": sanitize_holdings(res)}
+                    {"broker": name, "ok": True, "holdings": strip_credentials(res)}
                 )
         return {"ticker": ticker, "brokers": per_broker}
 
@@ -1564,7 +1530,6 @@ class ExecutionEngine:
 __all__ = [
     "DEFAULT_PLACEHOLDER_ACCOUNT_ID",
     "PermissiveAccountStatusProvider",
-    "sanitize_holdings",
     "load_all_broker_specs",
     "ExecutionEngine",
 ]
