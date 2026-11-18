@@ -44,7 +44,6 @@ import pytest
 from brokers import browser_utils
 from brokers import fidelity
 from brokers import registry
-from brokers.session_manager import session_manager
 
 
 # --- URLs, verbatim from the spec's Evidence section ------------------------
@@ -190,18 +189,6 @@ class BrowserTripwire:
 
 
 @pytest.fixture(autouse=True)
-def restore_session_state():
-    """Keep this module's seeded Fidelity session out of every other module."""
-    saved_sessions = dict(session_manager.sessions)
-    saved_initialized = set(session_manager._initialized)
-    yield
-    session_manager.sessions.clear()
-    session_manager.sessions.update(saved_sessions)
-    session_manager._initialized.clear()
-    session_manager._initialized.update(saved_initialized)
-
-
-@pytest.fixture(autouse=True)
 def no_rate_limit_sleep(monkeypatch):
     """The rate limiter is real plumbing; waiting on it only slows the suite."""
     from brokers import base
@@ -234,12 +221,10 @@ POSITIONS_BODY = json.dumps(
 
 
 @pytest.fixture
-def seeded_session(tmp_path):
-    """Seed ``session_manager`` as if ``get_fidelity_session`` already ran.
+def seeded_session(tmp_path, broker_sessions):
+    """The session ``get_fidelity_session`` would have produced.
 
-    Mirrors ``tests/test_fennel.py``: the already-initialized branch
-    short-circuits, so no test here performs credential or session I/O. The
-    cookie jar and context file are real files under ``tmp_path`` — ``tokens/``
+    No test here performs credential or session I/O. The cookie jar and context file are real files under ``tmp_path`` — ``tokens/``
     is never read or written.
     """
     cookies_path = tmp_path / "fidelity_cookies.pkl"
@@ -282,16 +267,13 @@ def seeded_session(tmp_path):
     )
 
     state = fidelity.FidelitySession(cookies_path=cookies_path, ctx_path=ctx_path)
-    session_key = registry.get("Fidelity").session_key
-    assert session_key == "fidelity"
-    session_manager.sessions[session_key] = {
+    broker_sessions["Fidelity"] = {
         "username": "fake-user",
         "password": "fake-pass",
         "session": state,
         "cookies_path": str(cookies_path),
         "ctx_path": str(ctx_path),
     }
-    session_manager._initialized.add(session_key)
     return state
 
 

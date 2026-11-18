@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,3 +39,19 @@ def _no_live_edgar(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(edgar, "fetch_split_filings", _blocked)
     monkeypatch.setattr(edgar, "resolve_cik", _blocked)
+
+
+@pytest.fixture
+def broker_sessions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The session each broker call receives, keyed by broker name, as if the
+    broker had already logged in. A broker with no entry has no session (the
+    call wrapper skips it). Lifecycle itself is tested in test_session_manager."""
+    from brokers.session_manager import session_manager
+
+    sessions: dict[str, Any] = {}
+
+    async def get_session(broker_name: str) -> Any:
+        return sessions.get(broker_name)
+
+    monkeypatch.setattr(session_manager, "get_session", get_session)
+    return sessions
