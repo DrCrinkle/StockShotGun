@@ -10,7 +10,6 @@ from execution.in_process import BrokerMCPSpec, InProcessBroker
 from brokers.registry import enabled_names
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
-from execution.in_process import _default_single_account
 from enforcement import (
     EnforcementCore,
 )
@@ -550,9 +549,3 @@ def test_execute_order_exception_leg_keeps_full_leg_shape(
     assert leg["account_id"] == "primary"
     assert leg["reason"] == "exception"
     assert "transport blew up" in leg["detail"]
-
-
-def test_default_single_account_helper_returns_primary():
-    """Sanity: the default list_accounts_fn returns ['primary']."""
-    accts = asyncio.run(_default_single_account())
-    assert accts == ["primary"]

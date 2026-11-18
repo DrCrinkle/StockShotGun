@@ -26,12 +26,14 @@ def test_unattended_ask_raises_with_the_prompt():
 
 def test_unattended_also_guards_sdk_input_calls():
     """Broker SDKs call input() themselves (robin_stocks MFA); unattended runs
-    must refuse those too rather than block on stdin."""
+    must refuse those too rather than block on stdin, and attended runs get
+    the real input() back."""
+    console_input = builtins.input
     interaction.set_unattended(True)
     with pytest.raises(interaction.InteractionRequired):
         builtins.input("SDK prompt: ")
     interaction.set_unattended(False)
-    assert builtins.input is interaction._console_input
+    assert builtins.input is console_input
 
 
 def test_installed_handler_answers():

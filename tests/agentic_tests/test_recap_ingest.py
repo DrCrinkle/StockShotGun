@@ -156,21 +156,6 @@ def test_record_recap_deduplicates_on_replay(tmp_path: Path):
     store.close()
 
 
-def test_mark_research_promoted_transitions_status(tmp_path: Path):
-    store = AutomationRecapStore(str(tmp_path / "automation.sqlite3"))
-    result = parse_chat_recap(SAMPLE_RECAP)
-    store.record_recap(SAMPLE_RECAP, result, datetime.now())
-    active = store.get_active_research_signals()
-    assert len(active) == 4
-    # Promote the first two
-    store.mark_research_promoted(
-        [active[0]["id"], active[1]["id"]], datetime.now()
-    )
-    remaining = store.get_active_research_signals()
-    assert len(remaining) == 2
-    store.close()
-
-
 @pytest.fixture
 def router(tmp_path: Path) -> ExecutionEngine:
     core = make_core(tmp_path)

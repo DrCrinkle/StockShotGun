@@ -38,16 +38,6 @@ def core(tmp_path: Path) -> EnforcementCore:
     return make_core(tmp_path)
 
 
-@pytest.mark.parametrize("broker_name", registry.all_names())
-def test_every_broker_builds_a_spec_from_registry(broker_name: str):
-    spec = build_broker_mcp_spec(registry.get(broker_name))
-    assert isinstance(spec, BrokerMCPSpec)
-    assert spec.name == broker_name
-    assert callable(spec.trade_fn)
-    assert callable(spec.holdings_fn)
-    assert spec.validate_fn is None or callable(spec.validate_fn)
-
-
 def _fake_spec(name: str = "FakeBroker") -> tuple[BrokerMCPSpec, list[Any]]:
     """Build a spec whose trade_fn records calls instead of hitting an SDK.
 

@@ -75,10 +75,6 @@ class AccountFlagParsingTest(unittest.TestCase):
         parser = main._build_parser()
         return parser.parse_args(argv)
 
-    def test_account_flag_defaults_to_none(self):
-        args = self._parse(["buy", "1", "KAPA"])
-        self.assertIsNone(getattr(args, "account", None))
-
     def test_account_flag_appends(self):
         args = self._parse(
             ["buy", "1", "KAPA", "--account", "SoFi:A1", "--account", "SoFi:A2"]

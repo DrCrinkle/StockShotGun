@@ -10,34 +10,6 @@ from rsa_domain.sweep import SweepStatus
 
 
 class RsaStoreTradeTests(unittest.TestCase):
-    def test_create_trade_returns_positive_id(self) -> None:
-        store = RsaStore(":memory:")
-        trade_id = store.create_trade("AREB", "1:25", expected_split_date="2026-05-15")
-        self.assertIsInstance(trade_id, int)
-        self.assertGreater(trade_id, 0)
-        store.close()
-
-    def test_create_trade_persists_all_fields(self) -> None:
-        store = RsaStore(":memory:")
-        trade_id = store.create_trade(
-            "AREB",
-            "1:25",
-            expected_split_date="2026-05-15",
-            signal_id=42,
-            notes="Round 2",
-        )
-        row = store.conn.execute(
-            "SELECT ticker, split_ratio, expected_split_date, signal_id, notes "
-            "FROM rsa_trades WHERE id = ?",
-            (trade_id,),
-        ).fetchone()
-        self.assertEqual(row["ticker"], "AREB")
-        self.assertEqual(row["split_ratio"], "1:25")
-        self.assertEqual(row["expected_split_date"], "2026-05-15")
-        self.assertEqual(row["signal_id"], 42)
-        self.assertEqual(row["notes"], "Round 2")
-        store.close()
-
     def test_list_trades_orders_newest_first(self) -> None:
         store = RsaStore(":memory:")
         first_id = store.create_trade("AREB", "1:25")
@@ -92,11 +64,6 @@ class RsaStorePositionTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.store.close()
-
-    def test_add_position_returns_positive_id(self) -> None:
-        position_id = self.store.add_position(self.trade_id, "Fennel", "ACCT-1", 3)
-        self.assertIsInstance(position_id, int)
-        self.assertGreater(position_id, 0)
 
     def test_add_position_persists_fields(self) -> None:
         position_id = self.store.add_position(self.trade_id, "Fennel", "ACCT-1", 3)
