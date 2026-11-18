@@ -12,6 +12,8 @@ from typing import Any, Protocol
 from rsa_domain.dates import next_on_or_after, parse_mmdd
 from rsa_domain.ratio import find_ratio, parse_ratio
 
+# Broker nicknames used in chat recaps -> registry names (a test holds the
+# values to `brokers.registry.enabled_names()`).
 BROKER_ALIAS_MAP = {
     "rh": "Robinhood",
     "robinhood": "Robinhood",

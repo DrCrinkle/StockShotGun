@@ -8,7 +8,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from brokers import registry  # noqa: E402
 from rsa_domain.ratio import parse_ratio  # noqa: E402
+from rsa_domain.recap import BROKER_ALIAS_MAP  # noqa: E402
 from rsa_domain.service import sweep_ticker  # noqa: E402
 from rsa_domain.sweep import (  # noqa: E402
     BROKER_PROFILES,
@@ -30,22 +32,16 @@ class SweepLogicTests(unittest.TestCase):
         self.assertEqual(classify_holding(1, 1, 1), SweepStatus.AMBIGUOUS)
         self.assertEqual(classify_holding(1, 3, 1), SweepStatus.SHARE_ARRIVED)
 
-    def test_all_project_brokers_have_profiles(self) -> None:
-        expected_brokers = {
-            "Robinhood",
-            "Tradier",
-            "TastyTrade",
-            "Public",
-            "Firstrade",
-            "Fennel",
-            "Schwab",
-            "BBAE",
-            "SoFi",
-            "Webull",
-            "WellsFargo",
-            "Chase",
-        }
-        self.assertEqual(set(BROKER_PROFILES), expected_brokers)
+    def test_every_registry_broker_has_a_profile_and_no_other_name_does(self) -> None:
+        # A broker added to the registry without a profile used to fall to
+        # UNKNOWN_PROFILE silently (Fidelity did), and a renamed broker would
+        # keep a dead key. The registry is the source of names (ADR 0004).
+        self.assertEqual(set(BROKER_PROFILES), set(registry.enabled_names()))
+
+    def test_recap_broker_aliases_name_registry_brokers(self) -> None:
+        # The recap's "stocks back" lines name brokers by nickname; each alias
+        # must resolve to a registry name, and every broker must be reachable.
+        self.assertEqual(set(BROKER_ALIAS_MAP.values()), set(registry.enabled_names()))
 
 
 def _sweep(holdings_fn, broker="Fennel", pre_qty=3, brokers=None):

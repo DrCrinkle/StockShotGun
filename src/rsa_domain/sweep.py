@@ -43,6 +43,13 @@ class BrokerSplitProfile:
     notes: str
 
 
+UNKNOWN_PROFILE = BrokerSplitProfile(
+    "unknown", 20, False, False, False, False, "No split profile configured"
+)
+
+# RSA tuning per broker, keyed by registry name (a test holds the key set to
+# `brokers.registry.enabled_names()`). Clearing tiers are described in
+# plugin/skills/rsa-operator/references/broker-settlement.md.
 BROKER_PROFILES: dict[str, BrokerSplitProfile] = {
     "Robinhood": BrokerSplitProfile(
         "self",
@@ -98,11 +105,10 @@ BROKER_PROFILES: dict[str, BrokerSplitProfile] = {
     "Tradier": BrokerSplitProfile(
         "rqd", 20, False, False, False, False, "$0.75 reorg fee"
     ),
+    # Not characterised yet: broker-settlement.md has no tier for it.
+    "Fidelity": UNKNOWN_PROFILE,
 }
 
-UNKNOWN_PROFILE = BrokerSplitProfile(
-    "unknown", 20, False, False, False, False, "No split profile configured"
-)
 
 
 def profile_for(broker: str) -> BrokerSplitProfile:
