@@ -291,6 +291,10 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
   - ISC-15: `--dry-run`/`--mock-brokers` with no command refuse to open the live-order TUI; the `DRY_RUN` env shortcut in Chase/Wells Fargo (counted unplaced legs as success) is gone.
   - `sell_arrived` on an account-blind broker sells one blind leg when every arrived position and every account read holds the same quantity, else refuses with a reason (before, every leg was refused at execute). Known limit: an account holding none of the ticker still receives the blind sell order.
   - Tests blank every broker credential, so none can reach a live broker (one briefly did, read-only).
+- **2026-11-18 — Untangle round 3 (after a third independent audit).** Fixes touching criteria here:
+  - ISC-43: a dry-run leg no longer touches the circuit breaker. Recording it as a success reset a failing broker's error streak, so a rehearsal between real failures kept the breaker from tripping (its audit row is still written).
+  - ISC-46 / ISC-18: the agent CLI (`python -m agentic.cli`) runs the one order-submission flow too: `propose` runs pre-flight, `execute` writes the RSA ledger for a placed buy (`--split-ratio`, else a staged signal), and exit codes follow `cli_runtime.ExitCode` (partial failure 5, rejection 6, gate refusal 2, unexpected error 10; it exited 0 on partial failure and reported crashes as refusals). The static invariant that only `orders/submission.py` calls `propose_order`/`execute_order` now covers it. The entries above naming `main.py::_run_batch_from_file` / `_run_automate_from_recap` are history; those handlers are now `cli/batch.run_batch` / `cli/automate.run_automate`.
+  - `scripts/backfill_rsa_ledger.py` works again (it called APIs removed earlier in the refactor) and writes through `RsaService.record_trade`.
 
 ## Changelog
 

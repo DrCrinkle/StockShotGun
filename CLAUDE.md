@@ -53,12 +53,12 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 - Every surface — CLI (`trade`/`batch`/`automate`), TUI, and the agentic/MCP router — is a thin adapter over this one engine
 - Core API: `propose_order(...)` → `execute_order(proposal_id, ...)` (two-phase propose/execute), plus `validate_targets(...)` for pre-flight broker validation (the engine holds each broker's validate fn itself) and `read_holdings(...)`
 - The engine executes orders and knows nothing of the RSA ledger, the signal calendars or EDGAR; the RSA and signal MCP tools live in `src/agentic/router/rsa_tools.py` over `src/rsa_domain/service.py`
-- CLI and TUI never call propose/execute directly: `src/orders/submission.py` (`submit_orders`) is the one order-submission flow — sessions, pre-flight, propose every order, execute, RSA ledger write for each placed buy — returning a typed `Submission` each surface only renders. `cli/common.submit` adapts it for the CLI; the process's one engine is `orders/shared_engine.get_engine()`; handlers take an optional `Brokerage` (engine + session initializer) so tests inject `tests/engine_fake.FakeEngine`
+- CLI, TUI and the agent CLI (`agentic/cli.py`) never call propose/execute directly: `src/orders/submission.py` (`submit_orders`) is the one order-submission flow — sessions, pre-flight, propose every order, execute, RSA ledger write for each placed buy — returning a typed `Submission` each surface only renders. `cli/common.submit` adapts it for the CLI; the process's one engine is `orders/shared_engine.get_engine()`; handlers take an optional `Brokerage` (engine + session initializer) so tests inject `tests/engine_fake.FakeEngine`. The agent CLI runs it in its two steps: `propose_orders` for `propose`, `execute_stored_proposal` for `execute` (which may run in another process and still writes the ledger for a placed buy), `submit_orders` for `dry-run`; its exit codes follow `cli_runtime.ExitCode`
 - Full history and rationale: `docs/adr/0006-execution-engine-as-core.md` (Accepted)
 
 **src/orders/** - The order-submission flow and its engine singleton
-- `submission.py` - `submit_orders`, `Order`, `Submission`, `OrderRefused`, and the RSA ledger write for placed buys
-- `shared_engine.py` - `get_engine()`, built on first use
+- `submission.py` - `submit_orders` (= `propose_orders` + `execute_proposed`), `execute_stored_proposal`, `Order`, `Submission`, `OrderRefused`, the typed-result renderers (`render_execution_result`, `tally`) and the RSA ledger write for placed buys
+- `shared_engine.py` - `get_engine()`, built on first use, and the live session hooks `init_live_sessions` / `shutdown_sessions`
 - `rsa_reader.py` - `ledger_reader`, the RSA domain's holdings reader over an engine
 
 **src/rsa_domain/** - The reverse-split-arbitrage domain, over one SQLite file
