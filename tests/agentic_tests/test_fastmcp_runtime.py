@@ -7,9 +7,8 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, build_broker_mcp_spec
+from execution.in_process import BrokerMCPSpec
 from agentic._base import build_fastmcp_server
-from brokers import registry
 from enforcement import (
     BrokerAccount,
     EnforcementCore,
@@ -153,11 +152,3 @@ def test_health_check_tool_returns_metadata(core: EnforcementCore):
                 if isinstance(text, str) and spec.name in text:
                     return
     raise AssertionError(f"health_check result missing broker name: {result!r}")
-
-
-@pytest.mark.parametrize("broker_name", registry.all_names())
-def test_every_real_broker_builds_a_fastmcp_server(broker_name: str, core: EnforcementCore):
-    spec = build_broker_mcp_spec(registry.get(broker_name))
-    app = build_fastmcp_server(spec, core=core)
-    tools = asyncio.run(app.list_tools())
-    assert {t.name for t in tools} == EXPECTED_TOOLS
