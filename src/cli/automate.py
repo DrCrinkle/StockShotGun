@@ -348,6 +348,8 @@ async def _automate(
     runs: list[_SourceRun] = []
     orders: list[Order] = []
     order_runs: list[_SourceRun] = []  # index-aligned with `orders`
+    # Bound with the brokerage below; an order exists only once it is.
+    scoped: Scoped
 
     def close(run: _SourceRun) -> None:
         if run.closed or rehearsal or not run.closable():
@@ -360,6 +362,7 @@ async def _automate(
 
     if selections:
         brokerage = brokerage or await brokerage_for(context)
+        scoped = brokerage.engine.account_scoped
         configured = await brokerage.configured(
             sorted({b for *_, brokers in selections for b in brokers})
         )
@@ -392,9 +395,7 @@ async def _automate(
                 messages(f"⚠ {run.label}: no configured broker to send it to; still pending")
 
             if kind == "buy":
-                planned = _plan_buy(
-                    run, attempt, max(1, args.default_qty), brokerage.engine.account_scoped
-                )
+                planned = _plan_buy(run, attempt, max(1, args.default_qty), scoped)
             elif attempt:
                 # A dry run reads real holdings, so the rehearsal sells what
                 # the live run would.
@@ -416,9 +417,8 @@ async def _automate(
         placed nothing."""
         if rehearsal or outcome.rejected:
             return
-        assert brokerage is not None  # an order executed, so a brokerage ran it
         run = order_runs[outcome.index]
-        states = _record_outcome(run, outcome, brokerage.engine.account_scoped)
+        states = _record_outcome(run, outcome, scoped)
         rsa.set_target_states(run.kind, run.source_id, states, now)
         close(run)
 

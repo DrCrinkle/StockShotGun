@@ -26,7 +26,7 @@ from brokers.accounts import is_blind
 from brokers import holdings as holdings_reader
 from rsa_domain.dates import split_date_iso
 from rsa_domain.ledger import LedgerTrade, RsaStore
-from rsa_domain.ratio import SplitRatio, parse_ratio
+from rsa_domain.ratio import SplitRatio, canonical_ratio, parse_ratio
 from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_recap
 from rsa_domain.signals import edgar, finra, nasdaq
 from rsa_domain.model import CalendarSignal, SplitFiling
@@ -438,9 +438,10 @@ class RsaService:
 
         with self._ledger() as ledger:
             for existing in ledger.load_trades():
+                # Compared as splits, not text: "1 : 20" and "1:20" are one.
                 if (
                     existing.ticker != ticker
-                    or existing.split_ratio != split_ratio
+                    or canonical_ratio(existing.split_ratio) != canonical_ratio(split_ratio)
                     or not existing.is_open
                 ):
                     continue

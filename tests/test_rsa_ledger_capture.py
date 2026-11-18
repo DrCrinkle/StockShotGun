@@ -127,6 +127,18 @@ def test_a_duplicate_buy_is_refused_and_said(tmp_path):
     assert len(_trades(db)) == 1
 
 
+def test_a_duplicate_under_another_spelling_of_the_ratio_is_refused(tmp_path):
+    """Buy signals store a ratio in lowest terms since round 7, so a buy
+    recorded as "1 : 100" before the migration and retried after it arrives
+    as "1:100": the same split, and still a duplicate."""
+    db = str(tmp_path / "automation.sqlite3")
+    _record(db, _outcome(split_ratio="1 : 100"))
+    messages = _record(db, _outcome(split_ratio="1:100"))
+
+    assert any("not added to the RSA ledger: duplicate" in m for m in messages)
+    assert len(_trades(db)) == 1
+
+
 def _seed_buy(db, ticker, target, ratio, key):
     store = AutomationRecapStore(str(db))
     store.conn.execute(
