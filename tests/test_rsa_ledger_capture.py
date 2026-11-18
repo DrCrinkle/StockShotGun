@@ -9,7 +9,6 @@ fills (2026-08-28).
 import asyncio
 from datetime import date, datetime
 
-
 from cli.common import capture_rsa_trade
 from rsa_domain.recap import AutomationRecapStore
 from rsa_domain.service import RsaService

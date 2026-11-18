@@ -11,7 +11,8 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from rsa_domain.recap import AutomationRecapStore, parse_chat_recap  # type: ignore[import-untyped]
+from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
+from rsa_domain.service import RsaService  # type: ignore[import-untyped]
 from brokers import session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
@@ -48,21 +49,18 @@ async def _run_automate_from_recap(args, parser, context):
             details={"recap_file": args.recap_file},
         ) from exc
 
-    upcoming, stock_back = parse_chat_recap(recap_text)
+    now = datetime.now()
+    try:
+        today_date = in_year(args.today_mmdd, now.year) if args.today_mmdd else now.date()
+    except ValueError as exc:
+        _raise_parser_error(
+            parser, f"today override must be an MM/DD date this year: {exc}", context
+        )
+    today_mmdd = today_date.strftime("%m/%d")
+    _, ingestion = RsaService(store_path(args)).ingest_recap(recap_text, now)
     store = AutomationRecapStore(store_path(args))
 
     try:
-        now = datetime.now()
-        try:
-            today_date = (
-                in_year(args.today_mmdd, now.year) if args.today_mmdd else now.date()
-            )
-        except ValueError as exc:
-            _raise_parser_error(
-                parser, f"today override must be an MM/DD date this year: {exc}", context
-            )
-        today_mmdd = today_date.strftime("%m/%d")
-        ingestion = store.record_recap(recap_text, upcoming, stock_back, now)
 
         due_buys = store.get_due_buy_signals(today_date)
         pending_sells = store.get_pending_sell_triggers()

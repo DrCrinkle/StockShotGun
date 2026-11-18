@@ -461,35 +461,15 @@ class ExecutionEngine:
 
     @logged_tool(tool="router.recap_ingest")
     async def recap_ingest(self, recap_text: str) -> dict[str, Any]:
-        """Parse a chat recap and persist all four signal tiers to the
-        automation store.
+        """Parse a chat recap and persist all four signal tiers
+        (`RsaService.ingest_recap`, the same path `automate` uses).
 
-        Returns a structured summary: `new_buy` + `new_research` + `new_tba`
-        counts, plus the categorized lists so the agent can act on each
-        tier without a second call. Storage uses the existing
-        `AutomationRecapStore` schema (extended with research_signals +
-        tba_candidates tables in this turn).
-
-        The actionable buy signals (UPCOMING BUYS with date + ratio) flow
-        through `get_due_buy_signals` into the existing automate path on the
-        next scheduled run. The research + TBA tiers are watchlists the
-        agent monitors and promotes (via `mark_research_promoted` /
-        `mark_tba_promoted`) when subsequent recaps move them to UPCOMING.
+        Returns the per-tier counts plus the categorized lists so the agent
+        can act on each tier without a second call. The actionable buy
+        signals (UPCOMING BUYS) flow through `get_due_buy_signals` into the
+        automate path on its next run; research + TBA are watchlists.
         """
-        from datetime import datetime as _dt
-
-        from rsa_domain.recap import (  # type: ignore[import-untyped]
-            AutomationRecapStore,
-            parse_chat_recap_full,
-        )
-
-        result = parse_chat_recap_full(recap_text)
-        store = AutomationRecapStore(self.store_path)
-        try:
-            counts = store.record_recap_extended(recap_text, result, _dt.now())
-        finally:
-            store.close()
-
+        result, counts = self._rsa().ingest_recap(recap_text, datetime.now())
         return {
             "ok": True,
             "counts": counts,

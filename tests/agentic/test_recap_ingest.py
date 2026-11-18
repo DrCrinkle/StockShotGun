@@ -1,4 +1,4 @@
-"""Recap ingest — parse_chat_recap_full extracts all four signal tiers,
+"""Recap ingest — parse_chat_recap extracts all four signal tiers,
 and the router's recap_ingest tool persists them to the automation store.
 """
 
@@ -20,7 +20,6 @@ from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from rsa_domain.recap import (  # type: ignore[import-untyped]
     AutomationRecapStore,
     parse_chat_recap,
-    parse_chat_recap_full,
 )
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
@@ -73,18 +72,8 @@ WETO - 1:10 - delayed
 """
 
 
-def test_legacy_parse_chat_recap_still_returns_two_tuple():
-    """`main.py` unpacks `upcoming, stock_back = parse_chat_recap(text)` —
-    that contract must keep working."""
-    upcoming, stock_back = parse_chat_recap(SAMPLE_RECAP)
-    assert len(upcoming) == 3
-    assert {u.ticker for u in upcoming} == {"RPGL", "ZOOZ", "MNDR"}
-    assert len(stock_back) == 1
-    assert stock_back[0].ticker == "CUPR"
-
-
-def test_parse_chat_recap_full_returns_all_four_tiers():
-    result = parse_chat_recap_full(SAMPLE_RECAP)
+def test_parse_chat_recap_returns_all_four_tiers():
+    result = parse_chat_recap(SAMPLE_RECAP)
     assert len(result.upcoming) == 3
     assert len(result.stock_back) == 1
     assert len(result.research) == 4
@@ -92,7 +81,7 @@ def test_parse_chat_recap_full_returns_all_four_tiers():
 
 
 def test_research_signals_carry_date_and_notes():
-    result = parse_chat_recap_full(SAMPLE_RECAP)
+    result = parse_chat_recap(SAMPLE_RECAP)
     by_ticker = {r.ticker: r for r in result.research}
     assert by_ticker["BIS"].date_mmdd == "05/27"
     assert by_ticker["BIS"].notes == "CIL"
@@ -104,7 +93,7 @@ def test_research_signals_carry_date_and_notes():
 def test_tba_extracts_embedded_ratios():
     """TBA entries like 'ENZN - OTC - 1:100 merger' carry the ratio embedded
     in the notes column — the parser must surface it as `ratio` regardless."""
-    result = parse_chat_recap_full(SAMPLE_RECAP)
+    result = parse_chat_recap(SAMPLE_RECAP)
     by_ticker = {t.ticker: t for t in result.tba}
     assert by_ticker["AREB"].ratio == "1:250"
     assert by_ticker["ENZN"].ratio == "1:100"  # embedded in middle of notes
@@ -121,7 +110,7 @@ def test_tba_extracts_embedded_ratios():
 
 def test_chatter_and_notices_sections_produce_no_signals():
     """Empty CHATTER and meta NOTICES contribute zero signals."""
-    result = parse_chat_recap_full(SAMPLE_RECAP)
+    result = parse_chat_recap(SAMPLE_RECAP)
     all_tickers = (
         {u.ticker for u in result.upcoming}
         | {s.ticker for s in result.stock_back}
@@ -133,10 +122,10 @@ def test_chatter_and_notices_sections_produce_no_signals():
     assert "*" not in {t for t in all_tickers}
 
 
-def test_record_recap_extended_persists_research_and_tba(tmp_path: Path):
+def test_record_recap_persists_research_and_tba(tmp_path: Path):
     store = AutomationRecapStore(str(tmp_path / "automation.sqlite3"))
-    result = parse_chat_recap_full(SAMPLE_RECAP)
-    counts = store.record_recap_extended(SAMPLE_RECAP, result, datetime.now())
+    result = parse_chat_recap(SAMPLE_RECAP)
+    counts = store.record_recap(SAMPLE_RECAP, result, datetime.now())
     assert counts["new_research"] == 4
     assert counts["new_tba"] == 12
 
@@ -151,23 +140,33 @@ def test_record_recap_extended_persists_research_and_tba(tmp_path: Path):
     store.close()
 
 
-def test_record_recap_extended_deduplicates_on_replay(tmp_path: Path):
+def test_record_recap_deduplicates_on_replay(tmp_path: Path):
     """Re-ingesting the same recap must not double-insert signals."""
     store = AutomationRecapStore(str(tmp_path / "automation.sqlite3"))
-    result = parse_chat_recap_full(SAMPLE_RECAP)
-    first = store.record_recap_extended(SAMPLE_RECAP, result, datetime.now())
-    second = store.record_recap_extended(SAMPLE_RECAP, result, datetime.now())
-    assert first["new_research"] == 4
-    assert second["new_research"] == 0  # dedup via signal_key UNIQUE
-    assert first["new_tba"] == 12
-    assert second["new_tba"] == 0
+    result = parse_chat_recap(SAMPLE_RECAP)
+    first = store.record_recap(SAMPLE_RECAP, result, datetime.now())
+    second = store.record_recap(SAMPLE_RECAP, result, datetime.now())
+    assert first == {
+        "new_buy_signals": 3,
+        "new_sell_triggers": 1,
+        "new_research": 4,
+        "new_tba": 12,
+    }
+    # dedup via each table's UNIQUE key; an unchanged stock-back line is not
+    # a new sell trigger
+    assert second == {
+        "new_buy_signals": 0,
+        "new_sell_triggers": 0,
+        "new_research": 0,
+        "new_tba": 0,
+    }
     store.close()
 
 
 def test_mark_research_promoted_transitions_status(tmp_path: Path):
     store = AutomationRecapStore(str(tmp_path / "automation.sqlite3"))
-    result = parse_chat_recap_full(SAMPLE_RECAP)
-    store.record_recap_extended(SAMPLE_RECAP, result, datetime.now())
+    result = parse_chat_recap(SAMPLE_RECAP)
+    store.record_recap(SAMPLE_RECAP, result, datetime.now())
     active = store.get_active_research_signals()
     assert len(active) == 4
     # Promote the first two

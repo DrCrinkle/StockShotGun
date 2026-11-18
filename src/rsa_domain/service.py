@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Any
 
 from rsa_domain.dates import split_date_iso
-from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_recap
 from rsa_domain.signals import edgar, finra, nasdaq
 from rsa_domain.signals.edgar import SplitFiling
 from rsa_domain.signals.nasdaq import CalendarSignal
@@ -104,6 +104,19 @@ class RsaService:
             return None
         ratio, stored_date, signal_id = found
         return SplitTerms(ratio, split_date_iso(stored_date, today), signal_id)
+
+    # --- chat recaps --------------------------------------------------------
+
+    def ingest_recap(
+        self, recap_text: str, now: datetime
+    ) -> tuple[RecapParseResult, dict[str, int]]:
+        """Parse a chat recap and store all four tiers (buys, stock-back sell
+        triggers, research, TBA). Returns the parse and how many rows each
+        tier added; replaying a recap adds none."""
+        result = parse_chat_recap(recap_text)
+        with self._signals() as store:
+            counts = store.record_recap(recap_text, result, now)
+        return result, counts
 
     # --- calendar signals -------------------------------------------------
 
