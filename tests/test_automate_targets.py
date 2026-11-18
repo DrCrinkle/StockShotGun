@@ -165,6 +165,67 @@ def test_a_buy_at_a_scoped_broker_is_retried_only_in_the_account_that_failed(tmp
     assert data["executed_buy_signals"] == [1]
 
 
+def _real_robinhood(tmp_path, accounts, trade_ok):
+    """A real ExecutionEngine over one account-scoped Robinhood whose
+    account list and per-account trade outcome the test sets."""
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import InProcessBroker
+    from harness import fake_broker, make_core
+
+    placed: list[str] = []
+
+    async def trade(side, qty, ticker, price, account_id=None):
+        if trade_ok(account_id):
+            placed.append(account_id)
+            return True
+        return False
+
+    async def holdings(ticker=None):
+        return {}
+
+    async def list_accounts():
+        return list(accounts)
+
+    core = make_core(tmp_path)
+    spec = fake_broker(
+        "Robinhood",
+        trade_fn=trade,
+        holdings_fn=holdings,
+        list_accounts_fn=list_accounts,
+        multi_account=True,
+        account_scoped_trade=True,
+    )
+    engine = ExecutionEngine(
+        broker_servers={"Robinhood": InProcessBroker(spec, core=core)},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+    return engine, placed
+
+
+def test_an_owed_account_the_broker_no_longer_lists_is_released_not_retried_forever(tmp_path):
+    from cli_runtime import CliRuntimeError
+
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    first, placed = _real_robinhood(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
+    _run(tmp_path, db, first, broker=("Robinhood",))
+    assert placed == ["R1"]
+
+    # R2 is gone: naming it is refused before anything executes.
+    second, placed = _real_robinhood(tmp_path / "e2", ["R1"], lambda a: True)
+    with pytest.raises(CliRuntimeError) as refused:
+        _run(tmp_path, db, second, broker=("Robinhood",))
+    assert refused.value.exit_code == ExitCode.INVALID_ARGS
+    assert placed == []
+
+    # The next run neither wedges on R2 nor buys again in R1.
+    third, placed = _real_robinhood(tmp_path / "e3", ["R1"], lambda a: True)
+    _, data = _run(tmp_path, db, third, broker=("Robinhood",))
+    assert placed == []
+    assert data["executed_buy_signals"] == [1]
+
+
 def test_an_unconfigured_broker_is_never_owed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
     _seed_buy(db)
@@ -232,6 +293,27 @@ def test_shares_under_no_account_at_a_scoped_broker_keep_the_trigger_owed(tmp_pa
 
     assert _proposed(engine) == [("sell", 3, ["Public"], None)]
     assert data["executed_sell_triggers"] == []
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+def test_named_accounts_selling_do_not_close_a_broker_that_also_reported_unnamed_shares(tmp_path):
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Robinhood"]')
+    robinhood = {
+        "Robinhood": {
+            "R1": [{"symbol": "KAPA", "quantity": 3}],
+            "primary": [{"symbol": "KAPA", "quantity": 2}],
+        }
+    }
+    first = FakeEngine(holdings=robinhood)
+    _, data = _run(tmp_path, db, first)
+    assert _proposed(first) == [("sell", 3, ["Robinhood"], {"Robinhood": ["R1"]})]
+    assert data["executed_sell_triggers"] == []
+    assert data["still_owed"] == [{"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Robinhood"]}]
+
+    second = FakeEngine(holdings=robinhood)
+    _, data = _run(tmp_path, db, second)
+    assert second.calls_to("propose_order") == []
     assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 

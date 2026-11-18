@@ -155,7 +155,8 @@ async def submit(
             on_executed=on_executed,
         )
     except OrderRefused as refused:
-        raise _refusal_error(refused, len(orders)) from refused.cause
+        # Chained to the refusal itself, so a caller can see which order.
+        raise _refusal_error(refused, len(orders)) from refused
 
     rejected = submission.rejection
     if rejected is not None:

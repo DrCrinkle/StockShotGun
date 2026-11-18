@@ -172,6 +172,8 @@ class SourceTargets:
     brokers: dict[str, str] = field(default_factory=dict)  # broker -> owed|done|released
     placed_accounts: dict[str, set[str]] = field(default_factory=dict)
     failed_accounts: dict[str, set[str]] = field(default_factory=dict)  # never placed
+    # Given up: the broker no longer lists the account. Never sent again.
+    released_accounts: dict[str, set[str]] = field(default_factory=dict)
 
     def owed(self) -> list[str]:
         return [b for b, state in self.brokers.items() if state == "owed"]
@@ -518,8 +520,10 @@ class RsaService:
                 targets.brokers[broker] = state
             elif state == "placed":
                 targets.placed_accounts.setdefault(broker, set()).add(account_id)
-            else:
+            elif state == "failed":
                 targets.failed_accounts.setdefault(broker, set()).add(account_id)
+            else:
+                targets.released_accounts.setdefault(broker, set()).add(account_id)
         return targets
 
     def need_brokers(self, kind: str, source_id: int, brokers: list[str], now: datetime) -> None:

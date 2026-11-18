@@ -48,7 +48,8 @@ from cli.common import (
     store_path,
     submit,
 )
-from orders.submission import Emit, Order, OrderOutcome
+from execution.engine import AccountTargetError
+from orders.submission import Emit, Order, OrderOutcome, OrderRefused
 from rsa_domain.dates import in_year
 
 
@@ -72,6 +73,9 @@ class _SourceRun:
     sent: dict[str, set[str] | None] = field(default_factory=dict)
     # Sell brokers read this run with nothing left to sell.
     nothing_to_sell: set[str] = field(default_factory=set)
+    # Scoped sell brokers that reported shares under no account: whatever
+    # their named accounts sell, the broker is not done.
+    unnamed: set[str] = field(default_factory=set)
     placed_now: dict[str, set[str]] = field(default_factory=dict)
     done_now: set[str] = field(default_factory=set)
     closed: bool = False
@@ -130,6 +134,8 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]
                 placed.add(leg.account_id)
             states.append((broker, leg.account_id, "placed" if leg.ok else "failed", None))
         expected = run.sent[broker]
+        if broker in run.unnamed:
+            continue
         if expected is None:
             if all(leg.ok for leg in legs):
                 run.done_now.add(broker)
@@ -168,16 +174,17 @@ async def _plan_sells(engine: Any, run: _SourceRun, brokers: list[str], say: Emi
             say(f"⚠ Holdings lookup failed for {ticker} on {broker}: {entry.get('error')}; still owed")
             continue
         if _account_scoped(broker):
-            sold = run.targets.placed_accounts.get(broker, set())
+            sold = run.targets.placed_accounts.get(broker, set()) | run.targets.released_accounts.get(
+                broker, set()
+            )
             whole: dict[str, float] = {}
-            unnamed = False
             for account_id, qty in holdings_reader.quantity_by_account(
                 entry["holdings"], ticker
             ).items():
                 if is_blind(account_id):
                     # No account is named, so there is no account to sell in.
                     say(f"⚠ {broker} reported {ticker} under no account; not sold, still owed")
-                    unnamed = True
+                    run.unnamed.add(broker)
                 elif account_id not in sold:
                     whole[account_id] = float(int(qty))
             legs = scoped_sell_legs(whole)
@@ -185,7 +192,7 @@ async def _plan_sells(engine: Any, run: _SourceRun, brokers: list[str], say: Emi
                 orders.append(_sell(ticker, int(qty), broker, {broker: account_ids}))
             if legs:
                 run.sent[broker] = {a for account_ids in legs.values() for a in account_ids}
-            elif not unnamed:
+            elif broker not in run.unnamed:
                 run.nothing_to_sell.add(broker)
             continue
         total = int(holdings_reader.total_quantity(entry["holdings"], ticker))
@@ -239,6 +246,34 @@ def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int) -> list[Order]
             accounts=accounts or None,
         )
     ]
+
+
+def _release_unlisted_accounts(
+    rsa: RsaService,
+    order: Order,
+    orders: list[Order],
+    order_runs: list[_SourceRun],
+    now: datetime,
+    say: Emit,
+) -> None:
+    """A retry named accounts the broker no longer lists, and the engine
+    refused the order before anything executed. Release the accounts that
+    order named, so the next run neither stops on them again nor buys in an
+    account that already placed. Releasing may give up an account that is
+    still listed alongside the missing one: never placing beats a run that
+    can never proceed."""
+    index = next((i for i, o in enumerate(orders) if o is order), None)
+    if index is None or not order.accounts:
+        return
+    run = order_runs[index]
+    released = [
+        (broker, account_id, "released", "no longer listed at the broker")
+        for broker, account_ids in order.accounts.items()
+        for account_id in account_ids
+    ]
+    rsa.set_target_states(run.kind, run.source_id, released, now)
+    for broker, account_id, *_ in released:
+        say(f"⚠ {run.label}: released {broker}:{account_id}, which the broker no longer lists")
 
 
 async def run_automate(
@@ -400,14 +435,24 @@ async def _automate(
         )
 
     assert brokerage is not None  # orders exist only once a brokerage was chosen
-    submission = await submit(
-        orders,
-        brokerage=brokerage,
-        context=context,
-        store_path=rsa.store_path,
-        messages=messages,
-        on_executed=record,
-    )
+    try:
+        submission = await submit(
+            orders,
+            brokerage=brokerage,
+            context=context,
+            store_path=rsa.store_path,
+            messages=messages,
+            on_executed=record,
+        )
+    except CliRuntimeError as error:
+        refused = error.__cause__
+        if (
+            not rehearsal
+            and isinstance(refused, OrderRefused)
+            and isinstance(refused.cause, AccountTargetError)
+        ):
+            _release_unlisted_accounts(rsa, refused.order, orders, order_runs, now, messages)
+        raise
     validation_skipped = [s.as_dict() for s in submission.validation_skipped]
     # Skips are counted, not listed in the per-order statuses.
     exit_code, results = render_submission(submission, context, nothing_proposed=None)
