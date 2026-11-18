@@ -132,13 +132,6 @@ def _validate_batch_orders(file_path):
 
 
 async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | None = None):
-    if args.action not in (None, "buy", "sell"):
-        _raise_parser_error(
-            parser,
-            f"--from-file runs a batch of buy/sell orders; it cannot be combined with {args.action}",
-            context,
-        )
-
     orders, brokers_to_use = _validate_batch_orders(args.from_file)
     if args.broker:
         brokers_to_use = check_brokers(args.broker, parser, context)

@@ -1,15 +1,16 @@
 import argparse
 import asyncio
 import contextlib
-import io
 import json
 import sys
 import warnings
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
-from setup import setup  # type: ignore[import-untyped]
+
 import interaction
 from enforcement import GateError  # type: ignore[import-untyped]
-from brokers import registry, session_manager  # type: ignore[import-untyped]
+from brokers import session_manager  # type: ignore[import-untyped]
 
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
@@ -18,8 +19,10 @@ from cli_runtime import (  # type: ignore[import-untyped]
     build_response_envelope,
 )
 
-from cli.common import _raise_parser_error, check_brokers
+from cli.common import _raise_parser_error
 from cli.automate import _run_automate_from_recap
+from cli.credentials import run_fidelity_login, run_setup, run_webull_token
+from cli.health import run_health
 from cli.signals import _run_signals
 from cli.status import _run_status
 from cli.sweep import _run_sweep
@@ -47,11 +50,7 @@ def _extract_option_value(argv, option_name):
 
 
 def _extract_action_from_argv(argv):
-    known_actions = set(_build_parser().action_names)
-    for token in argv:
-        if token in known_actions:
-            return token
-    return None
+    return next((token for token in argv if token in COMMANDS), None)
 
 
 class RuntimeArgumentParser(argparse.ArgumentParser):
@@ -131,38 +130,162 @@ def _emit_log_event(context, level, event, details=None):
         print(serialized, file=sys.stderr)
 
 
-#: The commands whose handler reads `args.account`. This one table decides
-#: both which subparsers declare `--account` (`_build_parser`) and which
-#: paths `_reject_unhonored_account` lets it through on; every other command
-#: refuses it rather than accept and drop it.
-_ACCOUNT_AWARE_ACTIONS = ("buy", "sell")
+Handler = Callable[[Any, Any, Any], Awaitable[tuple[ExitCode, dict[str, Any]]]]
+
+
+def _trade_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("quantity", type=int, help="Quantity to trade")
+    parser.add_argument("ticker", help="Ticker symbol")
+    parser.add_argument("price", nargs="?", type=float, help="Price for limit order (optional)")
+
+
+def _holdings_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("ticker", nargs="?", help="Ticker symbol")
+
+
+def _sweep_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "ticker",
+        nargs="?",
+        default=None,
+        help="Ticker symbol to sweep (required unless --from-trade is used)",
+    )
+    parser.add_argument(
+        "--ratio",
+        default=None,
+        help="Reverse split ratio in N:D format, for example 1:25 (required unless --from-trade)",
+    )
+    parser.add_argument(
+        "--pre-qty", type=int, default=1, help="Pre-split shares purchased per broker/account"
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Include ambiguous positions in the sellable result set",
+    )
+    parser.add_argument(
+        "--from-trade",
+        type=int,
+        default=None,
+        help="Load ticker, ratio, expected_split_date, and per-broker positions from rsa_trades by id",
+    )
+
+
+def _signals_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "signals_action",
+        choices=["scan", "list"],
+        help="scan: poll the calendar and persist; list: read staged signals",
+    )
+    parser.add_argument(
+        "--status",
+        default=None,
+        choices=["new", "promoted", "dismissed", "expired"],
+        help="Filter listed signals by status (new, promoted, dismissed, expired)",
+    )
+
+
+def _no_args(parser: argparse.ArgumentParser) -> None:
+    return None
+
+
+@dataclass(frozen=True)
+class Command:
+    """One subcommand: its parser, its handler, and the policies dispatch
+    applies to it. The parser, `run_cli`, the `--account` guard, the
+    `--from-file` check and the `--non-interactive` refusal all read this."""
+
+    name: str
+    help: str
+    run: Handler
+    add_args: Callable[[argparse.ArgumentParser], None] = _no_args
+    description: str | None = None
+    honors_account: bool = False  # reads `--account`
+    accepts_from_file: bool = False  # may be combined with `--from-file` (batch)
+    # Why the command needs a human; set means `--non-interactive` refuses it.
+    interactive_only: str | None = None
+
+
+COMMANDS: dict[str, Command] = {
+    c.name: c
+    for c in (
+        *(
+            Command(
+                action,
+                f"{action.capitalize()} across selected brokers",
+                run_trade,
+                _trade_args,
+                honors_account=True,
+                accepts_from_file=True,
+            )
+            for action in ("buy", "sell")
+        ),
+        Command(
+            "setup",
+            "Configure broker credentials",
+            run_setup,
+            interactive_only="interactive input",
+        ),
+        Command(
+            "webull-token",
+            "Create and verify the Webull OpenAPI trade token",
+            run_webull_token,
+            interactive_only="interactive verification in the Webull app",
+        ),
+        Command(
+            "fidelity-login",
+            "Interactively sign in to Fidelity and save the browser session",
+            run_fidelity_login,
+            description=(
+                "One-time interactive Fidelity login. Opens a real (headed) browser so "
+                "you can enter your username, password, and MFA challenge by hand, then "
+                "saves the resulting cookie jar. Every later Fidelity call reuses that "
+                "saved session headlessly; re-run this command when the session expires. "
+                "Needs a graphical session -- on a headless shell, export DISPLAY and "
+                "XAUTHORITY for the logged-in desktop session before running it."
+            ),
+            interactive_only="interactive sign-in in a headed browser",
+        ),
+        Command("holdings", "Fetch holdings for one broker", run_holdings, _holdings_args),
+        Command("health", "Check broker configuration health", run_health),
+        Command("automate", "Run automation from recap state", _run_automate_from_recap),
+        Command(
+            "sweep", "Detect post-reverse-split shares across brokers", _run_sweep, _sweep_args
+        ),
+        Command(
+            "signals",
+            "Scan/list reverse-split signals from the Nasdaq calendar",
+            _run_signals,
+            _signals_args,
+        ),
+        Command(
+            "status", "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)", _run_status
+        ),
+    )
+}
 
 
 def _reject_unhonored_account(args) -> None:
     """Refuse `--account` on any path that does not honor it.
 
-    Only the `_ACCOUNT_AWARE_ACTIONS` subparsers declare `--account`, so
-    argparse rejects it after any other subcommand. This catches what argparse
-    cannot see: `--from-file` batch (which outranks even a `buy` action in
-    `run_cli`'s dispatch, so `buy --from-file` is batch, not a trade), the
-    interactive TUI, and an `--account` typed BEFORE the subcommand. Batch is
-    a real-money path that would otherwise take an account scope and place
-    estate-wide anyway. `main` calls it before choosing between the TUI and
-    `run_cli`, so every entry point passes through it. Wiring `--account`
-    into batch/automate is a feature, not this guard.
+    Only the commands that honor it declare `--account`, so argparse rejects
+    it after any other subcommand. This catches what argparse cannot see:
+    `--from-file` batch (which outranks even a `buy` action in `run_cli`'s
+    dispatch, so `buy --from-file` is batch, not a trade), the interactive
+    TUI, and an `--account` typed BEFORE the subcommand. `main` calls it
+    before choosing between the TUI and `run_cli`, so every entry point
+    passes through it.
     """
     if not getattr(args, "account", None):
         return
-    if args.action in _ACCOUNT_AWARE_ACTIONS and not args.from_file:
+    command = COMMANDS.get(args.action)
+    if command is not None and command.honors_account and not args.from_file:
         return
-    where = (
-        "batch (--from-file)"
-        if args.from_file
-        else (args.action or "the interactive TUI")
-    )
+    where = "batch (--from-file)" if args.from_file else (args.action or "the interactive TUI")
+    honored = " and ".join(c.name for c in COMMANDS.values() if c.honors_account)
     raise CliRuntimeError(
-        f"--account is not supported by {where}; it is honored only by buy and "
-        "sell. Re-run without it, or place the scoped order with "
+        f"--account is not supported by {where}; it is honored only by {honored}. "
+        "Re-run without it, or place the scoped order with "
         "`./stockshotgun buy|sell ... --account Broker:account_id`.",
         ExitCode.INVALID_ARGS,
         details={"action": args.action, "account": args.account},
@@ -170,184 +293,24 @@ def _reject_unhonored_account(args) -> None:
 
 
 async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
+    command = COMMANDS.get(args.action)
     if args.from_file:
+        if command is not None and not command.accepts_from_file:
+            _raise_parser_error(
+                parser,
+                f"--from-file runs a batch of buy/sell orders; it cannot be combined with {args.action}",
+                context,
+            )
         return await _run_batch_from_file(args, parser, context)
-
-    if args.action == "automate":
-        return await _run_automate_from_recap(args, parser, context)
-
-    if args.action == "sweep":
-        return await _run_sweep(args, parser, context)
-
-    if args.action == "signals":
-        return await _run_signals(args, parser, context)
-
-    if args.action == "status":
-        return await _run_status(args, parser, context)
-
-    if args.action == "webull-token":
-        if context.non_interactive:
-            raise CliRuntimeError(
-                "webull-token requires interactive verification in the Webull app; "
-                "rerun without --non-interactive",
-                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
-            )
-
-        from brokers.webull import ensure_all_tokens
-
-        results = await ensure_all_tokens(interactive=True)
-        if not results:
-            raise CliRuntimeError(
-                "No Webull credentials configured",
-                ExitCode.CONFIG_CREDENTIAL_MISSING,
-            )
-
-        verified = [name for name, ok in results.items() if ok]
-        failed = [name for name, ok in results.items() if not ok]
-        if not verified:
-            raise CliRuntimeError(
-                f"Webull trade token was not verified for: {', '.join(failed)}",
-                ExitCode.AUTH_SESSION_FAILURE,
-            )
-        if failed:
-            print(f"⚠️  Not verified: {', '.join(failed)}")
-        return ExitCode.SUCCESS, {
-            "message": f"Webull trade token verified for: {', '.join(verified)}",
-            "verified": verified,
-            "failed": failed,
-        }
-
-    if args.action == "fidelity-login":
-        if context.non_interactive:
-            raise CliRuntimeError(
-                "fidelity-login requires interactive sign-in in a headed browser; "
-                "rerun without --non-interactive",
-                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
-            )
-
-        from brokers.fidelity import fidelity_interactive_login
-
-        logged_in = await fidelity_interactive_login(headless=False)
-        if not logged_in:
-            raise CliRuntimeError(
-                "Fidelity interactive login did not complete; no session was saved",
-                ExitCode.AUTH_SESSION_FAILURE,
-            )
-        return ExitCode.SUCCESS, {
-            "message": "Fidelity session saved; later runs reuse it headlessly",
-        }
-
-    if args.action == "setup":
-        if context.non_interactive:
-            raise CliRuntimeError(
-                "setup requires interactive input; rerun without --non-interactive",
-                ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
-            )
-
-        check_brokers(args.broker or [], parser, context, among=registry.all_names())
-
-        setup_logs = []
-        if context.output_format == "json":
-            setup_out = io.StringIO()
-            with contextlib.redirect_stdout(setup_out):
-                setup(broker_filter=args.broker)
-            setup_logs = [
-                line for line in setup_out.getvalue().splitlines() if line.strip()
-            ]
-        else:
-            setup(broker_filter=args.broker)
-            print(
-                "Credentials setup complete. Please rerun the script with trade details."
-            )
-
-        return ExitCode.SUCCESS, {
-            "message": "Credentials setup complete. Please rerun the script with trade details.",
-            "logs": setup_logs,
-        }
-
-    if args.action == "health":
-        brokers_to_check = (
-            check_brokers(args.broker, parser, context, among=registry.all_names())
-            if args.broker
-            else registry.enabled_names()
+    if command is None:
+        raise CliRuntimeError("An action is required", ExitCode.INVALID_ARGS)
+    if command.interactive_only and context.non_interactive:
+        raise CliRuntimeError(
+            f"{command.name} requires {command.interactive_only}; "
+            "rerun without --non-interactive",
+            ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
         )
-        enabled = set(registry.enabled_names())
-
-        broker_health: list[dict[str, Any]] = []
-        summaries: dict[str, list[str]] = {}
-        ready_count = 0
-        for broker_name in brokers_to_check:
-            missing_env_vars = registry.BROKERS[broker_name].missing_credentials()
-            credentials_present = not missing_env_vars
-            broker_details: dict[str, Any] = {}
-
-            session_key = registry.BROKERS[broker_name].session_key
-            session_initialized = bool(
-                session_key and session_manager.sessions.get(session_key) is not None
-            )
-            # Every enabled spec names a trade and a holdings fn.
-            has_trade = has_holdings = broker_name in enabled
-            ready = credentials_present and has_trade
-
-            summary_lines: list[str] = []
-            probe = registry.resolve_health(broker_name)
-            if probe and credentials_present:
-                probe_ready, broker_details, summary_lines = await probe(
-                    mock=context.mock_brokers
-                )
-                ready = ready and probe_ready
-            summaries[broker_name] = summary_lines
-
-            if context.mock_brokers:
-                missing_env_vars = []
-                credentials_present = True
-                session_initialized = True
-                ready = True
-            if ready:
-                ready_count += 1
-
-            broker_health.append(
-                {
-                    "broker": broker_name,
-                    "ready": ready,
-                    "credentials_present": credentials_present,
-                    "missing_env_vars": missing_env_vars,
-                    "session_initialized": session_initialized,
-                    "has_trade": has_trade,
-                    "has_holdings": has_holdings,
-                    "details": broker_details,
-                }
-            )
-
-        if context.output_format != "json":
-            print("\nBroker Health")
-            print("=" * 60)
-            for item in broker_health:
-                status = "READY" if item["ready"] else "NOT READY"
-                print(f"- {item['broker']}: {status}")
-                if item["missing_env_vars"]:
-                    print(
-                        f"  missing credentials: {', '.join(item['missing_env_vars'])}"
-                    )
-                for line in summaries.get(item["broker"], []):
-                    print(f"  {line}")
-            print("=" * 60)
-            print(f"Ready brokers: {ready_count}/{len(broker_health)}")
-
-        exit_code = (
-            ExitCode.SUCCESS if ready_count > 0 else ExitCode.CONFIG_CREDENTIAL_MISSING
-        )
-        return exit_code, {
-            "mock": context.mock_brokers,
-            "health": broker_health,
-            "ready_brokers": ready_count,
-            "total_brokers": len(broker_health),
-        }
-
-    if args.action == "holdings":
-        return await run_holdings(args, parser, context)
-
-    return await run_trade(args, parser, context)
+    return await command.run(args, parser, context)
 
 
 def _add_shared_cli_args(parser, suppress_defaults: bool = False):
@@ -462,142 +425,30 @@ def _build_parser():
     _add_shared_cli_args(shared_parent, suppress_defaults=True)
 
     subparsers = parser.add_subparsers(dest="action", metavar="action")
-
-    for action in ("buy", "sell"):
-        trade_parser = subparsers.add_parser(
-            action,
+    for command in COMMANDS.values():
+        sub = subparsers.add_parser(
+            command.name,
             parents=[shared_parent],
-            help=f"{action.capitalize()} across selected brokers",
+            help=command.help,
+            description=command.description,
         )
-        trade_parser.add_argument("quantity", type=int, help="Quantity to trade")
-        trade_parser.add_argument("ticker", help="Ticker symbol")
-        trade_parser.add_argument(
-            "price", nargs="?", type=float, help="Price for limit order (optional)"
-        )
-
-    setup_parser = subparsers.add_parser(
-        "setup", parents=[shared_parent], help="Configure broker credentials"
-    )
-    setup_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    webull_token_parser = subparsers.add_parser(
-        "webull-token",
-        parents=[shared_parent],
-        help="Create and verify the Webull OpenAPI trade token",
-    )
-    webull_token_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    fidelity_login_parser = subparsers.add_parser(
-        "fidelity-login",
-        parents=[shared_parent],
-        help="Interactively sign in to Fidelity and save the browser session",
-        description=(
-            "One-time interactive Fidelity login. Opens a real (headed) browser so "
-            "you can enter your username, password, and MFA challenge by hand, then "
-            "saves the resulting cookie jar. Every later Fidelity call reuses that "
-            "saved session headlessly; re-run this command when the session expires. "
-            "Needs a graphical session -- on a headless shell, export DISPLAY and "
-            "XAUTHORITY for the logged-in desktop session before running it."
-        ),
-    )
-    fidelity_login_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    holdings_parser = subparsers.add_parser(
-        "holdings", parents=[shared_parent], help="Fetch holdings for one broker"
-    )
-    holdings_parser.add_argument("ticker", nargs="?", help="Ticker symbol")
-    holdings_parser.set_defaults(quantity=None, price=None)
-
-    health_parser = subparsers.add_parser(
-        "health", parents=[shared_parent], help="Check broker configuration health"
-    )
-    health_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    automate_parser = subparsers.add_parser(
-        "automate", parents=[shared_parent], help="Run automation from recap state"
-    )
-    automate_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    sweep_parser = subparsers.add_parser(
-        "sweep",
-        parents=[shared_parent],
-        help="Detect post-reverse-split shares across brokers",
-    )
-    sweep_parser.add_argument(
-        "ticker",
-        nargs="?",
-        default=None,
-        help="Ticker symbol to sweep (required unless --from-trade is used)",
-    )
-    sweep_parser.add_argument(
-        "--ratio",
-        default=None,
-        help="Reverse split ratio in N:D format, for example 1:25 (required unless --from-trade)",
-    )
-    sweep_parser.add_argument(
-        "--pre-qty",
-        type=int,
-        default=1,
-        help="Pre-split shares purchased per broker/account",
-    )
-    sweep_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Include ambiguous positions in the sellable result set",
-    )
-    sweep_parser.add_argument(
-        "--from-trade",
-        type=int,
-        default=None,
-        help="Load ticker, ratio, expected_split_date, and per-broker positions from rsa_trades by id",
-    )
-    sweep_parser.set_defaults(quantity=None, price=None)
-
-    signals_parser = subparsers.add_parser(
-        "signals",
-        parents=[shared_parent],
-        help="Scan/list reverse-split signals from the Nasdaq calendar",
-    )
-    signals_parser.add_argument(
-        "signals_action",
-        choices=["scan", "list"],
-        help="scan: poll the calendar and persist; list: read staged signals",
-    )
-    signals_parser.add_argument(
-        "--status",
-        default=None,
-        choices=["new", "promoted", "dismissed", "expired"],
-        help="Filter listed signals by status (new, promoted, dismissed, expired)",
-    )
-    signals_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    status_parser = subparsers.add_parser(
-        "status",
-        parents=[shared_parent],
-        help="Aggregate JSON snapshot of RSA state (for Pulse/monitoring)",
-    )
-    status_parser.set_defaults(quantity=None, ticker=None, price=None)
-
-    # `--account` only on the commands that read it, never on the shared
-    # parent: there every subparser inherited it and `batch`/`automate` took an
-    # account scope on a real-money path and placed estate-wide anyway. Any
-    # other subcommand now rejects it as an unrecognized argument.
-    for action in _ACCOUNT_AWARE_ACTIONS:
-        subparsers.choices[action].add_argument(
-            "--account",
-            action="append",
-            # SUPPRESS, not None: a subparser default OVERWRITES the value the
-            # root parser already parsed, so a plain default would silently
-            # discard `./stockshotgun --account F:X buy 1 KAPA`.
-            default=argparse.SUPPRESS,
-            help=(
-                "Account(s) to target, qualified by broker (e.g. --account "
-                "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
-                "named. Omit to use every account at every selected broker."
-            ),
-        )
-
-    parser.action_names = tuple(subparsers.choices)
+        command.add_args(sub)
+        if command.honors_account:
+            # Only on the commands that read it, never on the shared parent:
+            # every other subcommand rejects it as an unrecognized argument.
+            sub.add_argument(
+                "--account",
+                action="append",
+                # SUPPRESS, not None: a subparser default OVERWRITES the value
+                # the root parser already parsed, so a plain default would
+                # silently discard `./stockshotgun --account F:X buy 1 KAPA`.
+                default=argparse.SUPPRESS,
+                help=(
+                    "Account(s) to target, qualified by broker (e.g. --account "
+                    "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
+                    "named. Omit to use every account at every selected broker."
+                ),
+            )
     return parser
 
 
