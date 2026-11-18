@@ -19,7 +19,9 @@ async def _build_order(session, side, qty, ticker, price) -> NewOrder:
     """The one order Trade places and Validate dry-runs."""
     symbol = await Equity.get(session, ticker)
     action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
-    leg = symbol.build_leg(Decimal(qty), action)
+    # str() first: Decimal(0.6) carries the float's binary expansion (53
+    # digits), which TastyTrade rejects as an invalid fractional precision.
+    leg = symbol.build_leg(Decimal(str(qty)), action)
     # TastyTrade signs a limit price by cash flow: negative to pay, positive
     # to receive.
     price_value = None
