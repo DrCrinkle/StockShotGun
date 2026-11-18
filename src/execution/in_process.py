@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from brokers import registry
+from brokers.registry import HoldingsFn, TradeFn, ValidateFn
 from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
 from enforcement import (
     BrokerAccount,
@@ -36,13 +37,6 @@ from execution.ports import PlaceResult
 from execution.redaction import strip_credentials
 from execution.telemetry import logged_tool
 
-# Blind shape: (side, qty, ticker, price), the contract every trade fn satisfies.
-# Account-scoped trade fns (spec.account_scoped_trade=True) ADDITIONALLY accept
-# an `account_id: str` keyword; `place_at_broker` passes it only when the flag
-# is set, so this alias undersells their real signature.
-TradeFn = Callable[[str, float, str, float | None], Awaitable[Any]]
-HoldingsFn = Callable[[str | None], Awaitable[Any]]
-ValidateFn = Callable[[str, float, str, float | None], Awaitable[Any]]
 ListAccountsFn = Callable[[], Awaitable[list[str]]]
 
 

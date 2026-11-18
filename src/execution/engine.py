@@ -12,11 +12,11 @@ from typing import Any
 
 from brokers import registry
 from brokers.accounts import BLIND_ACCOUNT_ID
+from brokers.registry import ValidateFn
 from execution.in_process import (
     AccountDiscoveryError,
     InProcessBroker,
     BrokerMCPSpec,
-    ValidateFn,
     build_broker_mcp_spec,
 )
 from execution.ports import BrokerPort, ExecutionResult, PlaceResult
