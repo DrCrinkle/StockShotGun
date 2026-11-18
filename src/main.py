@@ -569,8 +569,7 @@ def main():
                     "Action is required when using --output json",
                     ExitCode.INVALID_ARGS,
                 )
-            # Imported here: the TUI pulls in urwid and the Robinhood SDK,
-            # which no CLI command needs.
+            # Imported here: the TUI pulls in urwid, which no CLI command needs.
             from tui.app import run_tui
 
             try:

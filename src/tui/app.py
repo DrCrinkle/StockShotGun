@@ -8,7 +8,7 @@ import sys
 import urwid
 import asyncio
 import traceback
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 
 import interaction
 import settings
@@ -21,10 +21,21 @@ from tui.holdings_view import HoldingsView
 from tui.input_handler import tui_input_handler
 from tui.response_handler import ResponseWriter
 from tui.widgets import EditWithCallback, ResponseBox
-from robin_stocks.robinhood.helper import (
-    set_output as set_robinhood_output,
-    get_output as get_robinhood_output,
-)
+
+
+def _redirect_broker_sdk_outputs(stream) -> list[Callable[[], None]]:
+    """Point every enabled broker SDK that prints to a stream of its own at
+    `stream`; returns the calls that put each one back. A broker whose SDK
+    is not installed is left out, as the engine leaves it out of orders."""
+    restores = []
+    for name in registry.enabled_names():
+        try:
+            redirect = registry.resolve_redirect_output(name)
+        except ImportError:
+            continue
+        if redirect is not None:
+            restores.append(redirect(stream))
+    return restores
 
 
 def run_tui():
@@ -572,8 +583,7 @@ def run_tui():
     response_writer = ResponseWriter(response_box.add_response)
     sys.stdout = response_writer
     sys.stderr = response_writer
-    original_rh_output = get_robinhood_output()
-    set_robinhood_output(response_writer)
+    restore_sdk_outputs = _redirect_broker_sdk_outputs(response_writer)
 
     event_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(event_loop)
@@ -628,5 +638,6 @@ def run_tui():
 
         sys.stdout = original_stdout
         sys.stderr = original_stderr
-        set_robinhood_output(original_rh_output)
+        for restore in restore_sdk_outputs:
+            restore()
         event_loop.close()

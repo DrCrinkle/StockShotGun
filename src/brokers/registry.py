@@ -73,6 +73,10 @@ class BrokerSpec:
     # A guided credential flow `setup` runs in place of prompting for each
     # credential: `() -> bool` (True once the credentials are in os.environ).
     setup: Optional[str] = None
+    # A broker whose SDK writes to its own output stream rather than
+    # sys.stdout: `(stream) -> restore`, where `restore()` puts the SDK's
+    # previous stream back. The TUI routes it into its response panel.
+    redirect_output: Optional[str] = None
     requires_mfa: bool = False
     supports_fractional: bool = False
     # True only for brokers whose trade fn can place on one specific account
@@ -125,6 +129,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         holdings="brokers.robinhood:robinGetHoldings",
         validate="brokers.robinhood:robinValidate",
         session_getter="brokers.robinhood:get_robinhood_session",
+        redirect_output="brokers.robinhood:redirect_output",
         rate_limit=5,  # conservative
         requires_mfa=True,
         # Both flags flip together, never singly: `multi_account=True` alone
@@ -479,4 +484,11 @@ def resolve_setup(name: str) -> Optional[Callable[[], bool]]:
     """Resolve a broker's guided credential flow, or ``None`` when setup just
     prompts for each credential."""
     ref = _spec_or_raise(name).setup
+    return _resolve(ref) if ref else None
+
+
+def resolve_redirect_output(name: str) -> Optional[Callable[[Any], Callable[[], None]]]:
+    """Resolve a broker's SDK-output redirect, or ``None`` when its SDK
+    prints to sys.stdout like everything else."""
+    ref = _spec_or_raise(name).redirect_output
     return _resolve(ref) if ref else None
