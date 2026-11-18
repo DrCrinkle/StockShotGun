@@ -662,7 +662,6 @@ async def sofiTrade(session, side, qty, ticker, price):
 
         order_type = "BUY" if side == "buy" else "SELL"
         success_count = 0
-        failure_count = 0
 
         for account in accounts:
             account_id = account["accountId"]
@@ -674,7 +673,6 @@ async def sofiTrade(session, side, qty, ticker, price):
 
                 if total_cost > buying_power:
                     print(f"Insufficient buying power in SoFi {account_type} account")
-                    failure_count += 1
                     continue
 
             ok, error_text = await _sofi_place_order(
@@ -687,7 +685,6 @@ async def sofiTrade(session, side, qty, ticker, price):
                 success_count += 1
             else:
                 print(f"Failed to {side} {ticker} on SoFi {account_type} account")
-                failure_count += 1
 
                 if error_text and "cannot be traded" in error_text:
                     print(

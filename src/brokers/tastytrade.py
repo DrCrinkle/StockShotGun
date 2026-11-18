@@ -42,7 +42,6 @@ async def tastyTrade(session, side, qty, ticker, price):
     """
 
     success_count = 0
-    failure_count = 0
 
     try:
         accounts = await Account.get(session)
@@ -65,12 +64,10 @@ async def tastyTrade(session, side, qty, ticker, price):
                     print(
                         f"Order for {ticker} on TastyTrade account {account.account_number} has status: {order_status}"
                     )
-                    failure_count += 1
             except Exception as e:
                 print(
                     f"Error placing order for {ticker} on TastyTrade account {account.account_number}: {str(e)}"
                 )
-                failure_count += 1
     except Exception as e:
         print(f"Error trading {ticker} on TastyTrade: {str(e)}")
         traceback.print_exc()

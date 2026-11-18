@@ -40,7 +40,6 @@ async def schwabTrade(c, side, qty, ticker, price):
     """
 
     success_count = 0
-    failure_count = 0
 
     try:
         accounts = await asyncio.to_thread(c.get_account_numbers)
@@ -64,12 +63,10 @@ async def schwabTrade(c, side, qty, ticker, price):
                     print(
                         f"Error placing order on Schwab account {account['accountNumber']}: {order.json()}"
                     )
-                    failure_count += 1
             except Exception as e:
                 print(
                     f"Error placing order for {ticker} on Schwab account {account['accountNumber']}: {str(e)}"
                 )
-                failure_count += 1
     except Exception as e:
         print(f"Error trading {ticker} on Schwab: {str(e)}")
         traceback.print_exc()

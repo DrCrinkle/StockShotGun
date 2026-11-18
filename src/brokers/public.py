@@ -170,7 +170,6 @@ async def publicTrade(session, side, qty, ticker, price):
     order_side = "BUY" if side.lower() == "buy" else "SELL"
 
     success_count = 0
-    failure_count = 0
 
     for account_id in account_ids:
         # Generate unique orderId for each account to avoid deduplication conflicts
@@ -208,7 +207,6 @@ async def publicTrade(session, side, qty, ticker, price):
                     )
                 else:
                     print(f"Failed to refresh token for {ticker} order")
-                    failure_count += 1
                     continue
 
             if response.status_code >= 400:
@@ -220,7 +218,6 @@ async def publicTrade(session, side, qty, ticker, price):
                     f"{account_id}: HTTP {response.status_code}: "
                     f"{_error_reason(response)}"
                 )
-                failure_count += 1
                 continue
 
             action_str = "Bought" if side.lower() == "buy" else "Sold"
@@ -230,7 +227,6 @@ async def publicTrade(session, side, qty, ticker, price):
             print(
                 f"Failed to place order for {ticker} on Public account {account_id}: {str(e)}"
             )
-            failure_count += 1
 
     return success_count > 0
 

@@ -20,7 +20,6 @@ async def tradierTrade(session, side, qty, ticker, price):
         return False
 
     success_count = 0
-    failure_count = 0
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -48,7 +47,6 @@ async def tradierTrade(session, side, qty, ticker, price):
 
             if response.status_code != 200:
                 print(f"Error placing order on account {account_id}: {response.text}")
-                failure_count += 1
             else:
                 action_str = "Bought" if side == "buy" else "Sold"
                 print(f"{action_str} {ticker} on Tradier account {account_id}")
@@ -57,7 +55,6 @@ async def tradierTrade(session, side, qty, ticker, price):
             print(
                 f"Error placing order for {ticker} on Tradier account {account_id}: {str(e)}"
             )
-            failure_count += 1
 
     return success_count > 0
 
