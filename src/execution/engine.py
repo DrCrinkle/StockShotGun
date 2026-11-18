@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from brokers import registry
+from brokers.accounts import BLIND_ACCOUNT_ID
 from execution.in_process import (
     AccountDiscoveryError,
     InProcessBroker,
@@ -36,7 +37,7 @@ from enforcement import (
 if TYPE_CHECKING:
     from rsa_domain.service import EdgarFetch, RsaService, SignalSource
 
-DEFAULT_PLACEHOLDER_ACCOUNT_ID = "primary"
+
 
 
 class PermissiveAccountStatusProvider:
@@ -109,7 +110,7 @@ def reject_untargetable_brokers(
 
     A blind broker places across every account at once, so there is no honest
     way to honor a per-account selection for it. Saying so by name is more use
-    than letting the selector fail later against the "primary" placeholder.
+    than letting the selector fail later against the blind placeholder.
 
     `known_brokers` is this order's broker set. A name outside it is not a
     blind broker — it is a broker that does not exist here (a typo, or one
@@ -827,7 +828,7 @@ class ExecutionEngine:
             # account_id twice must not produce two legs, which would be two
             # orders on the same account.
             deduped = list(dict.fromkeys(str(a) for a in accounts or []))
-            out[name] = deduped if deduped else [DEFAULT_PLACEHOLDER_ACCOUNT_ID]
+            out[name] = deduped if deduped else [BLIND_ACCOUNT_ID]
         return out, skips
 
     def _build_intent(
@@ -880,7 +881,7 @@ class ExecutionEngine:
         accounts_by_broker, discovery_skips = await self._discover_accounts(names)
         reject_untargetable_brokers(
             accounts,
-            {n for n in names if (s := registry.get(n)) and s.account_scoped_trade},
+            {n for n in names if self.broker_servers[n].account_scoped_trade},
             known_brokers=set(names),
         )
         accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
@@ -1130,7 +1131,7 @@ class ExecutionEngine:
 
 
 __all__ = [
-    "DEFAULT_PLACEHOLDER_ACCOUNT_ID",
+
     "PermissiveAccountStatusProvider",
     "load_all_broker_specs",
     "ExecutionEngine",

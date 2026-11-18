@@ -115,6 +115,8 @@ class _FakeBrokerServer:
     """Minimal `BrokerPort`-shaped fake: proposing an order only ever calls
     `list_accounts_at_broker` on it."""
 
+    account_scoped_trade = False
+
     def __init__(self, name: str, *, raises: BaseException | None = None,
                  accounts: list[str] | None = None):
         self.name = name

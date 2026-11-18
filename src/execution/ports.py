@@ -30,6 +30,12 @@ class PlaceResult:
 class BrokerPort(Protocol):
     """The four canonical per-broker operations the engine fans out across."""
 
+    # True when `place_at_broker` can place on one named account. False is a
+    # blind broker: its trade fn places the same order in every account on
+    # the login, so it only takes a leg addressed to the blind placeholder.
+    @property
+    def account_scoped_trade(self) -> bool: ...
+
     async def health_check(self) -> dict[str, Any]: ...
 
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any: ...

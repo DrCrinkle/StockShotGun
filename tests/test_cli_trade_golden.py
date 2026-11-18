@@ -366,6 +366,8 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     from execution.in_process import AccountDiscoveryError
 
     class _NoAccounts:
+        account_scoped_trade = False
+
         async def list_accounts_at_broker(self):
             raise AccountDiscoveryError("session yielded no real account_ids")
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from brokers.accounts import is_blind
 from enforcement import GateError
 from execution.engine import AccountTargetError
 from rsa_domain.service import RsaService, TradeRefused  # type: ignore[import-untyped]
@@ -65,12 +66,12 @@ class Skip:
 
 
 def leg_label(broker: str, account_id: str | None) -> str:
-    """`Broker` for a broker's single placeholder account, else `Broker:account`.
+    """`Broker` for a blind leg, else `Broker:account`.
 
-    The `primary` placeholder names no real account, so it is left out;
+    The blind placeholder names no real account, so it is left out;
     multi-account fan-out shows each account.
     """
-    if not account_id or account_id == "primary":
+    if is_blind(account_id):
         return broker
     return f"{broker}:{account_id}"
 

@@ -25,6 +25,8 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
+from brokers import registry
+from brokers.accounts import BLIND_ACCOUNT_ID
 from execution.ports import PlaceResult
 
 
@@ -84,6 +86,12 @@ class SubprocessBrokerProxy:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         await self.close()
 
+    @property
+    def account_scoped_trade(self) -> bool:
+        # The child serves this registry broker, so the registry's flag is its.
+        spec = registry.get(self.name)
+        return bool(spec and spec.account_scoped_trade)
+
     def _require_session(self) -> Any:
         if self._session is None:
             raise RuntimeError(
@@ -113,7 +121,7 @@ class SubprocessBrokerProxy:
     async def list_accounts_at_broker(self) -> list[str]:
         result = await self._call("list_accounts_at_broker", {})
         accounts = result.get("account_ids", [])
-        return list(accounts) if accounts else ["primary"]
+        return list(accounts) if accounts else [BLIND_ACCOUNT_ID]
 
     async def place_at_broker(
         self,
