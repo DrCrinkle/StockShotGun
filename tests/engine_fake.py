@@ -5,7 +5,8 @@ defaults); `test_order_submission.py` holds the two in step. A test scripts
 only what it cares about: brokers that fail pre-flight, proposals or
 executions to hand back in call order, holdings per broker. Everything else
 is generated the way the real engine shapes it, so an unscripted order goes
-through as a clean placement.
+through as a clean placement. A broker's holdings may be scripted as an
+Exception, which its read raises.
 """
 
 from __future__ import annotations
@@ -167,16 +168,20 @@ class FakeEngine:
     ) -> dict[str, Any]:
         names = [brokers] if isinstance(brokers, str) else list(brokers or self.holdings)
         self.calls.append(("get_holdings", {"ticker": ticker, "brokers": names}))
-        return {
-            "ticker": ticker,
-            "brokers": [
-                {"broker": b, "ok": True, "holdings": self.holdings[b]}
-                if b in self.holdings
-                else {"broker": b, "ok": False, "error": f"no holdings scripted for {b}"}
-                for b in names
-            ],
-        }
+        entries: list[dict[str, Any]] = []
+        for b in names:
+            scripted = self.holdings.get(b, RuntimeError(f"no holdings scripted for {b}"))
+            if isinstance(scripted, Exception):
+                entries.append({"broker": b, "ok": False, "error": str(scripted)})
+            else:
+                entries.append({"broker": b, "ok": True, "holdings": scripted})
+        return {"ticker": ticker, "brokers": entries}
 
-    async def read_holdings(self, broker: str, symbol: str) -> Any:
+    async def read_holdings(self, broker: str, symbol: str | None) -> Any:
+        """A broker's scripted holdings; an Exception scripted for it is
+        raised, as a failed read raises."""
         self.calls.append(("read_holdings", {"broker": broker, "symbol": symbol}))
-        return self.holdings.get(broker, {})
+        scripted = self.holdings.get(broker, {})
+        if isinstance(scripted, Exception):
+            raise scripted
+        return scripted

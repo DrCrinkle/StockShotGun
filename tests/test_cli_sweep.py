@@ -15,10 +15,12 @@ from types import SimpleNamespace
 import pytest
 
 import cli.sweep as sweep_mod
+from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
+from engine_fake import FakeEngine
+from execution.engine import UnknownBroker
 from harness import seed_trade
 from rsa_domain.ledger import RsaStore
-from rsa_domain.sweep import BrokerNotRegistered
 
 ENVELOPE_KEYS = {
     "mock",
@@ -55,31 +57,22 @@ SUMMARY_KEYS = {
 }
 
 
-async def _arrived(ticker):
-    return {"A1": [{"symbol": ticker, "quantity": 1}]}
+ARRIVED = {"A1": [{"symbol": "AREB", "quantity": 1}]}
+NO_SESSION = None
 
 
-async def _no_session(ticker):
-    return None
+def _login_expired():
+    return RuntimeError("login expired")
 
 
-async def _login_expired(ticker):
-    raise RuntimeError("login expired")
+def _engine(**holdings_by_broker) -> FakeEngine:
+    """A broker's holdings: shares, None (no session), or an exception its
+    read raises. A broker the engine does not run is `UnknownBroker`."""
+    return FakeEngine(holdings=holdings_by_broker)
 
 
-def _reader(holdings_by_broker):
-    """A sweep `HoldingsReader` over per-broker holdings functions; a broker
-    it does not know was never registered, as the engine's reader says."""
-
-    async def read(broker, symbol):
-        if broker not in holdings_by_broker:
-            raise BrokerNotRegistered()
-        return await holdings_by_broker[broker](symbol)
-
-    return read
-
-
-THREE_BROKERS = _reader({"Fennel": _arrived, "Tradier": _no_session, "Public": _login_expired})
+def _three_brokers() -> FakeEngine:
+    return _engine(Fennel=ARRIVED, Tradier=NO_SESSION, Public=_login_expired())
 
 
 @pytest.fixture
@@ -105,11 +98,18 @@ def _args(db_path, **over):
     return SimpleNamespace(**base)
 
 
-def _sweep(args, mock=False, reader=THREE_BROKERS):
+async def _no_sessions(brokers):
+    return None
+
+
+def _sweep(args, mock=False, engine=None):
+    """Run the handler against `engine` (the three brokers by default); a
+    mock run gets the `--mock-brokers` brokerage the command builds."""
+    if engine is None and not mock:
+        engine = _three_brokers()
+    brokerage = None if engine is None else Brokerage(engine=engine, init_sessions=_no_sessions)
     return asyncio.run(
-        sweep_mod.run_sweep(
-            args, argparse.ArgumentParser(prog="sweep"), _ctx(mock), read_holdings=reader
-        )
+        sweep_mod.run_sweep(args, argparse.ArgumentParser(prog="sweep"), _ctx(mock), brokerage)
     )
 
 
@@ -242,9 +242,9 @@ def test_a_broker_the_reader_cannot_read_is_reported_under_its_own_name(tmp_path
     # and zipped the results against every selected broker (strict=False):
     # such a broker vanished from the output, and an exception surfacing from
     # the gather would have been labelled with the wrong broker's name.
-    reader = _reader({"Public": _login_expired, "Fennel": _arrived})  # no Chase
+    engine = _engine(Chase=UnknownBroker("Chase"), Public=_login_expired(), Fennel=ARRIVED)
     _, data = _sweep(
-        _args(tmp_path / "db.sqlite3", broker=["Chase", "Public", "Fennel"]), reader=reader
+        _args(tmp_path / "db.sqlite3", broker=["Chase", "Public", "Fennel"]), engine=engine
     )
 
     by_broker = {r["broker"]: r for r in data["results"]}
@@ -277,15 +277,13 @@ def test_from_trade_for_a_missing_trade_is_invalid_args(tmp_path, brokers):
     assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
 
 
-def test_mock_sweep_reads_no_broker(tmp_path):
+def test_mock_sweep_reads_no_broker(tmp_path, monkeypatch):
     async def must_not_run(*_args, **_kwargs):
         raise AssertionError("mock sweep must not touch a broker")
 
-    exit_code, data = _sweep(
-        _args(tmp_path / "db.sqlite3", broker=["Fennel", "Public"]),
-        mock=True,
-        reader=must_not_run,
-    )
+    monkeypatch.setattr("cli.common.get_engine", must_not_run)
+    monkeypatch.setattr("cli.common.init_live_sessions", must_not_run)
+    exit_code, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Fennel", "Public"]), mock=True)
     assert exit_code == ExitCode.SUCCESS
     assert data["mock"] is True
     assert {r["broker"] for r in data["results"]} == {"Fennel", "Public"}
