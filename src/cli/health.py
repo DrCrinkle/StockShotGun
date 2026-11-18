@@ -3,7 +3,7 @@ readiness probe), without placing or reading anything."""
 
 from typing import Any
 
-from brokers import registry, session_manager
+from brokers import registry
 from cli.common import check_brokers
 from cli_runtime import ExitCode
 
@@ -24,7 +24,6 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         missing_env_vars = spec.missing_credentials()
         credentials_present = not missing_env_vars
         broker_details: dict[str, Any] = {}
-        session_initialized = session_manager.peek(broker_name) is not None
         # Every enabled spec names a trade and a holdings fn.
         has_trade = has_holdings = broker_name in enabled
         ready = credentials_present and has_trade
@@ -41,7 +40,6 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         if context.mock_brokers:
             missing_env_vars = []
             credentials_present = True
-            session_initialized = True
             ready = True
         if ready:
             ready_count += 1
@@ -52,7 +50,6 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 "ready": ready,
                 "credentials_present": credentials_present,
                 "missing_env_vars": missing_env_vars,
-                "session_initialized": session_initialized,
                 "has_trade": has_trade,
                 "has_holdings": has_holdings,
                 "details": broker_details,
