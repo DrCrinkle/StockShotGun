@@ -10,8 +10,8 @@ import asyncio
 import settings
 from brokers import holdings as holdings_reader
 from dataclasses import dataclass, field
-from datetime import date
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Any
 
 from brokers import registry
 from execution.in_process import (
@@ -33,7 +33,7 @@ from enforcement import (
 )
 
 if TYPE_CHECKING:
-    from rsa_domain.signals.nasdaq import CalendarSignal
+    from rsa_domain.service import EdgarFetch, RsaService, SignalSource
 
 DEFAULT_PLACEHOLDER_ACCOUNT_ID = "primary"
 
@@ -201,12 +201,10 @@ class ExecutionEngine:
     core: EnforcementCore
     provider: AccountStatusProvider
     store_path: str = field(default_factory=settings.store_path)
-    # Injectable for tests; None = fetch from the real Nasdaq calendar.
-    calendar_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
-    # Injectable for tests; None = fetch from the real FINRA OTC Daily List.
-    finra_fetcher: Callable[[], Awaitable[list["CalendarSignal"]]] | None = None
-    # Injectable for tests; None = search SEC EDGAR full-text search.
-    edgar_fetcher: Callable[[int], Awaitable[list[Any]]] | None = None
+    # None = the real calendars (`rsa_domain.service.default_signal_sources`).
+    signal_sources: list["SignalSource"] | None = None
+    # None = search SEC EDGAR full-text search.
+    edgar_fetcher: "EdgarFetch | None" = None
 
     @classmethod
     def from_all_brokers(
@@ -232,6 +230,14 @@ class ExecutionEngine:
         if unknown:
             raise GateError(f"unknown broker(s): {unknown}")
         return brokers
+
+    def _rsa(self) -> "RsaService":
+        """The RSA service every RSA/signal tool delegates to. Imported here,
+        not at module load, so a surface that never touches RSA state never
+        imports the signal sources' HTTP clients."""
+        from rsa_domain.service import RsaService  # type: ignore[import-untyped]
+
+        return RsaService(self.store_path)
 
     def _open_rsa_store(self) -> Any:
         """Open an RsaStore against the configured sqlite path. Lazy import so
@@ -527,65 +533,27 @@ class ExecutionEngine:
         fails does it return `{"ok": False, "error": ..., "source": ...}`
         instead of raising — a fetch failure is routine, not fatal.
         """
-        from datetime import datetime as _dt
+        from rsa_domain.service import SignalScan  # type: ignore[import-untyped]
 
-        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-
-        now = _dt.now()
-        store = AutomationRecapStore(self.store_path)
-        try:
-            counts = {"new": 0, "seen": 0, "expired": 0}
-            errors: dict[str, str] = {}
-            if refresh:
-                from rsa_domain.signals import finra, nasdaq  # type: ignore[import-untyped]
-
-                async def _nasdaq() -> list["CalendarSignal"]:
-                    return nasdaq.parse_splits_payload(
-                        await nasdaq.fetch_splits_calendar()
-                    )
-
-                async def _finra() -> list["CalendarSignal"]:
-                    return finra.parse_daily_list_payload(
-                        await finra.fetch_daily_list()
-                    )
-
-                sources = [
-                    (nasdaq.SOURCE_NAME, self.calendar_fetcher or _nasdaq),
-                    (finra.SOURCE_NAME, self.finra_fetcher or _finra),
-                ]
-                # Each source fails independently: one upstream being down
-                # must not hide the other's signals.
-                for source_name, fetch in sources:
-                    try:
-                        signals = await fetch()
-                    except Exception as exc:  # noqa: BLE001 — fetch/parse failure is routine, not fatal
-                        errors[source_name] = str(exc)
-                        continue
-                    source_counts = store.upsert_calendar_signals(
-                        signals, source=source_name, now=now
-                    )
-                    counts["new"] += source_counts["new"]
-                    counts["seen"] += source_counts["seen"]
-                if len(errors) == len(sources):
-                    return {
-                        "ok": False,
-                        "error": "; ".join(f"{k}: {v}" for k, v in errors.items()),
-                        "source": ",".join(errors),
-                        "errors": errors,
-                    }
-                counts["expired"] = store.expire_stale_calendar_signals(
-                    today=now.date(), now=now
-                )
-            rows = [
-                {key: row[key] for key in row.keys()}
-                for row in store.list_calendar_signals(status="new")
-            ]
-            result: dict[str, Any] = {"ok": True, "counts": counts, "signals": rows}
-            if errors:
-                result["errors"] = errors
-            return result
-        finally:
-            store.close()
+        rsa = self._rsa()
+        scan = SignalScan()
+        if refresh:
+            scan = await rsa.scan_signals(datetime.now(), self.signal_sources)
+            if scan.all_failed:
+                return {
+                    "ok": False,
+                    "error": scan.error_summary(),
+                    "source": ",".join(scan.errors),
+                    "errors": scan.errors,
+                }
+        result: dict[str, Any] = {
+            "ok": True,
+            "counts": scan.counts,
+            "signals": rsa.list_signals("new"),
+        }
+        if scan.errors:
+            result["errors"] = scan.errors
+        return result
 
     @logged_tool(tool="router.scan_split_filings")
     async def scan_split_filings(self, lookback_days: int = 3) -> dict[str, Any]:
@@ -597,28 +565,15 @@ class ExecutionEngine:
         picked the split up yet. A fetch failure returns
         `{"ok": False, "error": ..., "source": ...}` instead of raising.
         """
-        from datetime import datetime as _dt
+        from rsa_domain.signals.edgar import SOURCE_NAME  # type: ignore[import-untyped]
 
-        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-        from rsa_domain.signals import edgar  # type: ignore[import-untyped]
-
-        store = AutomationRecapStore(self.store_path)
         try:
-            try:
-                if self.edgar_fetcher is not None:
-                    filings = await self.edgar_fetcher(lookback_days)
-                else:
-                    filings = await edgar.fetch_split_filings(lookback_days=lookback_days)
-            except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
-                return {"ok": False, "error": str(exc), "source": edgar.SOURCE_NAME}
-            counts = store.upsert_edgar_leads(filings, now=_dt.now())
-            leads = [
-                {key: row[key] for key in row.keys() if key != "raw_json"}
-                for row in store.list_edgar_leads(status="new")
-            ]
-            return {"ok": True, "counts": counts, "leads": leads}
-        finally:
-            store.close()
+            counts, leads = await self._rsa().scan_split_filings(
+                lookback_days, datetime.now(), self.edgar_fetcher
+            )
+        except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
+            return {"ok": False, "error": str(exc), "source": SOURCE_NAME}
+        return {"ok": True, "counts": counts, "leads": leads}
 
     @logged_tool(tool="router.find_split_filings")
     async def find_split_filings(
@@ -627,24 +582,21 @@ class ExecutionEngine:
         """Live lookup of one issuer's reverse-split filings, newest first,
         each with its document URL. Read-only and unstored: it finds the
         filings the agent must read, it does not read them."""
-        from rsa_domain.signals import edgar  # type: ignore[import-untyped]
+        from rsa_domain.signals.edgar import SOURCE_NAME  # type: ignore[import-untyped]
 
         try:
-            cik = await edgar.resolve_cik(ticker)
-            if cik is None:
-                return {
-                    "ok": True,
-                    "ticker": ticker.upper(),
-                    "cik": None,
-                    "filings": [],
-                    "note": "ticker not in SEC company_tickers.json "
-                    "(common for OTC shells and ADRs); search EDGAR by company name",
-                }
-            filings = await edgar.fetch_split_filings(
-                lookback_days=lookback_days, cik=cik
-            )
+            cik, filings = await self._rsa().find_split_filings(ticker, lookback_days)
         except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
-            return {"ok": False, "error": str(exc), "source": edgar.SOURCE_NAME}
+            return {"ok": False, "error": str(exc), "source": SOURCE_NAME}
+        if cik is None:
+            return {
+                "ok": True,
+                "ticker": ticker.upper(),
+                "cik": None,
+                "filings": [],
+                "note": "ticker not in SEC company_tickers.json "
+                "(common for OTC shells and ADRs); search EDGAR by company name",
+            }
         return {
             "ok": True,
             "ticker": ticker.upper(),
@@ -664,36 +616,20 @@ class ExecutionEngine:
     @logged_tool(tool="router.dismiss_edgar_lead")
     async def dismiss_edgar_lead(self, lead_id: int, reason: str) -> dict[str, Any]:
         """Mark a 'new' EDGAR lead dismissed with a reason (audit trail)."""
-        from datetime import datetime as _dt
-
-        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-
-        store = AutomationRecapStore(self.store_path)
         try:
-            try:
-                store.dismiss_edgar_lead(lead_id, reason=reason, now=_dt.now())
-            except ValueError as exc:
-                return {"ok": False, "lead_id": lead_id, "error": str(exc)}
-            return {"ok": True, "lead_id": lead_id, "status": "dismissed"}
-        finally:
-            store.close()
+            self._rsa().dismiss_edgar_lead(lead_id, reason, datetime.now())
+        except ValueError as exc:
+            return {"ok": False, "lead_id": lead_id, "error": str(exc)}
+        return {"ok": True, "lead_id": lead_id, "status": "dismissed"}
 
     @logged_tool(tool="router.dismiss_signal")
     async def dismiss_signal(self, signal_id: int, reason: str) -> dict[str, Any]:
         """Mark a 'new' calendar signal dismissed with a reason (audit trail)."""
-        from datetime import datetime as _dt
-
-        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-
-        store = AutomationRecapStore(self.store_path)
         try:
-            try:
-                store.dismiss_calendar_signal(signal_id, reason=reason, now=_dt.now())
-            except ValueError as exc:
-                return {"ok": False, "signal_id": signal_id, "error": str(exc)}
-            return {"ok": True, "signal_id": signal_id, "status": "dismissed"}
-        finally:
-            store.close()
+            self._rsa().dismiss_signal(signal_id, reason, datetime.now())
+        except ValueError as exc:
+            return {"ok": False, "signal_id": signal_id, "error": str(exc)}
+        return {"ok": True, "signal_id": signal_id, "status": "dismissed"}
 
     @logged_tool(tool="router.promote_signal")
     async def promote_signal(self, signal_id: int) -> dict[str, Any]:
@@ -701,19 +637,11 @@ class ExecutionEngine:
         is NOT executed by this call, but it will be gated and executed on
         the next automate run — and a signal without an effective date
         becomes immediately due. Dismiss instead if unsure."""
-        from datetime import datetime as _dt
-
-        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-
-        store = AutomationRecapStore(self.store_path)
         try:
-            try:
-                buy_id = store.promote_calendar_signal(signal_id, now=_dt.now())
-            except ValueError as exc:
-                return {"ok": False, "signal_id": signal_id, "error": str(exc)}
-            return {"ok": True, "signal_id": signal_id, "buy_signal_id": buy_id}
-        finally:
-            store.close()
+            buy_id = self._rsa().promote_signal(signal_id, datetime.now())
+        except ValueError as exc:
+            return {"ok": False, "signal_id": signal_id, "error": str(exc)}
+        return {"ok": True, "signal_id": signal_id, "buy_signal_id": buy_id}
 
     @logged_tool(tool="router.sell_arrived")
     async def sell_arrived(

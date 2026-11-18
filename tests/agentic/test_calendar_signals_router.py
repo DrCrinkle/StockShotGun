@@ -23,6 +23,7 @@ from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
+from rsa_domain.service import SignalSource  # type: ignore[import-untyped]
 from rsa_domain.signals.nasdaq import CalendarSignal
 
 
@@ -91,7 +92,7 @@ def test_scan_signals_refresh_true_uses_injected_fetcher(
             )
         ]
 
-    engine.calendar_fetcher = fake_fetch
+    engine.signal_sources = [SignalSource("nasdaq_calendar", fake_fetch)]
     result = asyncio.run(engine.scan_signals(refresh=True))
     assert result["counts"]["new"] == 1
     assert result["signals"][0]["ticker"] == "ZZZZ"
@@ -103,7 +104,7 @@ def test_scan_signals_refresh_true_fetch_failure_returns_structured_error(
     async def failing_fetch():
         raise RuntimeError("nasdaq down")
 
-    engine.calendar_fetcher = failing_fetch
+    engine.signal_sources = [SignalSource("nasdaq_calendar", failing_fetch)]
     result = asyncio.run(engine.scan_signals(refresh=True))
     assert result["ok"] is False
     assert "nasdaq down" in result["error"]
@@ -162,8 +163,10 @@ def _cs(ticker, ratio="1:10", effective_date="2099-02-01"):
 
 
 def test_scan_signals_ingests_both_sources(engine: ExecutionEngine):
-    engine.calendar_fetcher = _fake([_cs("NASQ")])
-    engine.finra_fetcher = _fake([_cs("OTCX", ratio="2:5")])
+    engine.signal_sources = [
+        SignalSource("nasdaq_calendar", _fake([_cs("NASQ")])),
+        SignalSource("finra_otc_daily_list", _fake([_cs("OTCX", ratio="2:5")])),
+    ]
     result = asyncio.run(engine.scan_signals(refresh=True))
     assert result["ok"] is True
     assert result["counts"]["new"] == 2
@@ -174,8 +177,10 @@ def test_scan_signals_ingests_both_sources(engine: ExecutionEngine):
 
 
 def test_scan_signals_one_source_down_still_ingests_the_other(engine: ExecutionEngine):
-    engine.calendar_fetcher = _fake(error="nasdaq down")
-    engine.finra_fetcher = _fake([_cs("OTCX")])
+    engine.signal_sources = [
+        SignalSource("nasdaq_calendar", _fake(error="nasdaq down")),
+        SignalSource("finra_otc_daily_list", _fake([_cs("OTCX")])),
+    ]
     result = asyncio.run(engine.scan_signals(refresh=True))
     assert result["ok"] is True
     assert result["errors"] == {"nasdaq_calendar": "nasdaq down"}
@@ -183,8 +188,10 @@ def test_scan_signals_one_source_down_still_ingests_the_other(engine: ExecutionE
 
 
 def test_scan_signals_all_sources_down_is_structured_error(engine: ExecutionEngine):
-    engine.calendar_fetcher = _fake(error="nasdaq down")
-    engine.finra_fetcher = _fake(error="finra down")
+    engine.signal_sources = [
+        SignalSource("nasdaq_calendar", _fake(error="nasdaq down")),
+        SignalSource("finra_otc_daily_list", _fake(error="finra down")),
+    ]
     result = asyncio.run(engine.scan_signals(refresh=True))
     assert result["ok"] is False
     assert set(result["errors"]) == {"nasdaq_calendar", "finra_otc_daily_list"}

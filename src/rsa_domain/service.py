@@ -12,13 +12,17 @@ file but keep separate connections: only the ledger turns on foreign keys.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
 
 from rsa_domain.dates import split_date_iso
 from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.signals import edgar, finra, nasdaq
+from rsa_domain.signals.edgar import SplitFiling
+from rsa_domain.signals.nasdaq import CalendarSignal
 
 
 @dataclass(frozen=True)
@@ -28,6 +32,55 @@ class SplitTerms:
     ratio: str
     expected_split_date: str | None  # ISO
     signal_id: int | None  # a buy_signals id, never a calendar_signals id
+
+
+@dataclass(frozen=True)
+class SignalSource:
+    """A reverse-split calendar: a name for `calendar_signals.source` and a
+    fetch that returns parsed signals (or raises)."""
+
+    name: str
+    fetch: Callable[[], Awaitable[list[CalendarSignal]]]
+
+
+# The adapters' functions are looked up at call time, not bound here, so a
+# test that replaces a module's fetch function also replaces it in the scan.
+async def _fetch_nasdaq() -> list[CalendarSignal]:
+    return nasdaq.parse_splits_payload(await nasdaq.fetch_splits_calendar())
+
+
+async def _fetch_finra() -> list[CalendarSignal]:
+    return finra.parse_daily_list_payload(await finra.fetch_daily_list())
+
+
+def default_signal_sources() -> list[SignalSource]:
+    """Nasdaq's splits calendar, then FINRA's OTC Daily List."""
+    return [
+        SignalSource(nasdaq.SOURCE_NAME, _fetch_nasdaq),
+        SignalSource(finra.SOURCE_NAME, _fetch_finra),
+    ]
+
+
+EdgarFetch = Callable[[int], Awaitable[list[SplitFiling]]]
+
+
+async def _fetch_edgar(lookback_days: int) -> list[SplitFiling]:
+    return await edgar.fetch_split_filings(lookback_days=lookback_days)
+
+
+@dataclass
+class SignalScan:
+    """One scan of every source. Sources fail independently: one upstream
+    being down must not hide another's signals."""
+
+    counts: dict[str, int] = field(
+        default_factory=lambda: {"new": 0, "seen": 0, "expired": 0}
+    )
+    errors: dict[str, str] = field(default_factory=dict)  # source name -> message
+    all_failed: bool = False
+
+    def error_summary(self) -> str:
+        return "; ".join(f"{source}: {message}" for source, message in self.errors.items())
 
 
 class RsaService:
@@ -51,3 +104,79 @@ class RsaService:
             return None
         ratio, stored_date, signal_id = found
         return SplitTerms(ratio, split_date_iso(stored_date, today), signal_id)
+
+    # --- calendar signals -------------------------------------------------
+
+    async def scan_signals(
+        self, now: datetime, sources: list[SignalSource] | None = None
+    ) -> SignalScan:
+        """Fetch every source into `calendar_signals`, then expire 'new'
+        signals whose date has passed. When every source fails nothing is
+        expired: a scan that saw nothing has no evidence about staleness."""
+        sources = default_signal_sources() if sources is None else sources
+        scan = SignalScan()
+        with self._signals() as store:
+            for source in sources:
+                try:
+                    signals = await source.fetch()
+                except Exception as exc:  # noqa: BLE001 — an upstream outage is routine
+                    scan.errors[source.name] = str(exc)
+                    continue
+                stored = store.upsert_calendar_signals(signals, source=source.name, now=now)
+                scan.counts["new"] += stored["new"]
+                scan.counts["seen"] += stored["seen"]
+            scan.all_failed = bool(sources) and len(scan.errors) == len(sources)
+            if not scan.all_failed:
+                scan.counts["expired"] = store.expire_stale_calendar_signals(
+                    today=now.date(), now=now
+                )
+        return scan
+
+    def list_signals(self, status: str | None) -> list[dict[str, Any]]:
+        """Calendar signals with `status` (every status when None), soonest
+        effective date first."""
+        with self._signals() as store:
+            return [dict(row) for row in store.list_calendar_signals(status=status)]
+
+    def dismiss_signal(self, signal_id: int, reason: str, now: datetime) -> None:
+        """Raises `ValueError` unless the signal exists and is 'new'."""
+        with self._signals() as store:
+            store.dismiss_calendar_signal(signal_id, reason=reason, now=now)
+
+    def promote_signal(self, signal_id: int, now: datetime) -> int:
+        """Queue a 'new' signal as a pending buy; returns the buy_signals id.
+        Raises `ValueError` when it cannot be promoted."""
+        with self._signals() as store:
+            return store.promote_calendar_signal(signal_id, now=now)
+
+    # --- SEC EDGAR leads (discovery only, ADR 0008) ------------------------
+
+    async def scan_split_filings(
+        self, lookback_days: int, now: datetime, fetch: EdgarFetch | None = None
+    ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+        """Store filings that mention a reverse split as leads, then return
+        `(counts, every 'new' lead)` without the raw search payload. A fetch
+        failure raises."""
+        filings = await (fetch or _fetch_edgar)(lookback_days)
+        with self._signals() as store:
+            counts = store.upsert_edgar_leads(filings, now=now)
+            leads = [
+                {key: row[key] for key in row.keys() if key != "raw_json"}
+                for row in store.list_edgar_leads(status="new")
+            ]
+        return counts, leads
+
+    async def find_split_filings(
+        self, ticker: str, lookback_days: int
+    ) -> tuple[str | None, list[SplitFiling]]:
+        """`(cik, filings)` for one issuer, newest first; `(None, [])` when the
+        SEC has no CIK for the ticker. Unstored. A fetch failure raises."""
+        cik = await edgar.resolve_cik(ticker)
+        if cik is None:
+            return None, []
+        return cik, await edgar.fetch_split_filings(lookback_days=lookback_days, cik=cik)
+
+    def dismiss_edgar_lead(self, lead_id: int, reason: str, now: datetime) -> None:
+        """Raises `ValueError` unless the lead exists and is 'new'."""
+        with self._signals() as store:
+            store.dismiss_edgar_lead(lead_id, reason=reason, now=now)

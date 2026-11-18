@@ -12,9 +12,21 @@ from datetime import datetime
 from rsa_domain.recap import AutomationRecapStore
 from cli.signals import _run_signals
 from cli_runtime import ExecutionContext, ExitCode
+from rsa_domain.service import SignalSource
 from rsa_domain.signals.nasdaq import CalendarSignal
 
 NOW = datetime(2026, 7, 1, 12, 0, 0)
+
+
+def _nasdaq(fetch):
+    return [SignalSource("nasdaq_calendar", fetch)]
+
+
+def _both(nasdaq_fetch, finra_fetch):
+    return [
+        SignalSource("nasdaq_calendar", nasdaq_fetch),
+        SignalSource("finra_otc_daily_list", finra_fetch),
+    ]
 
 
 def _args(tmp_path, action="scan", status=None):
@@ -56,7 +68,7 @@ def test_scan_persists_and_reports_counts(tmp_path):
             _args(tmp_path),
             None,
             _context(),
-            fetcher=_fake_fetcher([_signal()]),
+            sources=_nasdaq(_fake_fetcher([_signal()])),
             now=NOW,
         )
     )
@@ -76,7 +88,7 @@ def test_scan_expires_stale_signals(tmp_path):
             _args(tmp_path),
             None,
             _context(),
-            fetcher=_fake_fetcher([stale]),
+            sources=_nasdaq(_fake_fetcher([stale])),
             now=NOW,
         )
     )
@@ -92,7 +104,7 @@ def test_list_reads_without_network(tmp_path):
             _args(tmp_path),
             None,
             _context(),
-            fetcher=_fake_fetcher([_signal()]),
+            sources=_nasdaq(_fake_fetcher([_signal()])),
             now=NOW,
         )
     )
@@ -103,7 +115,7 @@ def test_list_reads_without_network(tmp_path):
             _args(tmp_path, action="list"),
             None,
             _context(),
-            fetcher=_must_not_fetch,
+            sources=_nasdaq(_must_not_fetch),
             now=NOW,
         )
     )
@@ -117,8 +129,8 @@ def test_list_status_filter(tmp_path):
             _args(tmp_path),
             None,
             _context(),
-            fetcher=_fake_fetcher(
-                [_signal(), _signal("OLDX", effective_date="2026-06-01")]
+            sources=_nasdaq(
+                _fake_fetcher([_signal(), _signal("OLDX", effective_date="2026-06-01")])
             ),
             now=NOW,
         )
@@ -129,7 +141,7 @@ def test_list_status_filter(tmp_path):
             _args(tmp_path, action="list", status="expired"),
             None,
             _context(),
-            fetcher=_must_not_fetch,
+            sources=_nasdaq(_must_not_fetch),
             now=NOW,
         )
     )
@@ -141,7 +153,7 @@ def test_list_status_filter(tmp_path):
             _args(tmp_path, action="list"),
             None,
             _context(),
-            fetcher=_must_not_fetch,
+            sources=_nasdaq(_must_not_fetch),
             now=NOW,
         )
     )
@@ -161,8 +173,7 @@ def test_scan_merges_finra_source(tmp_path):
             _args(tmp_path),
             None,
             _context(),
-            fetcher=_fake_fetcher([_signal("NASQ")]),
-            finra_fetcher=_fake_fetcher([_signal("OTCX", ratio="2:5")]),
+            sources=_both(_fake_fetcher([_signal("NASQ")]), _fake_fetcher([_signal("OTCX", ratio="2:5")])),
             now=NOW,
         )
     )
@@ -179,8 +190,7 @@ def test_scan_reports_partial_failure_without_failing(tmp_path):
             _args(tmp_path),
             None,
             _context(),
-            fetcher=_failing_fetcher("nasdaq down"),
-            finra_fetcher=_fake_fetcher([_signal("OTCX")]),
+            sources=_both(_failing_fetcher("nasdaq down"), _fake_fetcher([_signal("OTCX")])),
             now=NOW,
         )
     )
@@ -200,8 +210,7 @@ def test_scan_all_sources_failing_raises(tmp_path):
                 _args(tmp_path),
                 None,
                 _context(),
-                fetcher=_failing_fetcher("nasdaq down"),
-                finra_fetcher=_failing_fetcher("finra down"),
+                sources=_both(_failing_fetcher("nasdaq down"), _failing_fetcher("finra down")),
                 now=NOW,
             )
         )
