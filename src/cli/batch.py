@@ -6,22 +6,23 @@ import json
 from typing import Any, cast
 
 from cli_runtime import CliRuntimeError, ExitCode
-from brokers import registry
 from cli.common import (
     Brokerage,
     MessageSink,
     raise_parser_error,
     brokerage_for,
     check_brokers,
+    invalid_brokers,
     render_submission,
     run_label,
+    selected_brokers,
     store_path,
     submit,
 )
 from orders.submission import Order
 
 
-def _validate_batch_orders(file_path):
+def _validate_batch_orders(file_path, parser, context):
     try:
         with open(file_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -48,12 +49,7 @@ def _validate_batch_orders(file_path):
             details={"file": file_path},
         )
 
-    default_brokers = registry.enabled_names()
-    if not default_brokers:
-        raise CliRuntimeError(
-            "No broker credentials configured",
-            ExitCode.CONFIG_CREDENTIAL_MISSING,
-        )
+    default_brokers = selected_brokers(None, parser, context)
 
     validation_errors = []
     normalized_orders = []
@@ -88,29 +84,27 @@ def _validate_batch_orders(file_path):
             validation_errors.append(f"{prefix}: price must be numeric when provided")
             continue
 
-        selected_brokers = default_brokers
+        order_brokers = default_brokers
         if brokers is not None:
             if not isinstance(brokers, list) or not brokers:
                 validation_errors.append(
                     f"{prefix}: brokers must be a non-empty list when provided"
                 )
                 continue
-            invalid_brokers = [name for name in brokers if name not in default_brokers]
-            if invalid_brokers:
-                validation_errors.append(
-                    f"{prefix}: invalid brokers: {', '.join(invalid_brokers)}"
-                )
+            invalid = invalid_brokers(brokers)
+            if invalid:
+                validation_errors.append(f"{prefix}: invalid brokers: {', '.join(invalid)}")
                 continue
-            selected_brokers = brokers
+            order_brokers = brokers
 
-        selected_union.update(selected_brokers)
+        selected_union.update(order_brokers)
         normalized_orders.append(
             {
                 "action": action,
                 "quantity": quantity,
                 "ticker": ticker.strip().upper(),
                 "price": float(price) if price is not None else None,
-                "selected_brokers": selected_brokers,
+                "selected_brokers": order_brokers,
             }
         )
 
@@ -132,7 +126,7 @@ def _validate_batch_orders(file_path):
 
 
 async def run_batch(args, parser, context, brokerage: Brokerage | None = None):
-    orders, brokers_to_use = _validate_batch_orders(args.from_file)
+    orders, brokers_to_use = _validate_batch_orders(args.from_file, parser, context)
     if args.broker:
         brokers_to_use = check_brokers(args.broker, parser, context)
         for order in orders:

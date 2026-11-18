@@ -92,13 +92,21 @@ def raise_parser_error(parser, message, context) -> NoReturn:
     )
 
 
+def invalid_brokers(names, among: list[str] | None = None) -> list[str]:
+    """The `names`, in the order given, that are not one of `among`: the
+    enabled brokers, unless a command (setup, health) works on every
+    registered one. The non-raising form of `check_brokers`, for a caller
+    that collects every error before refusing (batch)."""
+    known = registry.enabled_names() if among is None else list(among)
+    return [name for name in names if name not in known]
+
+
 def check_brokers(names, parser, context, among: list[str] | None = None) -> list[str]:
-    """`names` unchanged, once each is one of `among`: the enabled brokers,
-    unless a command (setup, health) works on every registered one."""
-    known = set(registry.enabled_names() if among is None else among)
-    for name in names:
-        if name not in known:
-            raise_parser_error(parser, f"Invalid broker specified: {name}", context)
+    """`names` unchanged, once each is one of `among` (`invalid_brokers`);
+    else the first that is not is refused as INVALID_ARGS."""
+    invalid = invalid_brokers(names, among)
+    if invalid:
+        raise_parser_error(parser, f"Invalid broker specified: {invalid[0]}", context)
     return list(names)
 
 

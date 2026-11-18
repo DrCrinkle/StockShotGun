@@ -49,9 +49,9 @@ from cli.common import (
     MessageSink,
     raise_parser_error,
     brokerage_for,
-    check_brokers,
     is_rehearsal,
     render_submission,
+    selected_brokers,
     store_path,
     submit,
 )
@@ -318,9 +318,7 @@ async def run_automate(
         raise_parser_error(
             parser, f"today override must be an MM/DD date this year: {exc}", context
         )
-    buy_brokers = (
-        check_brokers(args.broker, parser, context) if args.broker else registry.enabled_names()
-    )
+    buy_brokers = selected_brokers(args.broker, parser, context)
     service = RsaService(store_path(args))
     if is_rehearsal(context):
         with service.rehearsal() as rehearsal:
