@@ -8,7 +8,7 @@ from cli.account_selector import AccountSelectorError, parse_account_selectors
 from cli.common import (
     Brokerage,
     MessageSink,
-    _raise_parser_error,
+    raise_parser_error,
     brokerage_for,
     check_brokers,
     render_submission,
@@ -24,7 +24,7 @@ async def run_trade(
     args, parser, context, brokerage: Brokerage | None = None
 ) -> tuple[ExitCode, dict[str, Any]]:
     if not all([args.quantity, args.ticker]):
-        _raise_parser_error(
+        raise_parser_error(
             parser, "Quantity and ticker are required for buy/sell actions", context
         )
     ticker = args.ticker.strip().upper()

@@ -72,7 +72,7 @@ class AccountFlagParsingTest(unittest.TestCase):
     def _parse(self, argv):
         import main
 
-        parser = main._build_parser()
+        parser = main.build_parser()
         return parser.parse_args(argv)
 
     def test_account_flag_appends(self):

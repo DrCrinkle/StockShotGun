@@ -68,7 +68,7 @@ def store_path(args) -> str:
     return getattr(args, "db_path", None) or settings.store_path()
 
 
-def _raise_parser_error(parser, message, context) -> NoReturn:
+def raise_parser_error(parser, message, context) -> NoReturn:
     if context.output_format != "json":
         parser.print_usage(sys.stderr)
     raise CliRuntimeError(
@@ -83,7 +83,7 @@ def check_brokers(names, parser, context, among: list[str] | None = None) -> lis
     known = set(registry.enabled_names() if among is None else among)
     for name in names:
         if name not in known:
-            _raise_parser_error(parser, f"Invalid broker specified: {name}", context)
+            raise_parser_error(parser, f"Invalid broker specified: {name}", context)
     return list(names)
 
 

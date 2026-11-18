@@ -1,4 +1,4 @@
-"""The `sweep` CLI handler's JSON `data` contract (`cli.sweep._run_sweep`).
+"""The `sweep` CLI handler's JSON `data` contract (`cli.sweep.run_sweep`).
 
 Pins the envelope shape (top-level keys, per-result keys, summary keys), the
 classification of the three holdings outcomes a broker can produce (shares
@@ -107,7 +107,7 @@ def _args(db_path, **over):
 
 def _sweep(args, mock=False, reader=THREE_BROKERS):
     return asyncio.run(
-        sweep_mod._run_sweep(
+        sweep_mod.run_sweep(
             args, argparse.ArgumentParser(prog="sweep"), _ctx(mock), read_holdings=reader
         )
     )

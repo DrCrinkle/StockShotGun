@@ -39,7 +39,7 @@ def _print_signals(
         )
 
 
-async def _run_signals(
+async def run_signals(
     args,
     parser,
     context,

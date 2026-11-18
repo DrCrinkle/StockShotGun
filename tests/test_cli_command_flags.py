@@ -62,7 +62,7 @@ def test_the_table_names_every_command():
     ],
 )
 def test_a_command_that_reads_a_flag_accepts_it(flag, value, command, positionals):
-    args = main._build_parser().parse_args([command, *positionals, flag, value])
+    args = main.build_parser().parse_args([command, *positionals, flag, value])
     assert str(getattr(args, flag.lstrip("-").replace("-", "_"))) == value
 
 
@@ -77,22 +77,22 @@ def test_a_command_that_reads_a_flag_accepts_it(flag, value, command, positional
 )
 def test_a_command_that_ignores_a_flag_rejects_it(flag, value, command, positionals):
     with pytest.raises(SystemExit) as excinfo:
-        main._build_parser().parse_args([command, *positionals, flag, value])
+        main.build_parser().parse_args([command, *positionals, flag, value])
     assert excinfo.value.code == int(ExitCode.INVALID_ARGS)
 
 
 @pytest.mark.parametrize("flag,value", [("--db-path", "/tmp/s.sqlite3"), ("--split-ratio", "1:10")])
 def test_batch_flags_still_parse_without_a_subcommand(flag, value):
-    args = main._build_parser().parse_args(["--from-file", "orders.json", flag, value])
+    args = main.build_parser().parse_args(["--from-file", "orders.json", flag, value])
     assert getattr(args, flag.lstrip("-").replace("-", "_")) == value
 
 
 def test_a_root_db_path_survives_the_subcommand():
     """A subcommand's copy defaults to SUPPRESS, so it cannot overwrite it."""
-    args = main._build_parser().parse_args(["--db-path", "/tmp/s.sqlite3", "status"])
+    args = main.build_parser().parse_args(["--db-path", "/tmp/s.sqlite3", "status"])
     assert args.db_path == "/tmp/s.sqlite3"
 
 
 def test_automate_defaults_without_its_flags():
-    args = main._build_parser().parse_args(["automate"])
+    args = main.build_parser().parse_args(["automate"])
     assert (args.recap_file, args.today_mmdd, args.default_qty) == ("", "", 1)

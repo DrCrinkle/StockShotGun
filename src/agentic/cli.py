@@ -102,7 +102,7 @@ def _print(payload: Any, as_json: bool) -> None:
         print(payload)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentic.cli",
         description="Gated multi-broker CLI — every order routes through the enforcement core",
@@ -283,7 +283,7 @@ def run(argv: list[str] | None = None, *, engine: ExecutionEngine | None = None)
     else that raises is an error (exit 10, traceback on stderr), never
     reported as a refusal.
     """
-    args = _build_parser().parse_args(argv)
+    args = build_parser().parse_args(argv)
     handler = HANDLERS[args.cmd]
     # With --json, stdout carries only the payload: broker SDKs and session
     # setup print to stdout, so that output goes to stderr while it runs.

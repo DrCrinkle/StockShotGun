@@ -14,7 +14,7 @@ from pathlib import Path
 import robin_stocks.robinhood as rh
 
 from brokers import registry
-from tui.app import _redirect_broker_sdk_outputs
+from tui.app import redirect_broker_sdk_outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK_MODULES = ("robin_stocks", "tastytrade", "firstrade", "schwab", "bbae_invest_api",
@@ -35,7 +35,7 @@ def test_robinhood_output_goes_to_the_panel_and_comes_back():
     before = rh.get_output()
     panel = io.StringIO()
 
-    restores = _redirect_broker_sdk_outputs(panel)
+    restores = redirect_broker_sdk_outputs(panel)
     try:
         assert rh.get_output() is panel
     finally:

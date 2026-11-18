@@ -19,14 +19,14 @@ from cli_runtime import (
     build_response_envelope,
 )
 
-from cli.common import _raise_parser_error
-from cli.automate import _run_automate_from_recap
+from cli.common import raise_parser_error
+from cli.automate import run_automate
 from cli.credentials import run_fidelity_login, run_setup, run_webull_token
 from cli.health import run_health
-from cli.signals import _run_signals
-from cli.status import _run_status
-from cli.sweep import _run_sweep
-from cli.batch import _run_batch_from_file
+from cli.signals import run_signals
+from cli.status import run_status
+from cli.sweep import run_sweep
+from cli.batch import run_batch
 from cli.holdings import run_holdings
 from cli.trade import run_trade
 
@@ -302,29 +302,29 @@ COMMANDS: dict[str, Command] = {
         Command(
             "automate",
             "Run automation from recap state",
-            _run_automate_from_recap,
+            run_automate,
             _automate_args,
         ),
         Command(
-            "sweep", "Detect post-reverse-split shares across brokers", _run_sweep, _sweep_args
+            "sweep", "Detect post-reverse-split shares across brokers", run_sweep, _sweep_args
         ),
         Command(
             "signals",
             "Scan/list reverse-split signals from the Nasdaq calendar",
-            _run_signals,
+            run_signals,
             _signals_args,
         ),
         Command(
             "status",
             "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)",
-            _run_status,
+            run_status,
             _status_args,
         ),
     )
 }
 
 
-def _reject_unhonored_account(args) -> None:
+def reject_unhonored_account(args) -> None:
     """Refuse `--account` on any path that does not honor it.
 
     Only the commands that honor it declare `--account`, so argparse rejects
@@ -355,12 +355,12 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     command = COMMANDS.get(args.action)
     if args.from_file:
         if command is not None and not command.accepts_from_file:
-            _raise_parser_error(
+            raise_parser_error(
                 parser,
                 f"--from-file runs a batch of buy/sell orders; it cannot be combined with {args.action}",
                 context,
             )
-        return await _run_batch_from_file(args, parser, context)
+        return await run_batch(args, parser, context)
     if command is None:
         raise CliRuntimeError("An action is required", ExitCode.INVALID_ARGS)
     if command.interactive_only and context.non_interactive:
@@ -434,7 +434,7 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
     )
 
 
-def _build_parser():
+def build_parser():
     parser = RuntimeArgumentParser(
         description="A one click solution to submitting an order across multiple brokers"
     )
@@ -444,7 +444,7 @@ def _build_parser():
     _split_ratio_arg(parser, default="")
     # Declared at the ROOT only so the batch path (`--from-file`, which takes
     # no subcommand) and a pre-subcommand `--account` parse cleanly enough to
-    # be REFUSED BY NAME at dispatch — see `_reject_unhonored_account`.
+    # be REFUSED BY NAME at dispatch — see `reject_unhonored_account`.
     # Without it argparse swallows the value as the `action` positional and
     # reports an invalid-choice error that never mentions --account.
     parser.add_argument(
@@ -510,7 +510,7 @@ def _shutdown_sessions_best_effort():
 
 
 def main():
-    parser = _build_parser()
+    parser = build_parser()
     args = parser.parse_args()
 
     context = ExecutionContext(
@@ -543,7 +543,7 @@ def main():
 
         # Before the TUI branch: the TUI has no account selector either, and
         # `run_cli` is never reached on that path.
-        _reject_unhonored_account(args)
+        reject_unhonored_account(args)
 
         if not any([args.action, args.quantity, args.ticker, args.from_file]):
             # The TUI always places live orders at live brokers: a rehearsal

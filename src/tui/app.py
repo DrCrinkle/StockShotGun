@@ -23,7 +23,7 @@ from tui.response_handler import ResponseWriter
 from tui.widgets import EditWithCallback, ResponseBox
 
 
-def _redirect_broker_sdk_outputs(stream) -> list[Callable[[], None]]:
+def redirect_broker_sdk_outputs(stream) -> list[Callable[[], None]]:
     """Point every enabled broker SDK that prints to a stream of its own at
     `stream`; returns the calls that put each one back. A broker whose SDK
     is not installed is left out, as the engine leaves it out of orders."""
@@ -583,7 +583,7 @@ def run_tui():
     response_writer = ResponseWriter(response_box.add_response)
     sys.stdout = response_writer
     sys.stderr = response_writer
-    restore_sdk_outputs = _redirect_broker_sdk_outputs(response_writer)
+    restore_sdk_outputs = redirect_broker_sdk_outputs(response_writer)
 
     event_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(event_loop)

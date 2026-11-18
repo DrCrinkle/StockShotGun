@@ -1,4 +1,4 @@
-"""Tests for the `status` CLI handler (`cli.status._run_status`).
+"""Tests for the `status` CLI handler (`cli.status.run_status`).
 
 Follows main.py's uniform contract: (args, parser, context) in,
 (ExitCode, data-dict) out. JSON envelope emission happens centrally in
@@ -9,7 +9,7 @@ import argparse
 import asyncio
 from datetime import datetime
 
-from cli.status import _run_status
+from cli.status import run_status
 from cli_runtime import ExecutionContext, ExitCode
 from harness import seed_trade
 from rsa_domain.ledger import RsaStore
@@ -22,7 +22,7 @@ NOW = datetime(2026, 7, 1, 12, 0, 0)
 
 def _run(tmp_path, output_format="json"):
     return asyncio.run(
-        _run_status(_args(tmp_path), None, _context(output_format), now=NOW)
+        run_status(_args(tmp_path), None, _context(output_format), now=NOW)
     )
 
 

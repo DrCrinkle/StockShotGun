@@ -12,7 +12,7 @@ from brokers import holdings as holdings_reader, registry
 from cli.common import (
     Brokerage,
     MessageSink,
-    _raise_parser_error,
+    raise_parser_error,
     brokerage_for,
     check_brokers,
     is_rehearsal,
@@ -45,11 +45,11 @@ async def _whole_shares_held(
     return held
 
 
-async def _run_automate_from_recap(
+async def run_automate(
     args, parser, context, brokerage: Brokerage | None = None
 ):
     if not args.recap_file:
-        _raise_parser_error(
+        raise_parser_error(
             parser, "--recap-file is required for automate action", context
         )
 
@@ -67,7 +67,7 @@ async def _run_automate_from_recap(
     try:
         today_date = in_year(args.today_mmdd, now.year) if args.today_mmdd else now.date()
     except ValueError as exc:
-        _raise_parser_error(
+        raise_parser_error(
             parser, f"today override must be an MM/DD date this year: {exc}", context
         )
     today_mmdd = today_date.strftime("%m/%d")
