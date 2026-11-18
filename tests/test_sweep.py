@@ -91,8 +91,6 @@ class SweepTickerTests(unittest.TestCase):
         self.assertEqual(result.observed_qty, 1.0)
 
     def test_each_result_belongs_to_the_broker_that_produced_it(self) -> None:
-        # The old fan-out zipped results against the unfiltered broker list,
-        # so one broker's error could be reported under another's name.
         async def read(broker: str, symbol: str):
             if broker == "Public":
                 raise RuntimeError("public down")

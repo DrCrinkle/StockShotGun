@@ -42,13 +42,14 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
     async def run_sweep(trade_id: int, dry_run: bool = True) -> dict[str, Any]:
         """Classify every position in an RSA trade against current broker
         holdings. Returns per-position `resolved_status` (share_arrived,
-        processing, ambiguous, awaiting_split, fractional_pending, error)
-        and a summary count.
+        processing, ambiguous, awaiting_split, fractional_pending, skipped =
+        the broker has no session, error = the read failed) and a summary
+        count. `symbol` is where the shares were seen: the ticker, or its
+        temporary `<ticker>D` symbol during reorganisation.
 
-        v0.2: `dry_run=False` ALSO writes each classification to `sweep_state`
-        via the canonical `rsa_store.record_sweep` primitive — the agentic
-        sweep is now feature-parity with the legacy `python3 main.py sweep
-        --from-trade <id>` CLI.
+        `dry_run=False` also writes each position whose holdings were read to
+        `sweep_state` (skipped and error positions are not written) — the
+        same sweep as the `sweep --from-trade <id>` CLI.
         """
         return await router.run_sweep(trade_id=trade_id, dry_run=dry_run)
 
@@ -137,7 +138,10 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         classified as `share_arrived`. Returns a `proposal_id` the agent
         passes to `execute_order` after principal review. Live sells still
         require the explicit two-step propose/execute flow with `--live` —
-        this tool only proposes.
+        this tool only proposes. A share held under the temporary
+        `<ticker>D` symbol is listed in `not_proposed`, never proposed: the
+        freeze list matches the exact ticker, so selling it is the operator's
+        call.
         """
         return await router.sell_arrived(trade_id=trade_id, price=price)
 

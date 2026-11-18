@@ -227,8 +227,9 @@ class ExecutionEngine:
 
     def _rsa(self) -> "RsaService":
         """The RSA service every RSA/signal tool delegates to. Imported here,
-        not at module load, so a surface that never touches RSA state never
-        imports the signal sources' HTTP clients."""
+        not at module load, so importing the engine does not import
+        `rsa_domain` (and the signal sources' HTTP clients) until an RSA tool
+        is called."""
         from rsa_domain.service import RsaService  # type: ignore[import-untyped]
 
         return RsaService(self.store_path)
@@ -544,23 +545,29 @@ class ExecutionEngine:
 
         ticker = sweep_result["ticker"]
 
-        # Group arrived legs by the symbol they are held under and their
-        # observed_qty: one OrderIntent has one symbol and one qty across all
-        # targets. A leg seen under the temporary `{ticker}D` symbol is sold
-        # under that symbol, the one the broker actually holds. The common
-        # case (one symbol, one qty) yields one proposal.
-        groups: dict[tuple[str, float], list[dict[str, Any]]] = {}
-        for c in arrived:
-            groups.setdefault((c["symbol"], float(c["observed_qty"])), []).append(c)
+        # A share seen under the temporary `{ticker}D` symbol is not proposed:
+        # the freeze list and limits match the exact ticker, so a sell under
+        # another symbol would slip past a freeze on this one. It is reported
+        # for the operator instead.
+        under_other_symbol = [c for c in arrived if c["symbol"] != ticker]
+        sellable = [c for c in arrived if c["symbol"] == ticker]
+
+        # v0.4 — group arrived legs by their observed_qty. Each unique qty
+        # becomes its own fan-out proposal (single OrderIntent must have one
+        # qty across all targets). For the common case (all legs same qty)
+        # this yields one proposal; for heterogeneous arrivals it yields N.
+        qty_groups: dict[float, list[dict[str, Any]]] = {}
+        for c in sellable:
+            qty_groups.setdefault(float(c["observed_qty"]), []).append(c)
 
         proposals: list[dict[str, Any]] = []
         ref_price = price if price is not None else 0.0
-        for (symbol, qty), group_legs in groups.items():
+        for qty, group_legs in qty_groups.items():
             targets = tuple(
                 BrokerAccount(c["broker"], c["account_id"]) for c in group_legs
             )
             intent = OrderIntent(
-                ticker=symbol,
+                ticker=ticker,
                 side=OrderSide.SELL,
                 qty=qty,
                 targets=targets,
@@ -580,7 +587,6 @@ class ExecutionEngine:
                 proposals.append(
                     {
                         "ok": False,
-                        "ticker": symbol,
                         "qty": qty,
                         "reason": e.reason,
                         "detail": str(e),
@@ -594,7 +600,6 @@ class ExecutionEngine:
             proposals.append(
                 {
                     "ok": True,
-                    "ticker": symbol,
                     "qty": qty,
                     "proposal_id": proposal.proposal_id,
                     "valid_until_ts": proposal.valid_until_ts,
@@ -612,7 +617,7 @@ class ExecutionEngine:
             )
 
         successful_proposals = [p for p in proposals if p.get("ok")]
-        return {
+        result: dict[str, Any] = {
             "ok": bool(successful_proposals),
             "trade_id": trade_id,
             "ticker": ticker,
@@ -632,6 +637,20 @@ class ExecutionEngine:
                 for c in arrived
             ],
         }
+        # Only present when some arrival was held under another symbol, so the
+        # common case keeps the original response shape.
+        if under_other_symbol:
+            result["not_proposed"] = [
+                {
+                    "broker": c["broker"],
+                    "account_id": c["account_id"],
+                    "symbol": c["symbol"],
+                    "observed_qty": c["observed_qty"],
+                    "reason": "held_under_temporary_symbol",
+                }
+                for c in under_other_symbol
+            ]
+        return result
 
     @logged_tool(tool="router.record_rsa_trade")
     async def record_rsa_trade(

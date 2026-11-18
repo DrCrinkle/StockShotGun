@@ -227,6 +227,49 @@ def test_a_mock_from_trade_sweep_records_nothing(tmp_path, monkeypatch):
     store.close()
 
 
+def test_a_broker_without_a_holdings_function_is_reported_under_its_own_name(
+    tmp_path, monkeypatch
+):
+    # The old fan-out built tasks only for brokers with a holdings function
+    # and zipped the results against every selected broker (strict=False):
+    # such a broker vanished from the output, and an exception surfacing from
+    # the gather would have been labelled with the wrong broker's name.
+    async def init(selected):
+        return None
+
+    monkeypatch.setattr(
+        sweep_mod,
+        "BROKER_FUNCTIONS",
+        {
+            "Chase": {"trade": None},  # registered, but no holdings function
+            "Public": {"holdings": _login_expired},
+            "Fennel": {"holdings": _arrived},
+        },
+    )
+    monkeypatch.setattr(
+        sweep_mod, "session_manager", SimpleNamespace(initialize_selected_sessions=init)
+    )
+    _, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Chase", "Public", "Fennel"]))
+
+    by_broker = {r["broker"]: r for r in data["results"]}
+    assert by_broker["Chase"]["status"] == "error"
+    assert by_broker["Public"]["details"].startswith("login expired")
+    assert (by_broker["Fennel"]["status"], by_broker["Fennel"]["account_id"]) == (
+        "share_arrived",
+        "A1",
+    )
+
+
+def test_from_trade_with_no_positions_is_invalid_args(tmp_path, brokers):
+    db_path = tmp_path / "db.sqlite3"
+    store = RsaStore(str(db_path))
+    trade_id = store.create_trade("AREB", "1:25")
+    store.close()
+    with pytest.raises(CliRuntimeError) as excinfo:
+        _sweep(_args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id))
+    assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
+
+
 def test_from_trade_with_a_ticker_is_rejected(tmp_path, brokers):
     with pytest.raises(CliRuntimeError):
         _sweep(_args(tmp_path / "db.sqlite3", from_trade=1))

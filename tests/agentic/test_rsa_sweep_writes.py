@@ -252,10 +252,13 @@ def _engine(tmp_path: Path, db_path: Path, specs: list[BrokerMCPSpec]) -> Execut
     )
 
 
-def test_sell_arrived_sells_a_share_found_under_the_temporary_symbol(tmp_path: Path):
+def test_sell_arrived_reports_but_does_not_propose_a_temporary_symbol_share(
+    tmp_path: Path,
+):
     """During reorganisation the post-split share can sit under `{ticker}D`.
-    The sweep finds it there, and the sell is proposed for the symbol the
-    broker holds, not the pre-split ticker it no longer has."""
+    The sweep finds it there. sell_arrived does not propose selling it: the
+    freeze list matches the exact ticker, so a sell under `AREBD` would slip
+    past a freeze on `AREB`. It is reported as not proposed instead."""
     db_path = tmp_path / "d.sqlite3"
     store = RsaStore(str(db_path))
     trade_id = store.create_trade(ticker="AREB", split_ratio="1:25")
@@ -269,10 +272,26 @@ def test_sell_arrived_sells_a_share_found_under_the_temporary_symbol(tmp_path: P
     assert classification["resolved_status"] == "share_arrived"
 
     out = asyncio.run(router.sell_arrived(trade_id, price=1.0))
-    assert out["ok"]
-    [proposal] = out["proposals"]
-    assert proposal["ticker"] == "AREBD"
-    assert proposal["qty"] == 1.0
+    assert out["ok"] is False
+    assert out["proposals"] == []
+    assert out["not_proposed"] == [
+        {
+            "broker": "FakeA",
+            "account_id": "acc1",
+            "symbol": "AREBD",
+            "observed_qty": 1.0,
+            "reason": "held_under_temporary_symbol",
+        }
+    ]
+
+
+def test_sell_arrived_keeps_its_shape_when_every_arrival_is_under_the_ticker(
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
+):
+    _, trade_id, router = rsa_db_and_router
+    out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
+    assert "not_proposed" not in out
+    assert all("ticker" not in p for p in out["proposals"])
 
 
 def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path):
