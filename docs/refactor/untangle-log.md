@@ -189,3 +189,6 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
   - BUG FIXED: None (skipped / bailed) was recorded as placed and fed RSA ledger capture.
   - Spec now matches code: TASTY_CLIENT_ID optional; Fidelity configured by jar (fidelityHealth).
   - Remaining R1 work: holdings Position contract + _coerce_qty; ambiguous outcomes (Chase/WF timeout after submit returns False).
+- P6 ✅ R1 holdings: brokers/holdings.py reader; _coerce_qty bug fixed (MCP run_sweep/sell_arrived now see real shares); holdings {} vs raise contract across 13 brokers; Chase/WF swallowed errors now raise.
+  - OPEN (Taylor): reconciliation gate has no stored-qty source; prefetch removed (outcome unchanged: never fires). Wire ledger qty or delete gate. ISA ISC-41 claims functional.
+  - Remaining: ambiguous trade outcomes (Chase/WF post-submit timeout → False) — only Fidelity raises; sweep.py/cli/sweep helpers still own parsers (R7).
