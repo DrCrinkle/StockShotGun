@@ -9,6 +9,8 @@ from typing import Any
 from cli_runtime import CliRuntimeError, ExitCode
 from rsa_domain.service import RsaService
 from brokers import holdings as holdings_reader, registry
+from brokers.accounts import is_blind
+from execution.sell_plan import scoped_sell_legs
 from cli.common import (
     Brokerage,
     MessageSink,
@@ -25,24 +27,70 @@ from rsa_domain.dates import in_year
 
 # Where an order came from: ("buy", buy_signals.id) or ("sell", trigger id).
 Source = tuple[str, int]
+# Where an order must place: (broker, account id), or (broker, None) when
+# the order names no account at that broker.
+Target = tuple[str, str | None]
 
 
-async def _whole_shares_held(
+def _targets(order: Order) -> set[Target]:
+    accounts = order.accounts or {}
+    return {
+        (broker, account_id)
+        for broker in order.brokers
+        for account_id in (accounts.get(broker) or [None])
+    }
+
+
+async def _sell_orders(
     engine: Any, ticker: str, brokers: list[str], say: Emit
-) -> dict[str, int]:
-    """Whole shares of `ticker` each broker holds; a fraction is not sold here.
-    A broker whose holdings cannot be read is reported and left out."""
+) -> list[Order]:
+    """The sell orders that sell every whole share of `ticker` held at
+    `brokers`; a fraction is not sold here.
+
+    An account-scoped broker sells each account's own whole shares in that
+    account (`scoped_sell_legs`, the sizing `sell_arrived` uses), so an
+    account holding none is never asked to sell. An account-blind broker gets
+    one blind order of its total, which its trade fn places in every account.
+    A broker whose holdings cannot be read is reported and left out.
+    """
     read = await engine.get_holdings(ticker, brokers)
-    held: dict[str, int] = {}
+    orders: list[Order] = []
     for entry in read["brokers"]:
+        broker = entry["broker"]
         if not entry.get("ok"):
-            say(
-                f"⚠ Holdings lookup failed for {ticker} on {entry['broker']}: "
-                f"{entry.get('error')}"
-            )
+            say(f"⚠ Holdings lookup failed for {ticker} on {broker}: {entry.get('error')}")
             continue
-        held[entry["broker"]] = int(holdings_reader.total_quantity(entry["holdings"], ticker))
-    return held
+        spec = registry.get(broker)
+        if spec is not None and spec.account_scoped_trade:
+            whole: dict[str, float] = {}
+            for account_id, qty in holdings_reader.quantity_by_account(
+                entry["holdings"], ticker
+            ).items():
+                if is_blind(account_id):
+                    # No account is named, so there is no account to sell in.
+                    say(f"⚠ {broker} reported {ticker} under no account; not sold")
+                    continue
+                whole[account_id] = float(int(qty))
+            for qty, account_ids in scoped_sell_legs(whole).items():
+                orders.append(_sell(ticker, int(qty), broker, {broker: account_ids}))
+            continue
+        total = int(holdings_reader.total_quantity(entry["holdings"], ticker))
+        if total > 0:
+            orders.append(_sell(ticker, total, broker, None))
+    return orders
+
+
+def _sell(
+    ticker: str, quantity: int, broker: str, accounts: dict[str, list[str]] | None
+) -> Order:
+    return Order(
+        action="sell",
+        quantity=quantity,
+        ticker=ticker,
+        price=None,
+        brokers=(broker,),
+        accounts=accounts,
+    )
 
 
 async def run_automate(
@@ -113,23 +161,10 @@ async def run_automate(
         # live run would.
         brokerage = brokerage or await brokerage_for(context)
         await brokerage.init_sessions(selected_brokers)
-        quantities = await _whole_shares_held(
+        for order in await _sell_orders(
             brokerage.engine, trigger.ticker, selected_brokers, messages
-        )
-
-        # One order per broker, so a broker holding nothing is not asked to sell.
-        for broker_name, quantity in quantities.items():
-            if quantity <= 0:
-                continue
-            orders.append(
-                Order(
-                    action="sell",
-                    quantity=quantity,
-                    ticker=trigger.ticker,
-                    price=None,
-                    brokers=(broker_name,),
-                )
-            )
+        ):
+            orders.append(order)
             sources.append(("sell", trigger.id))
 
     if not orders:
@@ -141,13 +176,15 @@ async def run_automate(
             "generated_orders": 0,
         }
 
-    # A source is executed once every broker it was sent to placed at
-    # least one leg. A sell trigger spans one order per broker, so the
-    # full expected set is known only across all of its orders.
-    expected: dict[Source, set[str]] = defaultdict(set)
+    # A source is executed once every target it was sent to placed: each
+    # named account, and at least one leg at each broker sent no account.
+    # A sell trigger spans several orders (one per broker, and per quantity
+    # at an account-scoped broker), so the full expected set is known only
+    # across all of its orders.
+    expected: dict[Source, set[Target]] = defaultdict(set)
     for order, source in zip(orders, sources):
-        expected[source].update(order.brokers)
-    placed: dict[Source, set[str]] = defaultdict(set)
+        expected[source].update(_targets(order))
+    placed: dict[Source, set[Target]] = defaultdict(set)
     marked: dict[str, list[int]] = {"buy": [], "sell": []}
 
     def mark_when_complete(outcome: OrderOutcome) -> None:
@@ -157,7 +194,9 @@ async def run_automate(
         if is_rehearsal(context) or outcome.rejected:
             return
         source = sources[outcome.index]
-        placed[source].update(outcome.placed_brokers)
+        for leg in outcome.legs:
+            if leg.ok:
+                placed[source].update({(leg.broker, leg.account_id), (leg.broker, None)})
         kind, source_id = source
         if source_id in marked[kind] or not expected[source] <= placed[source]:
             return
