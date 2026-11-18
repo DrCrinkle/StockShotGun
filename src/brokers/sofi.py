@@ -801,37 +801,16 @@ async def sofiGetHoldings(ticker=None):
         return None
 
 
-async def get_sofi_session(session_manager):
-    """Get or create SoFi session using browser automation."""
-    if "sofi" not in session_manager._initialized:
-        SOFI_USER = os.getenv("SOFI_USER")
-        SOFI_PASS = os.getenv("SOFI_PASS")
-        SOFI_TOTP = os.getenv("SOFI_TOTP")  # Optional TOTP secret
-
-        if not (SOFI_USER and SOFI_PASS):
-            session_manager.sessions["sofi"] = None
-            session_manager._initialized.add("sofi")
-            return None
-
-        try:
-            os.makedirs(settings.TOKENS_DIR, exist_ok=True)
-
-            sofi_session = {
-                "username": SOFI_USER,
-                "password": SOFI_PASS,
-                "totp_secret": SOFI_TOTP,
-                "cookies_path": str(settings.TOKENS_DIR / "sofi_cookies.pkl"),
-            }
-
-            session_manager.sessions["sofi"] = sofi_session
-            print("✓ SoFi credentials loaded")
-        except Exception as e:
-            print(f"✗ Failed to initialize SoFi session: {e}")
-            session_manager.sessions["sofi"] = None
-
-        session_manager._initialized.add("sofi")
-
-    return session_manager.sessions.get("sofi")
+async def get_sofi_session():
+    """Credentials for the once-per-process browser login (see _sofi_get_cookies)."""
+    os.makedirs(settings.TOKENS_DIR, exist_ok=True)
+    print("✓ SoFi credentials loaded")
+    return {
+        "username": os.getenv("SOFI_USER"),
+        "password": os.getenv("SOFI_PASS"),
+        "totp_secret": os.getenv("SOFI_TOTP"),
+        "cookies_path": str(settings.TOKENS_DIR / "sofi_cookies.pkl"),
+    }
 
 
 async def sofiAuthenticate(session, progress=None):

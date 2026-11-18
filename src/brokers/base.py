@@ -13,12 +13,9 @@ import httpx
 import asyncio
 import time
 import logging
-import traceback
 import threading
 from collections import OrderedDict
 from typing import Optional, Any
-import settings
-import interaction
 from brokers.registry import BROKERS as _REGISTRY
 
 
@@ -149,89 +146,6 @@ async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DE
         raise last_exception
     else:
         raise Exception("Retry operation failed")
-
-
-async def _login_broker(broker_api, broker_name):
-    """Helper function to handle login flow for BBAE"""
-    try:
-        await asyncio.to_thread(broker_api.make_initial_request)
-        login_ticket = await asyncio.to_thread(broker_api.generate_login_ticket_email)
-
-        if login_ticket.get("Data") is None:
-            raise Exception("Invalid response from generating login ticket")
-
-        if login_ticket.get("Data").get("needSmsVerifyCode", False):
-            if login_ticket.get("Data").get("needCaptchaCode", False):
-                captcha_image = await asyncio.to_thread(broker_api.request_captcha)
-                captcha_path = settings.PROJECT_ROOT / f"{broker_name}captcha.png"
-                await asyncio.to_thread(captcha_image.save, captcha_path, format="PNG")
-                captcha_input = await interaction.ask(
-                    f"CAPTCHA image saved to {captcha_path}. Please open it and type in the code: "
-                )
-                await asyncio.to_thread(
-                    broker_api.request_email_code, captcha_input=captcha_input
-                )
-            else:
-                await asyncio.to_thread(broker_api.request_email_code)
-
-            otp_code = await interaction.ask(f"Enter {broker_name} security code: ")
-            login_ticket = await asyncio.to_thread(
-                broker_api.generate_login_ticket_email, otp_code
-            )
-
-        login_response = await asyncio.to_thread(
-            broker_api.login_with_ticket, login_ticket.get("Data").get("ticket")
-        )
-        if login_response.get("Outcome") != "Success":
-            raise Exception(f"Login failed. Response: {login_response}")
-
-        return True
-
-    except interaction.InteractionRequired:
-        raise
-    except Exception as e:
-        print(f"Error logging into {broker_name}: {e}")
-        return False
-
-
-async def _get_broker_holdings(broker_api, broker_name, ticker=None):
-    """Helper function to get holdings for BBAE"""
-    try:
-        holdings_data = {}
-        holdings_response = await asyncio.to_thread(broker_api.get_account_holdings)
-
-        if holdings_response.get("Outcome") != "Success":
-            raise Exception(
-                f"Failed to get holdings: {holdings_response.get('Message')}"
-            )
-
-        positions = holdings_response.get("Data", [])
-
-        if ticker:
-            positions = [pos for pos in positions if pos.get("Symbol") == ticker]
-
-        account_info = await asyncio.to_thread(broker_api.get_account_info)
-        account_number = account_info.get("Data").get("accountNumber")
-
-        formatted_positions = [
-            {
-                "symbol": pos.get("Symbol", "Unknown"),
-                "quantity": float(pos.get("CurrentAmount", 0)),
-                "cost_basis": float(pos.get("CostPrice", 0)),
-                "current_value": float(pos.get("Last", 0))
-                * float(pos.get("CurrentAmount", 0)),
-            }
-            for pos in positions
-            if float(pos.get("CurrentAmount", 0)) > 0
-        ]
-
-        holdings_data[account_number] = formatted_positions
-        return holdings_data
-
-    except Exception as e:
-        print(f"Error retrieving {broker_name} holdings: {e}")
-        traceback.print_exc()
-        return None
 
 
 def normalize_qty(qty):

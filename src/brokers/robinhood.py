@@ -1,5 +1,6 @@
 """Robinhood broker integration."""
 
+import os
 import settings
 import asyncio
 import importlib
@@ -9,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
 import robin_stocks.robinhood as rh
-from brokers.base import retry_operation, rate_limiter, api_cache, normalize_qty
+from brokers.base import rate_limiter, api_cache, normalize_qty
 
 # Device-approval poll resilience. robin_stocks polls the push-approval
 # endpoint in a bare `while True` and indexes the reply with no None check
@@ -503,65 +504,26 @@ async def _assert_robinhood_logged_in() -> None:
         )
 
 
-async def get_robinhood_session(session_manager):
-    """Get or create Robinhood session."""
-    async with session_manager._get_session_lock("robinhood"):
-        if "robinhood" not in session_manager._initialized:
-            ROBINHOOD_USER = session_manager._get_env("ROBINHOOD_USER")
-            ROBINHOOD_PASS = session_manager._get_env("ROBINHOOD_PASS")
-            ROBINHOOD_MFA = session_manager._get_env("ROBINHOOD_MFA")
+async def get_robinhood_session():
+    """Log in and publish the account inventory (robin_stocks keeps the auth
+    itself in module globals)."""
+    _install_login_poll_resilience()
+    _install_order_post_guard()
 
-            if not (ROBINHOOD_USER and ROBINHOOD_PASS and ROBINHOOD_MFA):
-                session_manager.sessions["robinhood"] = None
-                session_manager._initialized.add("robinhood")
-                return None
+    mfa = pyotp.TOTP(os.getenv("ROBINHOOD_MFA")).now()
+    await asyncio.to_thread(
+        rh.login,
+        os.getenv("ROBINHOOD_USER"),
+        os.getenv("ROBINHOOD_PASS"),
+        mfa_code=mfa,
+        pickle_path=_TOKEN_DIR,
+    )
+    # `rh.login` swallows a failed challenge -- verify, don't trust. One
+    # attempt only: each retry sends a NEW device push and a new poll, which
+    # is exactly what tripped Robinhood's rate limiter.
+    await _assert_robinhood_logged_in()
 
-            _install_login_poll_resilience()
-            _install_order_post_guard()
-
-            async def _robinhood_login():
-                mfa = pyotp.TOTP(ROBINHOOD_MFA).now()
-                await asyncio.to_thread(
-                    rh.login,
-                    ROBINHOOD_USER,
-                    ROBINHOOD_PASS,
-                    mfa_code=mfa,
-                    pickle_path=_TOKEN_DIR,
-                )
-                # `rh.login` swallows a failed challenge -- verify, don't trust.
-                await _assert_robinhood_logged_in()
-                return True
-
-            try:
-                # max_attempts=1: each retry sends a NEW device push and a new
-                # poll, which is exactly what tripped Robinhood's rate limiter
-                # (RETRY_ATTEMPTS=3 meant 3 pushes per session init).
-                await retry_operation(_robinhood_login, max_attempts=1)
-                # Step 2 of specs/account-scoped-brokers.md: publish the real
-                # per-account ids so `session_manager_accounts` can discover one
-                # leg per account instead of silently falling back to the
-                # "primary" placeholder. This was the bare bool `True`, which
-                # failed that helper's `isinstance(session, dict)` guard.
-                # robin_stocks still holds the auth in module globals; this dict
-                # is the account inventory, not the credential.
-                _accounts = await _get_robinhood_accounts()
-                _account_ids = [
-                    str(a["account_number"])
-                    for a in _accounts
-                    if a.get("account_number")
-                ]
-                session_manager.sessions["robinhood"] = {
-                    "authenticated": True,
-                    "account_ids": _account_ids,
-                }
-                print(
-                    f"\u2713 Robinhood session initialized "
-                    f"({len(_account_ids)} account(s))"
-                )
-            except Exception as e:
-                print(f"✗ Failed to initialize Robinhood session: {e}")
-                session_manager.sessions["robinhood"] = None
-
-            session_manager._initialized.add("robinhood")
-
-        return session_manager.sessions.get("robinhood")
+    accounts = await _get_robinhood_accounts()
+    account_ids = [str(a["account_number"]) for a in accounts if a.get("account_number")]
+    print(f"✓ Robinhood session initialized ({len(account_ids)} account(s))")
+    return {"authenticated": True, "account_ids": account_ids}

@@ -220,42 +220,17 @@ async def schwabGetHoldings(ticker=None):
     return holdings_data if holdings_data else None
 
 
-async def get_schwab_session(session_manager):
-    """Get or create Schwab session."""
-    if "schwab" not in session_manager._initialized:
-        SCHWAB_API_KEY = os.getenv("SCHWAB_API_KEY")
-        SCHWAB_API_SECRET = os.getenv("SCHWAB_API_SECRET")
-        SCHWAB_CALLBACK_URL = os.getenv("SCHWAB_CALLBACK_URL")
-        SCHWAB_TOKEN_PATH = os.getenv("SCHWAB_TOKEN_PATH")
+async def get_schwab_session():
+    async def _initialize_schwab_client():
+        return await asyncio.to_thread(
+            auth.easy_client,
+            os.getenv("SCHWAB_API_KEY"),
+            os.getenv("SCHWAB_API_SECRET"),
+            os.getenv("SCHWAB_CALLBACK_URL"),
+            os.getenv("SCHWAB_TOKEN_PATH"),
+            interactive=False,
+        )
 
-        if not (
-            SCHWAB_API_KEY
-            and SCHWAB_API_SECRET
-            and SCHWAB_CALLBACK_URL
-            and SCHWAB_TOKEN_PATH
-        ):
-            session_manager.sessions["schwab"] = None
-            session_manager._initialized.add("schwab")
-            return None
-
-        async def _initialize_schwab_client():
-            return await asyncio.to_thread(
-                auth.easy_client,
-                SCHWAB_API_KEY,
-                SCHWAB_API_SECRET,
-                SCHWAB_CALLBACK_URL,
-                SCHWAB_TOKEN_PATH,
-                interactive=False,
-            )
-
-        try:
-            client = await retry_operation(_initialize_schwab_client)
-            session_manager.sessions["schwab"] = client
-            print("✓ Schwab session initialized")
-        except Exception as e:
-            print(f"✗ Failed to initialize Schwab session: {e}")
-            session_manager.sessions["schwab"] = None
-
-        session_manager._initialized.add("schwab")
-
-    return session_manager.sessions.get("schwab")
+    client = await retry_operation(_initialize_schwab_client)
+    print("✓ Schwab session initialized")
+    return client

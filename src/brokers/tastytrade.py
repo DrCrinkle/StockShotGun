@@ -173,31 +173,13 @@ async def tastyGetHoldings(ticker=None):
     return holdings_data
 
 
-async def get_tastytrade_session(session_manager):
-    """Get or create TastyTrade session."""
-    if "tastytrade" not in session_manager._initialized:
-        TASTY_CLIENT_SECRET = os.getenv("TASTY_CLIENT_SECRET")
-        TASTY_REFRESH_TOKEN = os.getenv("TASTY_REFRESH_TOKEN")
+async def get_tastytrade_session():
+    async def _create_tastytrade_session():
+        # Session() is synchronous and blocks on network I/O
+        return await asyncio.to_thread(
+            Session, os.getenv("TASTY_CLIENT_SECRET"), os.getenv("TASTY_REFRESH_TOKEN")
+        )
 
-        if not (TASTY_CLIENT_SECRET and TASTY_REFRESH_TOKEN):
-            session_manager.sessions["tastytrade"] = None
-            session_manager._initialized.add("tastytrade")
-            return None
-
-        async def _create_tastytrade_session():
-            # Session() constructor is synchronous but may block on network I/O
-            return await asyncio.to_thread(
-                Session, TASTY_CLIENT_SECRET, TASTY_REFRESH_TOKEN
-            )
-
-        try:
-            session = await retry_operation(_create_tastytrade_session)
-            session_manager.sessions["tastytrade"] = session
-            print("✓ TastyTrade session initialized")
-        except Exception as e:
-            print(f"✗ Failed to initialize TastyTrade session: {e}")
-            session_manager.sessions["tastytrade"] = None
-
-        session_manager._initialized.add("tastytrade")
-
-    return session_manager.sessions.get("tastytrade")
+    session = await retry_operation(_create_tastytrade_session)
+    print("✓ TastyTrade session initialized")
+    return session

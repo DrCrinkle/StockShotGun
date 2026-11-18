@@ -163,7 +163,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         name="TastyTrade",
         session_key="tastytrade",
         credentials=(
-            Credential("TASTY_CLIENT_ID", "OAuth Client ID"),
+            Credential("TASTY_CLIENT_ID", "OAuth Client ID", required=False),
             Credential("TASTY_CLIENT_SECRET", "OAuth Client Secret"),
             Credential("TASTY_REFRESH_TOKEN", "OAuth Refresh Token"),
         ),
@@ -329,8 +329,8 @@ _SPECS: tuple[BrokerSpec, ...] = (
         name="Fidelity",
         session_key="fidelity",
         credentials=(
-            Credential("FIDELITY_USER", "Username"),
-            Credential("FIDELITY_PASS", "Password"),
+            Credential("FIDELITY_USER", "Username (used by fidelity-login only)", required=False),
+            Credential("FIDELITY_PASS", "Password (used by fidelity-login only)", required=False),
         ),
         trade="brokers.fidelity:fidelityTrade",
         holdings="brokers.fidelity:fidelityGetHoldings",
@@ -338,6 +338,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.fidelity:get_fidelity_session",
         rate_limit=2,  # conservative: undocumented web endpoints
         authenticate="brokers.fidelity:fidelityAuthenticate",
+        health="brokers.fidelity:fidelityHealth",
         requires_mfa=True,  # login only, not per-order
         supports_fractional=True,  # metadata only; RSA buys 1 whole share
         # DELIBERATE v1 CHOICE, not an oversight

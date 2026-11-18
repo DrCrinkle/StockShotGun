@@ -233,43 +233,19 @@ async def firstradeGetHoldings(ticker=None):
         return None
 
 
-async def get_firstrade_session(session_manager):
-    """Get or create Firstrade session."""
-    if "firstrade" not in session_manager._initialized:
-        FIRSTRADE_USER = os.getenv("FIRSTRADE_USER")
-        FIRSTRADE_PASS = os.getenv("FIRSTRADE_PASS")
-        FIRSTRADE_MFA = os.getenv("FIRSTRADE_MFA")
+async def get_firstrade_session():
+    async def _create_firstrade_session():
+        return await asyncio.to_thread(
+            ft_account.FTSession,
+            username=os.getenv("FIRSTRADE_USER"),
+            password=os.getenv("FIRSTRADE_PASS"),
+            mfa_secret=os.getenv("FIRSTRADE_MFA"),
+            profile_path=f"{settings.TOKENS_DIR}/",
+        )
 
-        if not (FIRSTRADE_USER and FIRSTRADE_PASS and FIRSTRADE_MFA):
-            session_manager.sessions["firstrade"] = None
-            session_manager._initialized.add("firstrade")
-            return None
-
-        async def _create_firstrade_session():
-            """Create Firstrade session with retry support."""
-            return await asyncio.to_thread(
-                ft_account.FTSession,
-                username=FIRSTRADE_USER,
-                password=FIRSTRADE_PASS,
-                mfa_secret=FIRSTRADE_MFA,
-                profile_path=f"{settings.TOKENS_DIR}/",
-            )
-
-        try:
-            ft_ss = await retry_operation(_create_firstrade_session)
-            need_code = await asyncio.to_thread(ft_ss.login)
-            if need_code:
-                code = await interaction.ask("Please enter the pin sent to your email/phone: ")
-                await asyncio.to_thread(ft_ss.login_two, code)
-
-            session_manager.sessions["firstrade"] = ft_ss
-            print("✓ Firstrade session initialized")
-        except interaction.InteractionRequired:
-            raise
-        except Exception as e:
-            print(f"✗ Failed to initialize Firstrade session: {e}")
-            session_manager.sessions["firstrade"] = None
-
-        session_manager._initialized.add("firstrade")
-
-    return session_manager.sessions.get("firstrade")
+    ft_ss = await retry_operation(_create_firstrade_session)
+    if await asyncio.to_thread(ft_ss.login):
+        code = await interaction.ask("Please enter the pin sent to your email/phone: ")
+        await asyncio.to_thread(ft_ss.login_two, code)
+    print("✓ Firstrade session initialized")
+    return ft_ss

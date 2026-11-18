@@ -1210,50 +1210,16 @@ async def wellsfargoTrade(side, qty, ticker, price):
         return False
 
 
-async def get_wellsfargo_session(session_manager):
-    """Get or create Wells Fargo session."""
-    if "wellsfargo" not in session_manager._initialized:
-        WELLSFARGO_USER = os.getenv("WELLSFARGO_USER")
-        WELLSFARGO_PASS = os.getenv("WELLSFARGO_PASS")
-        WELLSFARGO_PHONE = os.getenv(
-            "WELLSFARGO_PHONE_SUFFIX"
-        )  # Optional phone suffix for 2FA
-
-        if not (WELLSFARGO_USER and WELLSFARGO_PASS):
-            session_manager.sessions["wellsfargo"] = None
-            session_manager._initialized.add("wellsfargo")
-            return None
-
-        try:
-            headless = os.getenv("HEADLESS", "false").lower() == "true"
-            client = WellsFargoClient(
-                username=WELLSFARGO_USER,
-                password=WELLSFARGO_PASS,
-                phone_suffix=WELLSFARGO_PHONE or "",
-                headless=headless,
-            )
-
-            wellsfargo_session = {
-                "username": WELLSFARGO_USER,
-                "password": WELLSFARGO_PASS,
-                "phone_suffix": WELLSFARGO_PHONE,
-                "client": client,
-            }
-
-            session_manager.sessions["wellsfargo"] = wellsfargo_session
-            broker_event("✓ Wells Fargo credentials loaded", logger=logger)
-        except Exception as e:
-            broker_event(
-                f"✗ Failed to initialize Wells Fargo session: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            session_manager.sessions["wellsfargo"] = None
-
-        session_manager._initialized.add("wellsfargo")
-
-    return session_manager.sessions.get("wellsfargo")
+async def get_wellsfargo_session():
+    """One persistent browser client per process; it logs in lazily."""
+    client = WellsFargoClient(
+        username=os.getenv("WELLSFARGO_USER"),
+        password=os.getenv("WELLSFARGO_PASS"),
+        phone_suffix=os.getenv("WELLSFARGO_PHONE_SUFFIX") or "",
+        headless=os.getenv("HEADLESS", "false").lower() == "true",
+    )
+    broker_event("✓ Wells Fargo credentials loaded", logger=logger)
+    return {"client": client}
 
 
 async def wellsfargoAuthenticate(session, progress=None):

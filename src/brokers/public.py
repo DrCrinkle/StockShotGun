@@ -356,52 +356,20 @@ async def publicGetHoldings(ticker=None):
         return None
 
 
-async def get_public_session(session_manager):
-    """Get or create Public session with official API."""
-    if "public" not in session_manager._initialized:
-        PUBLIC_API_SECRET = os.getenv("PUBLIC_API_SECRET")
+async def get_public_session():
+    secret = os.getenv("PUBLIC_API_SECRET")
+    access_token = _load_cached_token() or await _generate_access_token(secret)
+    if not access_token:
+        raise Exception("Failed to obtain access token")
 
-        if not PUBLIC_API_SECRET:
-            session_manager.sessions["public"] = None
-            session_manager._initialized.add("public")
-            return None
-
-        try:
-            # Try to load cached token first (checks expiration)
-            access_token = _load_cached_token()
-
-            # If no cached token or expired, generate a new one
-            if not access_token:
-                access_token = await _generate_access_token(PUBLIC_API_SECRET)
-
-            if not access_token:
-                raise Exception("Failed to obtain access token")
-
-            # Fetch all account IDs (with retry on token expiration)
+    account_ids = await _get_accounts(access_token)
+    if not account_ids:
+        # The cached token may have expired between the check and the call.
+        access_token = _load_cached_token() or await _generate_access_token(secret)
+        if access_token:
             account_ids = await _get_accounts(access_token)
+    if not account_ids:
+        print("⚠️  Public authenticated but no accounts found")
 
-            # If accounts fetch failed due to expired token, refresh and retry
-            if not account_ids:
-                # Token might have expired between check and use
-                access_token = await _refresh_token_if_needed(session_manager)
-                if access_token:
-                    account_ids = await _get_accounts(access_token)
-
-            if not account_ids:
-                print("⚠️  Public authenticated but no accounts found")
-
-            # Store session with token and account IDs
-            session_manager.sessions["public"] = {
-                "access_token": access_token,
-                "account_ids": account_ids,
-            }
-
-            print(f"✓ Public session initialized ({len(account_ids)} account(s) found)")
-        except Exception as e:
-            print(f"✗ Failed to initialize Public session: {e}")
-            traceback.print_exc()
-            session_manager.sessions["public"] = None
-
-        session_manager._initialized.add("public")
-
-    return session_manager.sessions.get("public")
+    print(f"✓ Public session initialized ({len(account_ids)} account(s) found)")
+    return {"access_token": access_token, "account_ids": account_ids}

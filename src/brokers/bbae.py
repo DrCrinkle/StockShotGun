@@ -7,10 +7,10 @@ import traceback
 
 from bbae_invest_api import BBAEAPI
 
-from brokers.base import _login_broker, _get_broker_holdings, rate_limiter, format_qty
+import interaction
+from brokers.base import format_qty, rate_limiter
 
 _NAME = "BBAE"
-_SESSION_KEY = "bbae"
 
 
 async def bbaeTrade(side, qty, ticker, price):
@@ -157,30 +157,95 @@ async def bbaeGetHoldings(ticker=None):
     return await _get_broker_holdings(broker, _NAME, ticker)
 
 
-async def get_bbae_session(session_manager):
-    """Get or create the broker session."""
-    if _SESSION_KEY not in session_manager._initialized:
-        user = os.getenv("BBAE_USER")
-        password = os.getenv("BBAE_PASS")
+async def _login_broker(broker_api, broker_name):
+    """Helper function to handle login flow for BBAE"""
+    try:
+        await asyncio.to_thread(broker_api.make_initial_request)
+        login_ticket = await asyncio.to_thread(broker_api.generate_login_ticket_email)
 
-        if not (user and password):
-            session_manager.sessions[_SESSION_KEY] = None
-            session_manager._initialized.add(_SESSION_KEY)
-            return None
+        if login_ticket.get("Data") is None:
+            raise Exception("Invalid response from generating login ticket")
 
-        try:
-            broker = await asyncio.to_thread(
-                BBAEAPI, user, password, creds_path=f"{settings.TOKENS_DIR}/"
-            )
-            if await _login_broker(broker, _NAME):
-                session_manager.sessions[_SESSION_KEY] = broker
-                print(f"✓ {_NAME} session initialized")
+        if login_ticket.get("Data").get("needSmsVerifyCode", False):
+            if login_ticket.get("Data").get("needCaptchaCode", False):
+                captcha_image = await asyncio.to_thread(broker_api.request_captcha)
+                captcha_path = settings.PROJECT_ROOT / f"{broker_name}captcha.png"
+                await asyncio.to_thread(captcha_image.save, captcha_path, format="PNG")
+                captcha_input = await interaction.ask(
+                    f"CAPTCHA image saved to {captcha_path}. Please open it and type in the code: "
+                )
+                await asyncio.to_thread(
+                    broker_api.request_email_code, captcha_input=captcha_input
+                )
             else:
-                session_manager.sessions[_SESSION_KEY] = None
-        except Exception as e:
-            print(f"✗ Failed to initialize {_NAME} session: {e}")
-            session_manager.sessions[_SESSION_KEY] = None
+                await asyncio.to_thread(broker_api.request_email_code)
 
-        session_manager._initialized.add(_SESSION_KEY)
+            otp_code = await interaction.ask(f"Enter {broker_name} security code: ")
+            login_ticket = await asyncio.to_thread(
+                broker_api.generate_login_ticket_email, otp_code
+            )
 
-    return session_manager.sessions.get(_SESSION_KEY)
+        login_response = await asyncio.to_thread(
+            broker_api.login_with_ticket, login_ticket.get("Data").get("ticket")
+        )
+        if login_response.get("Outcome") != "Success":
+            raise Exception(f"Login failed. Response: {login_response}")
+
+        return True
+
+    except interaction.InteractionRequired:
+        raise
+    except Exception as e:
+        print(f"Error logging into {broker_name}: {e}")
+        return False
+
+
+async def _get_broker_holdings(broker_api, broker_name, ticker=None):
+    """Helper function to get holdings for BBAE"""
+    try:
+        holdings_data = {}
+        holdings_response = await asyncio.to_thread(broker_api.get_account_holdings)
+
+        if holdings_response.get("Outcome") != "Success":
+            raise Exception(
+                f"Failed to get holdings: {holdings_response.get('Message')}"
+            )
+
+        positions = holdings_response.get("Data", [])
+
+        if ticker:
+            positions = [pos for pos in positions if pos.get("Symbol") == ticker]
+
+        account_info = await asyncio.to_thread(broker_api.get_account_info)
+        account_number = account_info.get("Data").get("accountNumber")
+
+        formatted_positions = [
+            {
+                "symbol": pos.get("Symbol", "Unknown"),
+                "quantity": float(pos.get("CurrentAmount", 0)),
+                "cost_basis": float(pos.get("CostPrice", 0)),
+                "current_value": float(pos.get("Last", 0))
+                * float(pos.get("CurrentAmount", 0)),
+            }
+            for pos in positions
+            if float(pos.get("CurrentAmount", 0)) > 0
+        ]
+
+        holdings_data[account_number] = formatted_positions
+        return holdings_data
+
+    except Exception as e:
+        print(f"Error retrieving {broker_name} holdings: {e}")
+        traceback.print_exc()
+        return None
+
+
+async def get_bbae_session():
+    broker = await asyncio.to_thread(
+        BBAEAPI, os.getenv("BBAE_USER"), os.getenv("BBAE_PASS"),
+        creds_path=f"{settings.TOKENS_DIR}/",
+    )
+    if not await _login_broker(broker, _NAME):
+        return None
+    print(f"✓ {_NAME} session initialized")
+    return broker

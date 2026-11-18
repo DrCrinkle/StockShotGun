@@ -1723,63 +1723,30 @@ async def fidelityGetOrderStatus(account_num: str, order_id: str) -> Optional[di
     return await _client_from(session).get_order_status(account_num, order_id)
 
 
-async def get_fidelity_session(session_manager: Any) -> Optional[dict[str, Any]]:
-    """Get or create the Fidelity session.
+async def get_fidelity_session() -> Optional[dict[str, Any]]:
+    """The saved browser session (cookie jar + cached context).
 
-    ``FIDELITY_USER``/``FIDELITY_PASS`` gate whether Fidelity is configured at
-    all; they are NOT used to log in. Login is interactive and human-driven
-    (``./stockshotgun fidelity-login``) because Fidelity challenges it with MFA.
-    The runtime state that matters is the cookie jar and the cached context,
-    both owned by :class:`FidelitySession`.
+    The COOKIE JAR is the real credential. ``FIDELITY_USER``/``_PASS`` are only
+    used by the interactive ``./stockshotgun fidelity-login`` (Fidelity
+    challenges login with MFA), so any process holding a jar is configured --
+    the MCP router included -- and one with neither is not.
     """
-    if "fidelity" not in session_manager._initialized:
-        fidelity_user = os.getenv("FIDELITY_USER")
-        fidelity_pass = os.getenv("FIDELITY_PASS")
-
-        # The COOKIE JAR is the real credential here. `FIDELITY_USER`/`_PASS` are
-        # never used to log in -- login is interactive and human-driven -- so
-        # gating solely on them forced two meaningless placeholder secrets into
-        # `.env` just to flip a boolean, and any process without them (the MCP
-        # router, for one) silently reported Fidelity as unconfigured while a
-        # perfectly good session sat on disk. An existing jar is sufficient.
-        has_jar = COOKIES_PATH.exists()
-
-        if not has_jar and not (fidelity_user and fidelity_pass):
-            session_manager.sessions["fidelity"] = None
-            session_manager._initialized.add("fidelity")
-            return None
-
-        try:
-            os.makedirs(settings.TOKENS_DIR, exist_ok=True)
-            state = FidelitySession()
-            session_manager.sessions["fidelity"] = {
-                "username": fidelity_user or "",
-                "password": fidelity_pass or "",
-                "session": state,
-                "cookies_path": str(state.cookies_path),
-                "ctx_path": str(state.ctx_path),
-            }
-            if state.cookies_path.exists():
-                broker_event("✓ Fidelity credentials loaded", logger=logger)
-            else:
-                broker_event(
-                    "✓ Fidelity credentials loaded — no cookie jar yet; run "
-                    "`./stockshotgun fidelity-login` before trading",
-                    level="warning",
-                    logger=logger,
-                )
-        except Exception as exc:
-            broker_event(
-                f"✗ Failed to initialize Fidelity session: {exc}",
-                level="error",
-                logger=logger,
-                exc=exc,
-            )
-            session_manager.sessions["fidelity"] = None
-
-        session_manager._initialized.add("fidelity")
-
-    return session_manager.sessions.get("fidelity")
+    if not COOKIES_PATH.exists() and not (
+        os.getenv("FIDELITY_USER") and os.getenv("FIDELITY_PASS")
+    ):
+        return None
+    os.makedirs(settings.TOKENS_DIR, exist_ok=True)
+    state = FidelitySession()
+    if state.cookies_path.exists():
+        broker_event("✓ Fidelity credentials loaded", logger=logger)
+    else:
+        broker_event(
+            "✓ Fidelity credentials loaded — no cookie jar yet; run "
+            "`./stockshotgun fidelity-login` before trading",
+            level="warning",
+            logger=logger,
+        )
+    return {"session": state}
 
 
 # ---------------------------------------------------------------------------
@@ -1897,3 +1864,18 @@ async def fidelityAuthenticate(session, progress=None):
     if ok is False:
         return False, reason or "Fidelity session expired; run `./stockshotgun fidelity-login`"
     return True, ""
+
+
+async def fidelityHealth(mock: bool = False):
+    """Configured means a saved session jar exists (or login credentials to make one).
+
+    Returns ``(ready, details, lines)`` like every broker readiness probe.
+    """
+    has_jar = COOKIES_PATH.exists()
+    has_login = bool(os.getenv("FIDELITY_USER") and os.getenv("FIDELITY_PASS"))
+    details = {"session_saved": has_jar, "login_credentials": has_login}
+    if has_jar:
+        return True, details, []
+    if has_login:
+        return False, details, ["no saved session: run `./stockshotgun fidelity-login`"]
+    return False, details, ["not configured: run `./stockshotgun fidelity-login`"]

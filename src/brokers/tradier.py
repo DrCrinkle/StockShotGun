@@ -230,79 +230,34 @@ async def tradierGetHoldings(ticker=None):
     return holdings_data
 
 
-async def get_tradier_session(session_manager):
-    """Get or create Tradier session and cache account IDs."""
-    if "tradier" not in session_manager._initialized:
-        TRADIER_ACCESS_TOKEN = os.getenv("TRADIER_ACCESS_TOKEN")
+async def get_tradier_session():
+    """Fetch the account ids for the access token (cached per token)."""
+    token = os.getenv("TRADIER_ACCESS_TOKEN")
+    cache_key = f"tradier_profile_{token[:10]}"
+    cached_profile = api_cache.get(cache_key)
+    if cached_profile:
+        count = len(cached_profile.get("account_ids", []))
+        print(f"✓ Tradier credentials available ({count} account{'s' if count != 1 else ''}) [cached]")
+        return cached_profile
 
-        if not TRADIER_ACCESS_TOKEN:
-            session_manager.sessions["tradier"] = None
-            print("✗ No Tradier credentials supplied")
-        else:
-            # Check if profile is cached
-            cache_key = f"tradier_profile_{TRADIER_ACCESS_TOKEN[:10]}"
-            cached_profile = api_cache.get(cache_key)
+    async def _fetch_tradier_profile():
+        response = await http_client.get(
+            "https://api.tradier.com/v1/user/profile",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        if response.status_code != 200:
+            raise Exception(f"Failed to fetch profile: HTTP {response.status_code}")
+        profile_data = response.json()
+        if not isinstance(profile_data, dict):
+            raise Exception(f"Unexpected profile response format: {profile_data}")
+        accounts = profile_data.get("profile", {}).get("account", [])
+        return {
+            "token": token,
+            "account_ids": [account["account_number"] for account in accounts] if accounts else [],
+        }
 
-            if cached_profile:
-                # Use cached profile data
-                session_manager.sessions["tradier"] = cached_profile
-                account_count = len(cached_profile.get("account_ids", []))
-                print(
-                    f"✓ Tradier credentials available ({account_count} account{'s' if account_count != 1 else ''}) [cached]"
-                )
-            else:
-                # Fetch and cache account IDs during initialization
-                async def _fetch_tradier_profile():
-                    headers = {
-                        "Authorization": f"Bearer {TRADIER_ACCESS_TOKEN}",
-                        "Accept": "application/json",
-                    }
-
-                    response = await http_client.get(
-                        "https://api.tradier.com/v1/user/profile", headers=headers
-                    )
-
-                    if response.status_code == 200:
-                        profile_data = response.json()
-                        if not isinstance(profile_data, dict):
-                            raise Exception(
-                                f"Unexpected profile response format: {profile_data}"
-                            )
-
-                        accounts = profile_data.get("profile", {}).get("account", [])
-                        account_ids = (
-                            [account["account_number"] for account in accounts]
-                            if accounts
-                            else []
-                        )
-
-                        return {
-                            "token": TRADIER_ACCESS_TOKEN,
-                            "account_ids": account_ids,
-                        }
-                    else:
-                        raise Exception(
-                            f"Failed to fetch profile: HTTP {response.status_code}"
-                        )
-
-                try:
-                    session_data = await retry_operation(_fetch_tradier_profile)
-
-                    # Cache the profile data
-                    api_cache.set(cache_key, session_data)
-
-                    session_manager.sessions["tradier"] = session_data
-                    account_count = len(session_data.get("account_ids", []))
-                    print(
-                        f"✓ Tradier credentials available ({account_count} account{'s' if account_count != 1 else ''})"
-                    )
-                except (ValueError, AttributeError) as e:
-                    print(f"Error parsing Tradier profile response: {e}")
-                    session_manager.sessions["tradier"] = None
-                except Exception as e:
-                    print(f"✗ Error initializing Tradier session: {e}")
-                    session_manager.sessions["tradier"] = None
-
-        session_manager._initialized.add("tradier")
-
-    return session_manager.sessions.get("tradier")
+    session_data = await retry_operation(_fetch_tradier_profile)
+    api_cache.set(cache_key, session_data)
+    count = len(session_data.get("account_ids", []))
+    print(f"✓ Tradier credentials available ({count} account{'s' if count != 1 else ''})")
+    return session_data

@@ -1085,33 +1085,15 @@ async def chaseTrade(side, qty, ticker, price):
         return False
 
 
-async def get_chase_session(session_manager):
-    """Get or create Chase session with persistent browser client."""
-    if "chase" not in session_manager._initialized:
-        CHASE_USER = os.getenv("CHASE_USER")
-        CHASE_PASS = os.getenv("CHASE_PASS")
-
-        if not (CHASE_USER and CHASE_PASS):
-            session_manager.sessions["chase"] = None
-            session_manager._initialized.add("chase")
-            return None
-
-        headless = os.getenv("HEADLESS", "false").lower() == "true"
-        client = ChaseClient(
-            username=CHASE_USER,
-            password=CHASE_PASS,
-            headless=headless,
-        )
-
-        session_manager.sessions["chase"] = {
-            "username": CHASE_USER,
-            "password": CHASE_PASS,
-            "client": client,
-        }
-        broker_event("✓ Chase credentials loaded", logger=logger)
-        session_manager._initialized.add("chase")
-
-    return session_manager.sessions.get("chase")
+async def get_chase_session():
+    """One persistent browser client per process; it logs in lazily."""
+    client = ChaseClient(
+        username=os.getenv("CHASE_USER"),
+        password=os.getenv("CHASE_PASS"),
+        headless=os.getenv("HEADLESS", "false").lower() == "true",
+    )
+    broker_event("✓ Chase credentials loaded", logger=logger)
+    return {"client": client}
 
 
 async def chaseAuthenticate(session, progress=None):

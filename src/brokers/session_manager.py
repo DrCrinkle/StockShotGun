@@ -5,7 +5,6 @@ Free-threaded Python 3.14 Compatibility:
 - Asyncio primitives remain for async coordination
 """
 
-import os
 import asyncio
 import logging
 import threading
@@ -18,8 +17,6 @@ logger = logging.getLogger(__name__)
 class BrokerSessionManager:
     """Manages authentication sessions for all brokers to avoid repeated logins."""
 
-    SELF_LOCKING_BROKERS = frozenset({"Robinhood"})
-
     # Broker identity + the per-broker `get_<x>_session` getter now live in
     # `brokers.registry` (ADR 0004). Session getters are resolved lazily, so
     # this manager no longer imports all broker modules at load time — a single
@@ -28,16 +25,8 @@ class BrokerSessionManager:
     def __init__(self):
         self.sessions = {}
         self._initialized = set()
-        self._env_cache = {}  # Cache environment variables
         self._session_locks = {}  # Prevent concurrent session creation for same broker
         self._lock = threading.Lock()  # Thread-safe access to shared state
-
-    def _get_env(self, key: str, default: str | None = None) -> str:
-        """Get environment variable with caching."""
-        with self._lock:
-            if key not in self._env_cache:
-                self._env_cache[key] = os.getenv(key, default)
-            return self._env_cache[key]
 
     def _get_session_lock(self, broker_name: str) -> asyncio.Lock:
         """Get or create a lock for a specific broker to prevent concurrent initialization."""
@@ -56,10 +45,14 @@ class BrokerSessionManager:
         Returns:
             Session object for the broker, or None if broker not found
         """
-        if registry.get(broker_name) is None:
+        spec = registry.get(broker_name)
+        if spec is None:
             logger.warning("Unknown broker requested", extra={"broker": broker_name})
             print(f"⚠️  Unknown broker: {broker_name}")
             return None
+        key = spec.session_key
+        if key in self._initialized:
+            return self.sessions.get(key)
 
         # Resolve the broker's session getter lazily from the registry. This is
         # where the broker module gets imported (on first use), not at manager
@@ -75,13 +68,22 @@ class BrokerSessionManager:
             print(f"⚠️  Session getter not found for {broker_name}")
             return None
 
-        # Most broker getters mutate shared state without taking the session lock.
-        # Centralize that locking here to prevent duplicate initialization flows.
-        if broker_name in self.SELF_LOCKING_BROKERS:
-            return await session_getter(self)
-
+        # Init once per process: concurrent callers wait on the broker's lock and
+        # then read the stored payload; a broker without its credentials is None.
         async with self._get_session_lock(broker_name):
-            return await session_getter(self)
+            if key not in self._initialized:
+                payload = None
+                if not spec.missing_credentials():
+                    try:
+                        payload = await session_getter()
+                    except interaction.InteractionRequired:
+                        raise
+                    except Exception as e:
+                        print(f"✗ Failed to initialize {broker_name} session: {e}")
+                with self._lock:
+                    self.sessions[key] = payload
+                    self._initialized.add(key)
+        return self.sessions.get(key)
 
     async def initialize_selected_sessions(self, broker_names):
         """Initialize sessions only for the specified brokers."""

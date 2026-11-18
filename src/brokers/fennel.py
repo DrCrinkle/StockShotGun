@@ -204,47 +204,22 @@ async def fennelGetHoldings(ticker=None):
         return None
 
 
-async def get_fennel_session(session_manager):
-    """Get or create Fennel session using official API."""
-    if "fennel" not in session_manager._initialized:
-        access_token = os.getenv("FENNEL_ACCESS_TOKEN")
+async def get_fennel_session():
+    access_token = os.getenv("FENNEL_ACCESS_TOKEN")
 
-        if not access_token:
-            session_manager.sessions["fennel"] = None
-            session_manager._initialized.add("fennel")
-            return None
-
-        async def _fetch_fennel_accounts():
-            headers = {
+    async def _fetch_fennel_accounts():
+        response = await http_client.get(
+            f"{API_BASE}/accounts/info",
+            headers={
                 "Authorization": f"Bearer {access_token}",
                 "Accept": "application/json",
                 "Content-Type": "application/json",
-            }
+            },
+        )
+        if response.status_code != 200:
+            raise Exception(f"Failed to fetch accounts: {response.text or 'Unknown error'}")
+        return [account["id"] for account in response.json().get("accounts", [])]
 
-            response = await http_client.get(
-                f"{API_BASE}/accounts/info", headers=headers, timeout=30.0
-            )
-
-            if response.status_code == 200:
-                accounts = response.json().get("accounts", [])
-                account_ids = [account["id"] for account in accounts]
-                return account_ids
-            else:
-                error_msg = response.text or "Unknown error"
-                raise Exception(f"Failed to fetch accounts: {error_msg}")
-
-        try:
-            account_ids = await retry_operation(_fetch_fennel_accounts)
-            session_manager.sessions["fennel"] = {
-                "access_token": access_token,
-                "account_ids": account_ids,
-            }
-            print(f"✓ Fennel session initialized ({len(account_ids)} account(s))")
-        except Exception as e:
-            print(f"✗ Failed to initialize Fennel session: {e}")
-            traceback.print_exc()
-            session_manager.sessions["fennel"] = None
-
-        session_manager._initialized.add("fennel")
-
-    return session_manager.sessions.get("fennel")
+    account_ids = await retry_operation(_fetch_fennel_accounts)
+    print(f"✓ Fennel session initialized ({len(account_ids)} account(s))")
+    return {"access_token": access_token, "account_ids": account_ids}
