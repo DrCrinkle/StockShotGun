@@ -346,7 +346,7 @@ def run_tui():
             interactive_auth_brokers,
             FAILED,
             READY,
-            authenticate_broker,
+            log_in_and_authenticate,
         )
 
         selected = current_order["selected_brokers"]
@@ -369,9 +369,8 @@ def run_tui():
         failed = []
 
         for broker_name in browser_brokers:
-            session = await session_manager.get_session(broker_name)
-            status, message = await authenticate_broker(
-                broker_name, session, progress=show_progress
+            status, message = await log_in_and_authenticate(
+                broker_name, session_manager.get_session, progress=show_progress
             )
             if message:
                 response_box.add_response(message)

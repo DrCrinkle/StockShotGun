@@ -6,7 +6,7 @@ is declared on `BrokerSpec.authenticate` and implemented in the broker module.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from brokers import registry
 
@@ -43,3 +43,18 @@ async def authenticate_broker(
     except Exception as exc:
         return (FAILED, f"{broker_name} auth failed: {exc}")
     return (READY, "") if ok else (FAILED, message)
+
+
+async def log_in_and_authenticate(
+    broker_name: str,
+    get_session: Callable[[str], Awaitable[Any]],
+    *,
+    progress: Optional[Callable[[str], None]] = None,
+) -> tuple[str, str]:
+    """`authenticate_broker` after getting the broker's session, whose login
+    may itself raise (a failed login): that broker fails, the rest go on."""
+    try:
+        session = await get_session(broker_name)
+    except Exception as exc:
+        return (FAILED, f"{broker_name} auth failed: {exc}")
+    return await authenticate_broker(broker_name, session, progress=progress)
