@@ -12,7 +12,7 @@ from execution.engine import ExecutionEngine
 
 def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
     """Wrap an ExecutionEngine into a FastMCP server with the agent-facing tools."""
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp import FastMCP  # type: ignore[attr-defined]
 
     app = FastMCP(name="ssg-router")
 

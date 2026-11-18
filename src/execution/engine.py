@@ -680,7 +680,7 @@ class ExecutionEngine:
         )
         items: list[dict[str, Any]] = []
         for name, res in zip(self.broker_servers.keys(), results):
-            if isinstance(res, Exception):
+            if isinstance(res, BaseException):
                 items.append({"broker": name, "ok": False, "error": str(res)})
             else:
                 items.append(res)
@@ -820,7 +820,7 @@ class ExecutionEngine:
             if isinstance(r, AccountDiscoveryError):
                 skips.append((broker_name, str(r)))
                 continue
-            if isinstance(r, Exception):
+            if isinstance(r, BaseException):
                 continue
             name, accounts = r
             # Order-preserving dedup: a broker session that reports the same
@@ -1042,7 +1042,7 @@ class ExecutionEngine:
         failure_count = 0
         for leg_proposal, leg in zip(proposal.legs, legs):
             name = leg_proposal.broker
-            if isinstance(leg, Exception):
+            if isinstance(leg, BaseException):
                 # Exception legs keep the full leg shape (account_id + reason
                 # + detail), so renderers and completion tracking treat them
                 # like any other failed leg.

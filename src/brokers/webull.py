@@ -43,6 +43,7 @@ import socket
 import time
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import quote
 
 from .base import api_cache, format_qty, http_client, rate_limiter
@@ -871,7 +872,7 @@ async def webullHealth(mock: bool = False):
     from .session_manager import session_manager
 
     profiles = load_profiles()
-    details = {
+    details: dict[str, Any] = {
         "profiles_configured": len(profiles),
         "profiles_token_ready": 0,
         "token_status": "missing",

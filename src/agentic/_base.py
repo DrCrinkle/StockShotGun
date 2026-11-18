@@ -38,7 +38,7 @@ def build_fastmcp_server(
     on machines without the `mcp` dep installed (e.g., for offline unit tests
     of broker SPECs).
     """
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp import FastMCP  # type: ignore[attr-defined]
 
     server = InProcessBroker(spec, core=core)
     app = FastMCP(name=f"ssg-{spec.name.lower()}")

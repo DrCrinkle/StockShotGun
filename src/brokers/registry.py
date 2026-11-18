@@ -389,7 +389,7 @@ def _spec_or_raise(name: str) -> BrokerSpec:
     return spec
 
 
-_call_cache: dict[str, Callable[..., Any]] = {}
+_call_cache: dict[tuple[str, str, str], Callable[..., Any]] = {}
 
 
 def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..., Any]:
@@ -401,24 +401,26 @@ def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..
     it, so the limit is paid exactly once and a broker with no session is
     skipped in one place (returning `skipped`) rather than in each function.
     """
-    wrapped = _call_cache.get(ref)
-    if wrapped is None:
-        fn = _resolve(ref)
+    key = (spec.name, ref, repr(skipped))
+    cached = _call_cache.get(key)
+    if cached is not None:
+        return cached
+    fn = _resolve(ref)
 
-        @functools.wraps(fn)
-        async def wrapped(*args: Any, **kwargs: Any) -> Any:
-            from brokers.base import rate_limiter
-            from brokers.session_manager import session_manager
+    @functools.wraps(fn)
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        from brokers.base import rate_limiter
+        from brokers.session_manager import session_manager
 
-            session = await session_manager.get_session(spec.name)
-            if session is None:
-                print(f"No {spec.name} credentials supplied, skipping")
-                return skipped
-            await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
-            return await fn(session, *args, **kwargs)
+        session = await session_manager.get_session(spec.name)
+        if session is None:
+            print(f"No {spec.name} credentials supplied, skipping")
+            return skipped
+        await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
+        return await fn(session, *args, **kwargs)
 
-        wrapped.__signature__ = _without_first_param(fn)  # type: ignore[attr-defined]
-        _call_cache[ref] = wrapped
+    wrapped.__signature__ = _without_first_param(fn)  # type: ignore[attr-defined]
+    _call_cache[key] = wrapped
     return wrapped
 
 
@@ -450,51 +452,6 @@ def resolve_validate(name: str) -> Optional[ValidateFn]:
 def resolve_session_getter(name: str) -> Callable[..., Awaitable[Any]]:
     """Resolve a broker's ``get_<x>_session`` coroutine function."""
     return _resolve(_spec_or_raise(name).session_getter)
-
-
-def get_broker_function(
-    broker_name: str, function_type: str
-) -> Optional[Callable[..., Any]]:
-    """Resolve a broker's ``"trade"`` / ``"holdings"`` / ``"validate"`` function
-    if the broker is enabled, else ``None``.
-
-    Registry-backed replacement for the old ``tui.broker_functions``
-    ``get_broker_function``. Returns ``None`` for an unknown or disabled broker,
-    or for a ``"validate"`` request on a broker that has no validate function.
-    """
-    spec = BROKERS.get(broker_name)
-    if spec is None or not spec.enabled:
-        return None
-    if function_type == "trade":
-        return resolve_trade(broker_name)
-    if function_type == "holdings":
-        return resolve_holdings(broker_name)
-    if function_type == "validate":
-        return resolve_validate(broker_name)
-    return None
-
-
-def broker_functions_map(
-    enabled_only: bool = True,
-) -> dict[str, dict[str, Callable[..., Any]]]:
-    """Build the ``{name: {"trade", "holdings", "validate"?}}`` map the CLI and
-    TUI consume (the shape the deleted ``tui.broker_functions.BROKER_CONFIG``
-    provided). The ``"validate"`` key is present only for brokers that have a
-    validate function. Resolving the refs imports those broker modules, so call
-    this from code that is going to dispatch to brokers anyway — not at the top
-    of a single-broker process.
-    """
-    specs = enabled_specs() if enabled_only else all_specs()
-    out: dict[str, dict[str, Callable[..., Any]]] = {}
-    for spec in specs:
-        entry: dict[str, Callable[..., Any]] = {
-            "trade": resolve_trade(spec.name),
-            "holdings": resolve_holdings(spec.name),
-        }
-        if spec.validate:
-            entry["validate"] = resolve_validate(spec.name)
-        out[spec.name] = entry
-    return out
 
 
 def resolve_authenticate(name: str) -> Optional[Callable[..., Awaitable[tuple[bool, str]]]]:
