@@ -1001,34 +1001,14 @@ async def chaseGetHoldings(session, ticker=None):
 
 
 async def chaseTrade(session, side, qty, ticker, price):
-    """Execute a trade on Chase.
+    """Place the order through the session's browser client.
 
-    Returns:
-        True: Trade executed successfully
-        False: Trade failed
-        None: No credentials (broker skipped)
+    True when Chase confirms the order, False when it definitively refuses.
+    Anything else RAISES, including the 120s timeout around the whole order:
+    a timeout after submit is not evidence the order failed, so it must not
+    read as "not placed" and invite a duplicate.
     """
-
-    client = session.get("client")
-    if not client:
-        broker_event(
-            "Chase client not initialized",
-            level="error",
-            logger=logger,
-        )
-        return False
-
-    try:
-        return await client.trade(side, qty, ticker, price)
-    except Exception as e:
-        broker_event(
-            f"Error during Chase trade: {e}",
-            level="error",
-            logger=logger,
-            exc=e,
-        )
-        traceback.print_exc()
-        return False
+    return await session["client"].trade(side, qty, ticker, price)
 
 
 async def get_chase_session():

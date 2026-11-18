@@ -1129,34 +1129,14 @@ async def wellsfargoGetHoldings(session, ticker=None):
 
 
 async def wellsfargoTrade(session, side, qty, ticker, price):
-    """Execute a trade on Wells Fargo Advisors.
+    """Place the order through the session's browser client.
 
-    Returns:
-        True: Trade executed successfully on at least one account
-        False: Trade failed on all accounts
-        None: No credentials (broker skipped)
+    True when Wells Fargo confirms the order, False when it definitively refuses.
+    Anything else RAISES, including the 120s timeout around the whole order:
+    a timeout after submit is not evidence the order failed, so it must not
+    read as "not placed" and invite a duplicate.
     """
-
-    client = session.get("client")
-    if not client:
-        broker_event(
-            "Wells Fargo client not initialized",
-            level="error",
-            logger=logger,
-        )
-        return False
-
-    try:
-        return await client.trade(side, qty, ticker, price)
-    except Exception as e:
-        broker_event(
-            f"Error during Wells Fargo trade: {e}",
-            level="error",
-            logger=logger,
-            exc=e,
-        )
-
-        return False
+    return await session["client"].trade(side, qty, ticker, price)
 
 
 async def get_wellsfargo_session():
