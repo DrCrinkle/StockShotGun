@@ -796,22 +796,16 @@ class ExecutionEngine:
         """Per-broker account_ids — one `list_accounts_at_broker` call per
         broker, in parallel.
 
-        Returns `(accounts_by_broker, discovery_skips)`. A broker that raises
-        `AccountDiscoveryError` is EXCLUDED from the fan-out and reported in
+        Returns `(accounts_by_broker, discovery_skips)`. A broker whose
+        discovery raises is EXCLUDED from the fan-out and reported in
         `discovery_skips` as `(broker, detail)`; its siblings are unaffected.
 
-        That guard fires whenever a `multi_account=True` spec's session yields
-        no real ids — which a merely expired token is enough to cause, because
-        several session initializers swallow an auth failure into
-        `sessions[key] = None` (e.g. `get_fennel_session`). Raising here would
-        turn one broker's dead token into an estate-wide abort mid-buy-window,
-        so the skip is per broker. It is surfaced rather than swallowed:
-        `propose_order` merges `discovery_skips` into its `skipped_brokers`,
-        which is what stops this being the silent degradation the guard exists
-        to prevent (ADR 0007).
-
-        Any other exception drops the broker without reporting it. That silent
-        drop is a known defect, tracked separately.
+        The usual cause is `AccountDiscoveryError`: a `multi_account=True`
+        broker whose session yielded no real ids, which a merely expired
+        token is enough to cause. Raising here would turn one broker's dead
+        token into an estate-wide abort mid-buy-window, so the skip is per
+        broker. It is surfaced rather than swallowed: `propose_order` merges
+        `discovery_skips` into its `skipped_brokers` (ADR 0007).
         """
         async def _one(name: str) -> tuple[str, list[str]]:
             return name, await self.broker_servers[name].list_accounts_at_broker()
@@ -828,8 +822,11 @@ class ExecutionEngine:
             if isinstance(r, AccountDiscoveryError):
                 skips.append((broker_name, str(r)))
                 continue
-            if isinstance(r, BaseException):
+            if isinstance(r, Exception):
+                skips.append((broker_name, f"{type(r).__name__}: {r}"))
                 continue
+            if isinstance(r, BaseException):
+                raise r
             name, accounts = r
             # Order-preserving dedup: a broker session that reports the same
             # account_id twice must not produce two legs, which would be two

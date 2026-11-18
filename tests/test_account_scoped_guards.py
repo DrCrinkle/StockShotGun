@@ -182,10 +182,10 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
         # The survivor still fans out normally.
         self.assertEqual(proposal["accounts_by_broker"], {"Good": ["A1"]})
 
-    def test_tolerates_ordinary_exception_from_one_broker(self):
-        """Unchanged: an ordinary failure is still dropped silently. Widening
-        the surfaced set to every exception is a separate, larger change and is
-        deliberately NOT part of R22."""
+    def test_reports_an_ordinary_exception_from_one_broker_as_a_skip(self):
+        """Any failure drops only that broker, and says so: a broker that
+        vanished from an order without a word is the silent degradation the
+        skip exists to prevent."""
         servers = {
             "Flaky": _FakeBrokerServer("Flaky", raises=RuntimeError("network blip")),
             "Good": _FakeBrokerServer("Good", accounts=["A1", "A2"]),
@@ -197,10 +197,11 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
             )
         )
         self.assertEqual(proposal["accounts_by_broker"], {"Good": ["A1", "A2"]})
-        self.assertNotIn(
-            "account_discovery_failed",
-            [s["reason"] for s in proposal["skipped_brokers"]],
-        )
+        [skip] = [
+            s for s in proposal["skipped_brokers"] if s["reason"] == "account_discovery_failed"
+        ]
+        self.assertEqual(skip["broker"], "Flaky")
+        self.assertEqual(skip["detail"], "RuntimeError: network blip")
 
 
 from execution.engine import (
@@ -210,17 +211,12 @@ from execution.engine import (
 
 
 class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
-    """`reject_untargetable_brokers`'s set of account-scoped broker names must
-    come from `brokers.registry.get(name)`, a typed `Optional[BrokerSpec]`
-    lookup — not `self.broker_servers[n].spec`. `broker_servers` is typed
-    `dict[str, BrokerPort]` (execution/ports.py), and `BrokerPort` declares
-    only the four async dispatch methods, no `.spec`. `SubprocessBrokerProxy`
-    (agentic/_subprocess.py) genuinely has no `.spec` attribute, so a
-    `.spec` reach-through would raise `AttributeError` under subprocess
-    wiring instead of the intended `AccountTargetError` — silently breaking
-    the BrokerPort in-process/subprocess interchangeability ADR 0003
-    promises. `_FakeBrokerServer` below is deliberately `.spec`-less, the
-    same shape a `SubprocessBrokerProxy` would present to this code path."""
+    """`reject_untargetable_brokers`'s set of account-scoped broker names comes
+    from `BrokerPort.account_scoped_trade`, never `.spec`:
+    `SubprocessBrokerProxy` has no `.spec`, so a reach-through would raise
+    `AttributeError` under subprocess wiring instead of the intended
+    `AccountTargetError`. `_FakeBrokerServer` below is deliberately
+    `.spec`-less, the shape a `SubprocessBrokerProxy` presents."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -229,11 +225,6 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
         self.core = make_core(tmp_path)
 
     def test_account_selection_on_a_spec_less_broker_raises_account_target_error(self):
-        # "NotARealBroker" is absent from brokers.registry entirely, so
-        # registry.get() returns None and the broker is correctly treated as
-        # not account-scoped (blind) — exercising exactly the branch that
-        # would have called `.spec` on the fake server had the old code
-        # still been in place.
         servers = {
             "NotARealBroker": _FakeBrokerServer(
                 "NotARealBroker", accounts=["A1", "A2"]
