@@ -14,7 +14,6 @@ from execution.in_process import _default_single_account
 from enforcement import (
     AuditLog,
     EnforcementCore,
-    LiveOrderRequiresConfirmation,
     ProposalStore,
 )
 from enforcement.circuit_breaker import CircuitBreaker

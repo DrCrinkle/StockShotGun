@@ -9,15 +9,10 @@ placed from these tools directly.
 from __future__ import annotations
 
 import asyncio
-import sys
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-
-SRC = Path(__file__).resolve().parents[2] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]

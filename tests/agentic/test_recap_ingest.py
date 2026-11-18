@@ -5,16 +5,10 @@ and the router's recap_ingest tool persists them to the automation store.
 from __future__ import annotations
 
 import asyncio
-import sys
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
-
-SRC = Path(__file__).resolve().parents[2] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from rsa_domain.recap import (  # type: ignore[import-untyped]

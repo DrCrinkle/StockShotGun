@@ -6,16 +6,12 @@ import hashlib
 import hmac
 import json
 import os
-import sys
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers import webull  # noqa: E402
+from brokers import webull
 
 
 _ENV = {"WEBULL_APP_KEY": "us.testkey", "WEBULL_APP_SECRET": "testsecret"}

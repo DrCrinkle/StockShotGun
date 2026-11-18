@@ -8,7 +8,6 @@ accounts. Expansion rewrites such a leg into one per account holding the ticker.
 
 import asyncio
 
-import pytest
 
 from rsa_domain.service import expand_blind_legs
 from rsa_domain.sweep import BrokerNotRegistered

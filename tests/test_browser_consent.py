@@ -11,13 +11,9 @@ needs the button.
 from __future__ import annotations
 
 import json
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers.browser_utils import (  # noqa: E402
+from brokers.browser_utils import (
     CONSENT_DISMISS_SELECTORS,
     describe_click_blocker,
     dismiss_consent_banner,

@@ -7,14 +7,9 @@ than collapsing to a single "primary" leg.
 from __future__ import annotations
 
 import asyncio
-import sys
 from pathlib import Path
 
 import pytest
-
-SRC = Path(__file__).resolve().parents[2] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker, make_session_accounts_fn, session_manager_accounts
 
@@ -120,7 +115,6 @@ def test_fennel_spec_discovers_real_per_account_legs():
     per-leg dispatch both reflect every account, closing the enforcement-
     accounting undercount the old shape produced."""
     from execution.in_process import build_broker_mcp_spec
-    from brokers import registry  # type: ignore[import-untyped]
     from brokers import registry  # type: ignore[import-untyped]
     from brokers.session_manager import session_manager  # type: ignore[import-untyped]
 

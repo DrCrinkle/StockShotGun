@@ -35,29 +35,16 @@ from __future__ import annotations
 import asyncio
 import json
 import pickle
-import sys
 import time
-from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import pytest
 
-SRC = Path(__file__).resolve().parents[1] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-fidelity = pytest.importorskip(
-    "brokers.fidelity",
-    reason=(
-        "src/brokers/fidelity.py is not on disk — see "
-        "specs/fidelity-broker-integration.md"
-    ),
-)
-
-from brokers import browser_utils  # noqa: E402
-from brokers import registry  # noqa: E402
-from brokers.session_manager import session_manager  # noqa: E402
+from brokers import browser_utils
+from brokers import fidelity
+from brokers import registry
+from brokers.session_manager import session_manager
 
 
 # --- URLs, verbatim from the spec's Evidence section ------------------------

@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from cli.account_selector import AccountSelectorError, parse_account_selectors  # noqa: E402
+from cli.account_selector import AccountSelectorError, parse_account_selectors
 
 
 class ParseAccountSelectorsTest(unittest.TestCase):

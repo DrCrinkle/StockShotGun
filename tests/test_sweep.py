@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import unittest
 from datetime import date
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers import registry  # noqa: E402
-from rsa_domain.ratio import parse_ratio  # noqa: E402
-from rsa_domain.recap import BROKER_ALIAS_MAP  # noqa: E402
-from rsa_domain.service import sweep_ticker  # noqa: E402
-from rsa_domain.sweep import (  # noqa: E402
+from brokers import registry
+from rsa_domain.ratio import parse_ratio
+from rsa_domain.recap import BROKER_ALIAS_MAP
+from rsa_domain.service import sweep_ticker
+from rsa_domain.sweep import (
     BROKER_PROFILES,
     HoldingsOutcome,
     SweepStatus,

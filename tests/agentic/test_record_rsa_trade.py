@@ -15,15 +15,10 @@ shape `RsaStore.create_trade`/`add_position` define and
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-SRC = Path(__file__).resolve().parents[2] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import AuditLog, EnforcementCore, ProposalStore

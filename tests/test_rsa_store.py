@@ -2,17 +2,11 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import sys
 import tempfile
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "src")
-if SRC not in sys.path:
-    sys.path.insert(0, SRC)
-
-from rsa_domain.ledger import RsaStore  # noqa: E402
-from rsa_domain.sweep import SweepStatus  # noqa: E402
+from rsa_domain.ledger import RsaStore
+from rsa_domain.sweep import SweepStatus
 
 
 class RsaStoreTradeTests(unittest.TestCase):

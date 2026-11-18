@@ -18,15 +18,11 @@ Two mechanisms, because there are two ways the flag can arrive:
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-import main  # noqa: E402
-from cli_runtime import CliRuntimeError, ExitCode  # noqa: E402
+import main
+from cli_runtime import CliRuntimeError, ExitCode
 
 # Every subcommand that does NOT read args.account, with the positionals each
 # needs to parse at all.

@@ -9,10 +9,8 @@ exercised end-to-end via the router.
 from __future__ import annotations
 
 import asyncio
-import sys
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -24,11 +22,6 @@ from enforcement import (
     ProposalStore,
 )
 from enforcement.circuit_breaker import CircuitBreaker
-
-# Ensure src/ is on sys.path so RsaStore import (lazy in router) resolves
-SRC = Path(__file__).resolve().parents[2] / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
 
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
 

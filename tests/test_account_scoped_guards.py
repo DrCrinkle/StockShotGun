@@ -9,18 +9,15 @@ than a migration problem. This fails it loudly at discovery instead.
 
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from enforcement import AuditLog, EnforcementCore, ProposalStore  # noqa: E402
-from enforcement.circuit_breaker import CircuitBreaker  # noqa: E402
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider  # noqa: E402
-from execution.in_process import (  # noqa: E402
+from enforcement import AuditLog, EnforcementCore, ProposalStore
+from enforcement.circuit_breaker import CircuitBreaker
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.in_process import (
     AccountDiscoveryError,
     BrokerMCPSpec,
     InProcessBroker,
@@ -232,7 +229,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
         self.assertEqual(skips, [])
 
 
-from execution.engine import (  # noqa: E402
+from execution.engine import (
     AccountTargetError,
     filter_accounts_by_selection,
 )
@@ -410,7 +407,7 @@ class FilterAccountsBySelectionTest(unittest.TestCase):
         )
 
 
-from execution.engine import reject_untargetable_brokers  # noqa: E402
+from execution.engine import reject_untargetable_brokers
 
 
 class RejectUntargetableBrokersTest(unittest.TestCase):

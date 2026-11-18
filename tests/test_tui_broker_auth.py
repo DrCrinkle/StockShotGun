@@ -3,15 +3,11 @@ out-of-band step, and what each broker's authenticate hook reports."""
 
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers.browser_utils import BrowserBrokerClient  # noqa: E402
-from tui.broker_auth import (  # noqa: E402
+from brokers.browser_utils import BrowserBrokerClient
+from tui.broker_auth import (
     interactive_auth_brokers,
     authenticate_broker,
 )
