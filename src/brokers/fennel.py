@@ -11,8 +11,7 @@ API_BASE = "https://api.fennel.com"
 async def _fennel_submit_order(access_token, account_id, side, qty, ticker, price):
     """POST one order to `/order/create` for exactly ONE Fennel account_id.
 
-    Shared by the account-scoped path and the fan-out loop in `fennelTrade`.
-    Never raises; returns True/False so callers can tally success.
+    Never raises: True when Fennel accepts the order, False otherwise.
     """
     headers = {
         "Authorization": f"Bearer {access_token}",
