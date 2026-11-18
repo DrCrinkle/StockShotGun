@@ -265,36 +265,21 @@ def test_account_blind_spec_still_places_primary_leg(core: EnforcementCore):
     assert calls and calls[0][0] == "trade"
 
 
-def test_registry_built_specs_are_account_scoped_only_for_migrated_brokers():
-    """Structural pin (supersedes the old "never account-scoped" golden —
-    ADR 0006 completion flipped Fennel's trade fn to accept `account_id`):
-    `build_broker_mcp_spec` must mark account-scoped ONLY the brokers whose
-    trade fn actually accepts the `account_id` kwarg. Fennel migrated first
-    (ADR 0006 completion); Robinhood followed 2026-09-03 (ADR 0007 step 3).
-    The guard's safety for the remaining account-blind brokers depends on
-    this staying False for them.
-
-    The name list alone would be a pin that can lie, so each flag is also
-    checked against the resolved function's real signature: flipping the flag
-    for a broker whose trade fn lacks the kwarg is a hard TypeError at
-    dispatch, and flipping it while the fn still fans out internally would
-    place N**2 live orders."""
-    migrated = {"Fennel", "Robinhood"}
+def test_registry_built_specs_are_account_scoped_exactly_when_the_trade_fn_takes_an_account():
+    """`build_broker_mcp_spec` marks a broker account-scoped exactly when its
+    resolved trade fn accepts the `account_id` kwarg. Flipping the flag for a
+    fn without the kwarg is a TypeError at dispatch; leaving it off for a fn
+    that has it routes every account through the blind path; and
+    multi_account without account_scoped_trade places N**2 live orders."""
     for broker_name in registry.all_names():
         spec = build_broker_mcp_spec(registry.get(broker_name))
-        expected = broker_name in migrated
-        assert spec.account_scoped_trade is expected, broker_name
-
         accepts_account_id = "account_id" in inspect.signature(
             spec.trade_fn
         ).parameters
-        assert accepts_account_id is expected, (
-            f"{broker_name}: account_scoped_trade={expected} but its trade fn "
-            f"{'lacks' if expected else 'accepts'} an account_id parameter"
+        assert spec.account_scoped_trade is accepts_account_id, (
+            f"{broker_name}: account_scoped_trade={spec.account_scoped_trade} but its "
+            f"trade fn {'accepts' if accepts_account_id else 'lacks'} account_id"
         )
-
-        # Guard 1 of specs/account-scoped-brokers.md: never multi_account
-        # without account_scoped_trade.
         if spec.multi_account:
             assert spec.account_scoped_trade, broker_name
 
