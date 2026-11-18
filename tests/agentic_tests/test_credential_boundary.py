@@ -36,7 +36,7 @@ from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     EnforcementCore,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENTIC_DIR = ROOT / "src" / "agentic"
@@ -171,9 +171,7 @@ def _credential_leaking_spec(name: str) -> BrokerMCPSpec:
             "refresh_token": "FAKE_REFRESH",
         }
 
-    return BrokerMCPSpec(
-        name=name, trade_fn=fake_trade, holdings_fn=fake_holdings
-    )
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
 def _serialize(obj: Any) -> str:

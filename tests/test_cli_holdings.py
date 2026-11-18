@@ -13,8 +13,8 @@ from cli.common import Brokerage
 from cli.holdings import run_holdings
 from cli_runtime import CliRuntimeError, ExecutionContext, ExitCode
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from execution.in_process import BrokerMCPSpec, InProcessBroker
-from harness import make_core
+from execution.in_process import InProcessBroker
+from harness import fake_broker, make_core
 
 
 def _brokerage(tmp_path, holdings_fn) -> Brokerage:
@@ -22,7 +22,7 @@ def _brokerage(tmp_path, holdings_fn) -> Brokerage:
         return True
 
     core = make_core(tmp_path)
-    spec = BrokerMCPSpec(name="Public", trade_fn=trade, holdings_fn=holdings_fn)
+    spec = fake_broker("Public", trade_fn=trade, holdings_fn=holdings_fn)
     engine = ExecutionEngine(
         broker_servers={"Public": InProcessBroker(spec, core=core)},
         core=core,

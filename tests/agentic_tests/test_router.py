@@ -13,7 +13,7 @@ from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     EnforcementCore,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 EXPECTED_ROUTER_TOOLS = {
     "list_brokers",
@@ -43,11 +43,7 @@ def _fake_broker(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 100.0}
 
-    return BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-    )
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
 @pytest.fixture
@@ -236,8 +232,8 @@ def test_router_partial_failure_isolates_legs(fake_router, core: EnforcementCore
         trade_log.append(("FakeB-boom",))
         raise RuntimeError("FakeB SDK explosion")
 
-    router.broker_servers["FakeB"].spec = BrokerMCPSpec(
-        name="FakeB",
+    router.broker_servers["FakeB"].spec = fake_broker(
+        "FakeB",
         trade_fn=boom,
         holdings_fn=router.broker_servers["FakeB"].spec.holdings_fn,
         list_accounts_fn=router.broker_servers["FakeB"].spec.list_accounts_fn,
@@ -309,8 +305,8 @@ def _multi_account_spec(
     async def fake_list():
         return accounts
 
-    return BrokerMCPSpec(
-        name=name,
+    return fake_broker(
+        name,
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         list_accounts_fn=fake_list,

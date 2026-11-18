@@ -27,7 +27,7 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from harness import make_core
+from harness import fake_broker, make_core
 
 
 def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
@@ -40,8 +40,8 @@ def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
     async def fake_list_accounts():
         return account_ids
 
-    return BrokerMCPSpec(
-        name=name,
+    return fake_broker(
+        name,
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         list_accounts_fn=fake_list_accounts,

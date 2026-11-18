@@ -15,7 +15,7 @@ from enforcement import (
     OrderIntent,
     OrderSide,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 EXPECTED_TOOLS = {
     "place_at_broker",
@@ -40,8 +40,8 @@ def _fake_spec() -> BrokerMCPSpec:
     # the `account_id` keyword `place_at_broker` passes when the flag is set.
     # The account-blind dispatch guard (final-review C1) is covered in
     # tests/agentic_tests/test_broker_mcp_server.py.
-    return BrokerMCPSpec(
-        name="FakeBroker",
+    return fake_broker(
+        "FakeBroker",
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         account_scoped_trade=True,

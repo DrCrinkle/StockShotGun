@@ -18,7 +18,7 @@ from enforcement import (
     OrderSide,
     idempotency_key,
 )
-from harness import make_core
+from harness import fake_broker, make_core
 
 
 class FakeProvider:
@@ -60,12 +60,8 @@ def _fake_spec(name: str = "FakeBroker") -> tuple[BrokerMCPSpec, list[Any]]:
         calls.append(("holdings", ticker))
         return {ticker or "ALL": 0.0}
 
-    spec = BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-        validate_fn=None,
-        account_scoped_trade=True,
+    spec = fake_broker(
+        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped_trade=True
     )
     return spec, calls
 
@@ -167,7 +163,7 @@ def _account_blind_spec(name: str = "BlindBroker") -> tuple[BrokerMCPSpec, list[
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 0.0}
 
-    spec = BrokerMCPSpec(name=name, trade_fn=fake_trade, holdings_fn=fake_holdings)
+    spec = fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
     return spec, calls
 
 
@@ -283,8 +279,8 @@ def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
     async def empty_holdings(ticker=None):
         return {}
 
-    spec = BrokerMCPSpec(
-        name="FlakyBroker",
+    spec = fake_broker(
+        "FlakyBroker",
         trade_fn=boom,
         holdings_fn=empty_holdings,
         # Places at "acc1" — see _fake_spec's note on account_scoped_trade.
@@ -334,12 +330,8 @@ def _returning_spec(value: Any, name: str = "ReturnBroker") -> BrokerMCPSpec:
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {}
 
-    return BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-        validate_fn=None,
-        account_scoped_trade=True,
+    return fake_broker(
+        name, trade_fn=fake_trade, holdings_fn=fake_holdings, account_scoped_trade=True
     )
 
 

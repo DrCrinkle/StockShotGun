@@ -17,7 +17,7 @@ from typing import Any
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from harness import make_core, rsa_router
+from harness import fake_broker, make_core, rsa_router
 from rsa_domain.ledger import RsaStore
 
 
@@ -54,7 +54,7 @@ def _blind_engine(
     store.close()
 
     core = make_core(tmp_path)
-    spec = BrokerMCPSpec(name="Blind", trade_fn=trade, holdings_fn=holdings)
+    spec = fake_broker("Blind", trade_fn=trade, holdings_fn=holdings)
     engine = rsa_router(
         broker_servers={"Blind": InProcessBroker(spec, core=core)},
         core=core,

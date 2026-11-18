@@ -17,7 +17,7 @@ from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
 from rsa_domain.ledger import RsaStore
-from harness import holdings_spec, make_core, rsa_router
+from harness import fake_broker, holdings_spec, make_core, rsa_router
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
@@ -253,7 +253,9 @@ def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path)
     async def no_session(ticker=None):
         return None
 
-    spec = BrokerMCPSpec(name="FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session)
+    spec = fake_broker(
+        "FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session
+    )
     out = asyncio.run(_engine(tmp_path, db_path, [spec]).run_sweep(trade_id, dry_run=False))
 
     [classification] = out["classifications"]
