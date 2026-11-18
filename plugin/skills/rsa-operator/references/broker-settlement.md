@@ -38,14 +38,16 @@ stalled. Constraints:
 **Trading-blocked** — Fennel.
 
 Blocks trading on the position until the post-split share arrives. A sell attempt before
-arrival fails by design, not by error. Fennel is also the only broker with real
+arrival fails by design, not by error. Fennel and Robinhood are the two brokers with real
 account-scoped dispatch (`multi_account=True`, `account_scoped_trade=True`), so each of
-its accounts is a separate gated leg.
+their accounts is a separate gated leg; the other eleven are dispatched one blind leg.
 
-**Unknown** — Tradier.
+**Unknown** — Tradier, Fidelity.
 
-RQD Clearing, with expensive reorganisation fees. Behaviour is not characterised; treat
-outcomes here as unproven and watch the fee side.
+Tradier is RQD Clearing, with expensive reorganisation fees. Behaviour is not
+characterised; treat outcomes here as unproven and watch the fee side. Fidelity has no
+tier at all yet: its `BROKER_PROFILES` entry is the unconfigured default (the 20-day
+window), so a late-looking Fidelity position has nothing here to be judged against.
 
 ## Using this during a sweep
 

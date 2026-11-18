@@ -46,9 +46,18 @@ spends one rate-limit slot, then calls the function.
 | Function | Signature | Returns |
 |----------|-----------|---------|
 | `get_{broker}_session` | `()` | the session payload; `None` when not configured; **raises** when the login failed |
-| `{broker}Trade` | `(session, side, qty, ticker, price)`, plus `account_id` when account-scoped | `True` placed, `False` definitely not placed; **raises** when the outcome is unknown (e.g. a timeout after submit) |
+| `{broker}Trade` | `(session, side, qty, ticker, price)`, plus `account_id` when account-scoped | `True` placed, `False` definitely not placed; **raises** when the outcome is unknown (e.g. a timeout after submit). The engine records anything but `True` (a `False` or a stray `None`) as not placed, and an exception as `broker_sdk_failure` |
 | `{broker}GetHoldings` | `(session, ticker=None)` | `{account_id: [position, ...]}`, `{}` when nothing is held; **raises** when any account cannot be read |
 | `{broker}Validate` (optional) | `(session, side, qty, ticker, price)` | `(True, "")` or `(False, reason)`; **raises** when the check itself fails (the engine's pre-flight reports it) |
+
+**Trade outcomes today.** The `Trade` row is the contract new code must meet; most
+existing brokers do not fully meet it yet. Robinhood, Tradier, Public, Firstrade, Schwab,
+TastyTrade, Webull, BBAE, Fennel and SoFi catch an exception raised while placing and
+report that account as not placed (`False`, or out of `success_count > 0`), so a `False`
+from them can still be an order that went through. Chase and Wells Fargo delegate to
+`BrowserBrokerClient.trade`, whose `_trade_impl` still returns `False` for some
+post-submit outcomes (see `docs/refactor/untangle-log.md`). Only Fidelity raises
+`FidelityOrderAmbiguous` for an unknown outcome.
 
 A position is a dict with `symbol` and `quantity`, plus optional
 `cost_basis`, `current_value`, `price` (see `holdings.py`). Never return a

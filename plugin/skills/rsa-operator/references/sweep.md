@@ -13,8 +13,10 @@ Two ways in:
 - **Single known trade:** `get_rsa_trade(trade_id)` via MCP. Read-only; returns the
   `rsa_trades` row plus all `rsa_positions` rows for that id.
 
-Either way, identify every trade whose `expected_split_date` is on or before today and
-which still has positions not yet in a terminal sold state.
+Either way, identify every trade whose `expected_split_date` is on or before today. The
+ledger never records a sale (`sold_at` is always empty, and `sold` is not a sweep
+status), so every recorded trade reads as open: work out which ones you have already
+sold from this session and from the operator, not from the snapshot.
 
 ## Step 2 — Sweep each due trade
 
@@ -30,7 +32,8 @@ Per-position `resolved_status` values: `share_arrived`, `processing`, `ambiguous
 `awaiting_split`, `fractional_pending`, `skipped` (the broker has no session, so nothing
 was read), `error` (the read failed; see `error`). Neither `skipped` nor `error` is
 written to `sweep_state`. `symbol` is where the shares were seen: the ticker, or its
-temporary `<ticker>D` symbol during reorganisation. `sell_arrived` never proposes a sale
+temporary `<ticker>D` symbol during reorganisation (a broker that shows nothing under the
+ticker is read a second time under `<ticker>D`). `sell_arrived` never proposes a sale
 under the temporary symbol (the freeze list matches the exact ticker); it lists those
 legs under `not_proposed` for the operator to decide.
 
@@ -53,14 +56,14 @@ For every leg classified `share_arrived`:
 sell_arrived(trade_id=<id>, price=<optional limit price>)
 ```
 
-This internally re-sweeps (dry-run) and proposes a sell for every arrived leg, grouped by
-observed quantity, so it can return more than one `proposal_id` when arrived quantities
-differ across brokers.
+This internally re-sweeps (dry-run) and proposes a sell for the arrived legs it can sell
+safely, grouped by observed quantity, so it can return more than one `proposal_id` when
+arrived quantities differ across brokers.
 
 Present ALL returned proposals, including any `ok:false` groups with their
-`reason` / `detail`. Do not hide gate rejections. **Get an explicit "yes" per proposal**
-before executing; a multi-group return means multiple separate approvals, not one blanket
-yes.
+`reason` / `detail`, and the `not_proposed` list (Step 5). Do not hide gate rejections.
+**Get an explicit "yes" per proposal** before executing; a multi-group return means
+multiple separate approvals, not one blanket yes.
 
 For each approved proposal:
 
@@ -71,15 +74,33 @@ execute_order(proposal_id=<id>, dry_run=false)
 Report per-leg results (`success_count` / `failure_count`, plus reason and detail for any
 failed leg).
 
-## Step 5 — Account-scoped dispatch guard
+## Step 5 — Read `not_proposed`
 
-If any leg fails with `reason="account_scoped_dispatch_unsupported"`, the position carries
-a real (non-`"primary"`) `account_id` on a broker whose trade function is account-blind,
-which is every broker except Fennel today. Surface this as a structural limitation and do
-not retry. Retrying with a different account id or broker list will not help; the
-underlying `TradeFn` needs threading for `account_id` first, which is out of scope here.
+`sell_arrived` adds a `not_proposed` list to its result, only when it is non-empty. Each
+entry names a `broker`, `account_id`, `symbol`, `observed_qty` and a `reason`. These are
+arrived positions the tool would not sell, and none of them is retried or worked around:
+
+- `held_under_temporary_symbol` — the shares are under `<ticker>D`. Selling there would
+  bypass a freeze on the ticker, so it is the operator's call.
+- `blind_broker_positions_not_all_arrived` — the broker is account-blind: its one sell
+  order is placed in every account on the login, so it is only proposed once every
+  position at that broker has arrived. Some here have not.
+- `blind_broker_accounts_hold_different_quantities` — an account-blind broker whose
+  accounts hold different quantities, so no single order size is right for all of them.
+- `blind_position_at_account_scoped_broker` — a position recorded under the blind
+  placeholder at a broker that can target one account (Robinhood, Fennel); no account is
+  named to sell from.
+
+Report each with its reason and leave the decision to the operator. The account-blind
+brokers are the other eleven (everyone except Robinhood and Fennel), and Fidelity is one
+of them.
+
+A leg that does reach `execute_order` addressed to a real account on an account-blind
+broker still fails with `reason="account_scoped_dispatch_unsupported"`; `sell_arrived`
+does not build such legs, so seeing it means the order was proposed some other way.
+Surface it and do not retry.
 
 ## Step 6 — Summary
 
 Report: trades swept, positions by resolved status, sells proposed / executed / failed,
-and any structural blocks hit in Step 5.
+and everything left under `not_proposed` with its reason.

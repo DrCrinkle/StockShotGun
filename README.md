@@ -22,6 +22,7 @@ Thirteen brokers, all enabled. `src/brokers/registry.py` is the source of truth.
 * **Webull**: official OpenAPI signed key (`WEBULL_APP_KEY` / `WEBULL_APP_SECRET`) plus a verified trade token (`./stockshotgun webull-token`)
 * **Wells Fargo**: username and password (browser automation)
 * **Chase**: username and password (browser automation)
+* **Fidelity**: one-time interactive sign-in (`./stockshotgun fidelity-login`), then the saved session is reused headlessly
 
 ## Getting Started
 First you will need to set up authentication
@@ -59,13 +60,16 @@ Robinhood's first-party offering, StockShotGun gives the agent one call that
 fans out across all 13 integrated brokers — the coordination problem this
 project was built to solve.
 
-**Architecture** — one MCP server process per broker (thirteen possible, all from
-a single generic entrypoint) + one router MCP fronting them + one shared
-`enforcement` library every order path imports. The router
-is the agent's surface; per-broker MCPs isolate credentials + crash blast
-radius; enforcement runs the safety gates (dollar limits, freeze list, per-leg
-confirmation tokens with intent-binding hashes, idempotency, audit log).
-See [ADR 0003](docs/adr/0003-mcp-fanout-architecture.md) for the decision
+**Architecture** — one `ExecutionEngine` (`src/execution/engine.py`) that the CLI, the
+TUI and the router MCP all sit on, plus one shared `enforcement` library every
+order path goes through. The router MCP (`python -m agentic.router`) is the
+agent's surface and runs every enabled broker in-process; enforcement runs the
+safety gates (dollar limits, freeze list, circuit breaker, per-leg confirmation
+tokens with intent-binding hashes, idempotency, audit log). A generic per-broker
+MCP entrypoint (`python -m agentic.broker <Name>`) serves a single broker over
+stdio for credential isolation; the default router does not use it.
+See [ADR 0003](docs/adr/0003-mcp-fanout-architecture.md) and
+[ADR 0006](docs/adr/0006-execution-engine-as-core.md) for the decision
 rationale and [docs/agentic/RSA_AGENT.md](docs/agentic/RSA_AGENT.md) for the
 RSA agent workflow.
 
@@ -81,7 +85,7 @@ git clone <this-repo> && cd StockShotGun && uv sync
 # 3. List brokers + their health
 PYTHONPATH=src uv run python -m agentic.cli --json list-brokers
 
-# 4. Dry-run a fan-out preview (no SDK calls, no live orders)
+# 4. Dry-run a fan-out preview (the full gate runs; no order is placed)
 PYTHONPATH=src uv run python -m agentic.cli --json dry-run buy 1 TSLA \
   --brokers Fennel --price 5.0
 
@@ -96,8 +100,8 @@ PYTHONPATH=src uv run python -m agentic.cli --json audit-verify
 ```
 
 Every order routes through the enforcement gate before any broker SDK runs.
-Live orders require the explicit two-step propose → execute flow — there is
-no single-call live order primitive, by design.
+On the agent surfaces, live orders require the explicit two-step propose →
+execute flow — there is no single-call live order primitive, by design.
 
 ### Starting the router MCP for agent consumption
 
@@ -105,13 +109,13 @@ no single-call live order primitive, by design.
 # Stdio MCP server — connect from Claude Desktop, MCP Inspector, etc.
 PYTHONPATH=src uv run python -m agentic.router
 
-# Per-broker MCP servers (one process per broker, for full credential
-# isolation when running over the network). One generic entrypoint serves any
-# broker in the registry — ADR 0004 superseded ADR 0003's per-broker modules.
+# A single-broker MCP server (one process, for credential isolation). One
+# generic entrypoint serves any broker in the registry — ADR 0004 superseded
+# ADR 0003's per-broker modules.
 PYTHONPATH=src uv run python -m agentic.broker Fennel
 ```
 
-The router exposes 13 agent-facing tools:
+The router exposes 16 agent-facing tools:
 
 | Tool | Purpose |
 |------|---------|
@@ -119,15 +123,21 @@ The router exposes 13 agent-facing tools:
 | `get_holdings` | Fan-out holdings query (credential-shaped fields stripped) |
 | `propose_order` | Mint a fan-out proposal — runs full safety pipeline |
 | `execute_order` | Execute a previously minted proposal with per-leg tokens |
-| `place_order` | Convenience: propose + dry-execute in one call |
+| `place_order` | Convenience: propose + dry-execute in one call (a live order needs a `proposal_id`) |
 | `get_rsa_trade` | Read an RSA trade's positions + sweep state |
-| `run_sweep` | Classify positions against current broker holdings |
-| `sell_arrived` | Propose sells for every ARRIVED leg in an RSA trade |
+| `run_sweep` | Classify positions against current broker holdings (`dry_run=False` records each observation) |
+| `sell_arrived` | Propose sells for every ARRIVED leg in an RSA trade; positions it cannot sell safely come back under `not_proposed` |
 | `record_rsa_trade` | Register an agent-placed buy into the sweep lifecycle |
-| `recap_ingest` | Parse a chat recap into buy / research / TBA pipelines |
-| `scan_signals` | Poll the Nasdaq splits calendar for reverse-split signals |
+| `recap_ingest` | Parse a chat recap into buy / sell-trigger / research / TBA pipelines |
+| `scan_signals` | Poll the Nasdaq splits calendar and FINRA's OTC Daily List for reverse-split signals |
+| `scan_split_filings` | Stage SEC EDGAR filings that mention a reverse split as leads |
+| `find_split_filings` | Live lookup of one issuer's reverse-split filings |
+| `dismiss_edgar_lead` | Dismiss an EDGAR lead with a reason |
 | `promote_signal` | Promote a calendar signal into the buy queue |
 | `dismiss_signal` | Dismiss a calendar signal with a reason |
+
+The RSA and signal tools live in `src/agentic/router/rsa_tools.py` over `RsaService`
+(`src/rsa_domain/service.py`).
 
 ## Special Thanks
 * [NelsonDane](https://github.com/NelsonDane/)

@@ -152,13 +152,13 @@
 <header class="top" id="overview">
   <h1>StockShotGun</h1>
   <div class="sub">A multi-broker trading tool that submits one order and fans it out across 13 brokerage accounts simultaneously. Reverse-split arbitrage (RSA) is the primary use case. This is a map of how it works <em>today</em>.</div>
-  <div class="meta">src/ · Python 3.13 · async-first · generated 2026-05-31, updated 2026-07-02 from live source</div>
+  <div class="meta">src/ · Python 3.14 · async-first · generated 2026-05-31, updated 2026-11-17 from live source</div>
 </header>
 
-<p class="lede">The system has six horizontal layers. A request enters through the <b>CLI/TUI/MCP</b>, is picked up by the <b>ExecutionEngine</b> — the single core every adapter sits on top of (ADR 0006) — passes a <b>safety gate</b> (the enforcement layer), is fanned out into one leg per <code>(broker, account)</code> over a <b>BrokerPort</b>, each leg hits a <b>broker integration</b>, and state lands in one of several <b>SQLite stores</b>. A separate <b>signals layer</b> feeds candidate tickers in from the Nasdaq splits calendar. The engine convergence — CLI, TUI, and the agent-facing MCP surface all calling the exact same <code>propose_order</code>/<code>execute_order</code> — is the single most important thing to understand here.</p>
+<p class="lede">The system has six horizontal layers. A request enters through the <b>CLI/TUI/MCP</b>, is picked up by the <b>ExecutionEngine</b> — the single core every adapter sits on top of (ADR 0006) — passes a <b>safety gate</b> (the enforcement layer), is fanned out into one leg per <code>(broker, account)</code> over a <b>BrokerPort</b>, each leg hits a <b>broker integration</b>, and state lands in one of several <b>SQLite stores</b>. A separate <b>signals layer</b> feeds candidate tickers in from the Nasdaq splits calendar, FINRA's OTC Daily List and SEC EDGAR filings. The engine convergence — CLI and TUI through one order-submission flow (<code>orders/submission.py</code>), and the agent-facing MCP surface, all calling the same <code>propose_order</code>/<code>execute_order</code> — is the single most important thing to understand here.</p>
 
 <div class="note">
-<b>Status:</b> <a href="adr/0006-execution-engine-as-core.md">ADR 0006</a> — Router promoted to <code>ExecutionEngine</code>, <code>cli_bridge.py</code> deleted — is <b>Accepted (2026-07-02)</b> and merged into this branch (PR #3, open). The RSA signals-detection layer (Nasdaq calendar → <code>calendar_signals</code> → promote → <code>buy_signals</code>) shipped to main via PR #2 the same day. This doc reflects that source. 301 tests passing.
+<b>Status:</b> <a href="adr/0006-execution-engine-as-core.md">ADR 0006</a> — Router promoted to <code>ExecutionEngine</code>, <code>cli_bridge.py</code> deleted — is <b>Accepted (2026-07-02)</b>. Since then: account-scoped dispatch for Robinhood and Fennel (<a href="adr/0007-account-scoped-broker-dispatch.md">ADR 0007</a>), EDGAR discovery (<a href="adr/0008-edgar-discovery-not-judgment.md">ADR 0008</a>), and an untangling pass that gave every order-placing surface one submission flow, moved the RSA code into one <code>rsa_domain</code> package behind one service, and moved every per-broker fact onto <code>BrokerSpec</code> (decision log: <code>docs/refactor/untangle-log.md</code>). This doc reflects the source after that pass.
 </div>
 
 <!-- ================= LAYERS ================= -->
@@ -177,69 +177,76 @@
 <div class="stack">
   <div class="layer cli">
     <div class="lname">Interface layer <span class="tag">human + agent</span></div>
-    <div class="ldesc">Argparse CLI (<code>buy / sell / holdings / health / sweep / automate / signals / status / setup</code>), an urwid TUI, and the agent-facing MCP router surface (<code>ssg-router</code>). All are thin adapters: they normalize into one <code>ExecutionContext</code> and JSON response envelope, then call straight into the <code>ExecutionEngine</code> below — there is no other way to place an order.</div>
+    <div class="ldesc">Argparse CLI (<code>buy / sell / holdings / health / sweep / automate / signals / status / setup / webull-token / fidelity-login</code>, plus <code>--from-file</code> batch), an urwid TUI, and the agent-facing MCP router surface (<code>ssg-router</code>). All are thin adapters: they normalize into one <code>ExecutionContext</code> and JSON response envelope, then place orders through one flow, <code>submit_orders</code> (<code>orders/submission.py</code>), which drives the <code>ExecutionEngine</code> below. The router and the agent CLI drive the engine's propose/execute directly.</div>
     <div class="mods">
-      <span class="mod"><b>main.py</b> · parser + dispatch</span>
-      <span class="mod"><b>cli/</b> trade·sweep·automate·batch·signals·status·common</span>
-      <span class="mod"><b>tui/</b> app·widgets·handlers</span>
+      <span class="mod"><b>main.py</b> · parser + <code>COMMANDS</code> table</span>
+      <span class="mod"><b>cli/</b> trade·batch·automate·sweep·signals·status·holdings·health·credentials·common</span>
+      <span class="mod"><b>orders/</b> submission·shared_engine·rsa_reader</span>
+      <span class="mod"><b>tui/</b> app·broker_status·broker_auth·input_handler·response_handler·widgets·holdings_view</span>
       <span class="mod"><b>cli_runtime.py</b> · context·envelope·exitcodes</span>
+      <span class="mod"><b>interaction.py</b> · operator prompts</span>
     </div>
   </div>
   <div class="arrowdn">▼</div>
   <div class="layer rsa">
     <div class="lname">Signals layer <span class="tag">detection — shipped 2026-07-02</span></div>
-    <div class="ldesc">Deterministic, no-LLM candidate detection feeding the trade flow. <code>signals scan</code> polls the Nasdaq corporate-actions splits calendar, normalizes reverse-split hits into <code>calendar_signals</code>, and a human or agent <code>promote_signal</code>s worthwhile ones into the existing <code>buy_signals</code> queue that <code>automate</code>'s due-buy path already consumes — the calendar is a second signal source next to chat recaps, not a parallel pipeline. NULL-dated signals are immediately due; promote refuses past-dated signals.</div>
+    <div class="ldesc">Deterministic, no-LLM candidate detection feeding the trade flow. <code>signals scan</code> polls the Nasdaq corporate-actions splits calendar and FINRA's OTC Daily List, normalizes reverse-split hits into <code>calendar_signals</code>, and a human or agent <code>promote_signal</code>s worthwhile ones into the existing <code>buy_signals</code> queue that <code>automate</code>'s due-buy path already consumes — the calendars are signal sources next to chat recaps, not a parallel pipeline. Separately, SEC EDGAR filings that mention a reverse split are staged as <em>leads</em> (<code>edgar_leads</code>), discovery only (ADR 0008). NULL-dated signals are immediately due; promote refuses past-dated signals. <code>RsaService</code> runs the scans for the CLI and the router alike.</div>
     <div class="mods">
-      <span class="mod"><b>signals/nasdaq.py</b> · fetch·parse CalendarSignal</span>
-      <span class="mod"><b>automation_recap.py</b> · calendar_signals table</span>
+      <span class="mod"><b>rsa_domain/signals/</b> · nasdaq·finra·edgar source adapters</span>
+      <span class="mod"><b>rsa_domain/recap.py</b> · recap parser + signal store (calendar_signals, buy_signals, edgar_leads…)</span>
+      <span class="mod"><b>rsa_domain/service.py</b> · RsaService.scan_signals·scan_split_filings</span>
       <span class="mod"><b>cli/signals.py</b> · scan·list</span>
-      <span class="mod"><b>router tools</b> · scan_signals·dismiss_signal·promote_signal</span>
+      <span class="mod"><b>router tools</b> · scan_signals·scan_split_filings·find_split_filings·dismiss_signal·promote_signal·dismiss_edgar_lead</span>
     </div>
   </div>
   <div class="arrowdn">▼</div>
   <div class="layer agent">
     <div class="lname">ExecutionEngine — the core <span class="tag">ADR 0006 · execution/engine.py</span></div>
-    <div class="ldesc"><code>ExecutionEngine</code> is the neutral core every adapter above sits on top of: <code>propose_order</code> → <code>execute_order</code> (two-phase), plus <code>place_order</code> (one-shot), <code>validate_targets</code> (pre-flight), <code>run_sweep</code>/<code>sell_arrived</code>, and the signal tools. It explodes one intent into N legs (one per real <code>broker×account</code> — for every caller, not just agents) and executes them concurrently via a <code>BrokerPort</code> protocol: <b>in-process</b> (<code>InProcessBroker</code>, default) or isolated <b>subprocess</b> (<code>SubprocessBrokerProxy</code>, <code>python -m agentic.broker &lt;Name&gt;</code>). The engine never imports <code>agentic/</code> — import direction is locked one-way (<code>agentic/ → execution/ → enforcement/</code>). <code>cli_bridge.py</code> is deleted; there is one propose path.</div>
+    <div class="ldesc"><code>ExecutionEngine</code> is the neutral core every adapter above sits on top of: <code>propose_order</code> → <code>execute_order</code> (two-phase), plus <code>place_order</code> (one-shot), <code>validate_targets</code> (pre-flight), <code>read_holdings</code> and <code>get_holdings</code>. It knows nothing of the RSA ledger or the signal calendars: those tools live at the MCP adapter (<code>agentic/router/rsa_tools.py</code>) over <code>RsaService</code>. It explodes one intent into N legs (one per real <code>broker×account</code> — for every caller, not just agents) and executes them concurrently via a <code>BrokerPort</code> protocol. The engine builds <b>in-process</b> brokers (<code>InProcessBroker</code>); <code>SubprocessBrokerProxy</code> (<code>agentic/_subprocess.py</code>, talking to <code>python -m agentic.broker &lt;Name&gt;</code>) satisfies the same protocol but nothing in the default router or CLI wires it. The engine never imports <code>agentic/</code> — import direction is locked one-way (<code>agentic/ → execution/ → enforcement/</code>). <code>cli_bridge.py</code> is deleted; there is one propose path.</div>
     <div class="mods">
-      <span class="mod"><b>execution/engine.py</b> · ExecutionEngine (class body relocated here)</span>
-      <span class="mod"><b>execution/ports.py</b> · BrokerPort protocol</span>
+      <span class="mod"><b>execution/engine.py</b> · ExecutionEngine</span>
+      <span class="mod"><b>execution/ports.py</b> · BrokerPort protocol · ExecutionResult · PlaceResult</span>
       <span class="mod"><b>execution/in_process.py</b> · InProcessBroker</span>
+      <span class="mod"><b>execution/sell_plan.py</b> · which sell legs a sweep can safely become</span>
       <span class="mod"><b>agentic/_subprocess.py</b> · SubprocessBrokerProxy</span>
-      <span class="mod"><b>agentic/router/_server.py</b> · FastMCP tools · Router alias</span>
+      <span class="mod"><b>agentic/router/_server.py</b> · FastMCP tools</span>
+      <span class="mod"><b>agentic/router/rsa_tools.py</b> · RSA + signal tools</span>
       <span class="mod"><b>execution/telemetry.py</b> · @logged_tool</span>
     </div>
   </div>
   <div class="arrowdn">▼</div>
   <div class="layer enf">
     <div class="lname">Enforcement layer <span class="tag">the safety spine</span></div>
-    <div class="ldesc"><code>EnforcementCore</code> runs every order through a pipeline before any money moves: <b>freeze-list → circuit-breaker → eligible-account filter → reconciliation → per-order &amp; daily USD limits → audit</b>. It then mints a two-phase <b>propose/execute</b> proposal carrying one single-use token per leg. This is the architectural heart of the project — and, post-ADR-0006, the one gate every surface passes through identically.</div>
+    <div class="ldesc"><code>EnforcementCore</code> runs every order through a pipeline before any money moves: <b>freeze-list → circuit-breaker → eligible-account filter → reconciliation → per-order &amp; daily USD limits → audit</b>. It then mints a two-phase <b>propose/execute</b> proposal carrying one single-use token per leg. This is the architectural heart of the project — and, post-ADR-0006, the one gate every surface passes through identically. Three of its checks have little to act on today: the engine supplies no stored quantity to reconciliation, the production account-status provider (<code>PermissiveAccountStatusProvider</code>) reports ample settled cash and no day trades, and an order with no price is estimated at $0, so it counts toward neither dollar cap.</div>
     <div class="mods">
       <span class="mod"><b>gate.py</b> · EnforcementCore</span>
       <span class="mod"><b>propose_execute.py</b> · ProposalStore + per-leg tokens</span>
       <span class="mod"><b>limits·freeze·circuit_breaker</b></span>
       <span class="mod"><b>account_checks·audit_log·intent</b></span>
+      <span class="mod"><b>safety_settings.py</b> · strict reads of the caps and breaker settings</span>
     </div>
   </div>
   <div class="arrowdn">▼</div>
   <div class="layer broker">
     <div class="lname">Broker integration layer <span class="tag">13 brokers · ADR 0004</span></div>
-    <div class="ldesc">One module per broker, each exposing <code>{broker}Trade</code> / <code>{broker}GetHoldings</code> / <code>get_{broker}_session</code>. A single lazy <code>registry.py</code> (<code>"module:symbol"</code> string refs) is the sole source of broker identity — importing it loads <em>zero</em> SDKs. Shared <code>base.py</code> holds the pooled httpx client, global rate limiter, and TTL cache. Most are API-based; Wells Fargo &amp; Chase use browser automation. Trade functions are account-blind (<code>TradeFn(side, qty, ticker, price)</code>) — a structural guard rejects any real-account leg on a spec not yet marked <code>account_scoped_trade</code>, and Fennel is pinned <code>multi_account=False</code> so its internal all-accounts fan-out can't multiply live orders under per-account dispatch.</div>
+    <div class="ldesc">One module per broker, each exposing <code>{broker}Trade</code> / <code>{broker}GetHoldings</code> / <code>get_{broker}_session</code>. A single lazy <code>registry.py</code> (<code>"module:symbol"</code> string refs) is the sole source of broker facts — one <code>BrokerSpec</code> carries identity, credentials, rate limit and hooks — and importing it loads <em>zero</em> SDKs. Broker functions take their session as the first argument and are called through a registry wrapper that looks up the session, skips an unconfigured broker and spends one rate-limit slot. The session manager owns login (once per process). Shared <code>base.py</code> holds the pooled httpx client, the per-broker rate limiter, the TTL cache and the transient-only retry. Most are API-based; Wells Fargo &amp; Chase use browser automation (a <code>BrowserBrokerClient</code> base), and SoFi and Fidelity use a browser only to mint a session. Robinhood and Fennel are account-scoped (<code>multi_account</code> + <code>account_scoped_trade</code>: one leg and one order per real account); the other eleven are account-blind and get one blind leg that they fan out across their own accounts, and a structural guard rejects any real-account leg addressed to one of them (ADR 0007).</div>
     <div class="mods">
       <span class="mod"><b>registry.py</b> · BrokerSpec single source</span>
-      <span class="mod"><b>base.py</b> · http_client·rate_limiter·api_cache·BrokerConfig</span>
-      <span class="mod"><b>session_manager.py</b></span>
-      <span class="mod"><b>robinhood·tradier·tasty·…·bbae·wellsfargo·chase</b></span>
+      <span class="mod"><b>base.py</b> · http_client·rate_limiter·api_cache·retry_operation</span>
+      <span class="mod"><b>session_manager.py</b> · one login per broker per process</span>
+      <span class="mod"><b>holdings.py·accounts.py·errors.py</b></span>
+      <span class="mod"><b>robinhood·tradier·tasty·…·bbae·wellsfargo·chase·fidelity</b></span>
     </div>
   </div>
   <div class="arrowdn">▼</div>
   <div class="layer data">
     <div class="lname">Persistence layer <span class="tag">several SQLite files</span></div>
-    <div class="ldesc">Ephemeral order proposals, an append-only audit log, RSA trade/position/sweep history, and automation/recap state (now including calendar signals) — each in its own store with its own lifecycle.</div>
+    <div class="ldesc">Ephemeral order proposals, an append-only audit log, RSA trade/position/sweep history, and automation/recap state (including calendar signals and EDGAR leads). The RSA ledger and the signal store share one SQLite file, <code>settings.store_path()</code>, opened through <code>rsa_domain/db.py</code>; the other stores have their own lifecycles.</div>
     <div class="mods">
       <span class="mod"><b>proposals.sqlite</b> · 300s TTL</span>
       <span class="mod"><b>audit.jsonl</b> · append-only</span>
-      <span class="mod"><b>rsa_store.py</b> · rsa_trades·rsa_positions·sweep_state·sweep_history</span>
-      <span class="mod"><b>automation.sqlite3</b> · buy_signals·calendar_signals·pending_sell_triggers</span>
+      <span class="mod"><b>rsa_domain/ledger.py</b> · rsa_trades·rsa_positions·sweep_state·sweep_history</span>
+      <span class="mod"><b>automation.sqlite3</b> · the ledger tables + buy_signals·calendar_signals·pending_sell_triggers·edgar_leads</span>
     </div>
   </div>
 </div>
@@ -251,32 +258,32 @@
 <div class="flow">
   <div class="fhead"><span class="dot" style="background:var(--cli)"></span>buy / sell — two-phase propose → execute, on the engine, for every caller</div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Parse &amp; pre-flight validate.</b> Resolve <code>--broker</code> selection from the registry; <code>engine.validate_targets</code> concurrently validates each broker can authenticate, dropping the ones that can't <em>before</em> gating. CLI, batch, automate, and TUI all call the same method.
-    <span class="ref"><code>cli/trade.py run_trade</code> → <code>ExecutionEngine.validate_targets</code> (<code>execution/engine.py:758</code>)</span>
+    <b>Parse, log in &amp; pre-flight validate.</b> The handler builds one <code>Order</code> per order (<code>--broker</code> names are checked against the registry) and hands them to <code>submit_orders</code>, which first initializes the named brokers' sessions, then runs <code>engine.validate_targets</code> for each order: each broker's own validate function runs concurrently, and a broker that fails it is dropped <em>before</em> gating. A broker with no validate function passes through. <code>buy</code>/<code>sell</code>, batch, automate and the TUI all go through this one flow.
+    <span class="ref"><code>cli/trade.py run_trade</code> → <code>cli/common.py submit</code> → <code>orders/submission.py submit_orders</code> → <code>ExecutionEngine.validate_targets</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b><span class="pill gate">GATE</span> Propose.</b> <code>get_engine()</code> (<code>cli/common.py</code>) returns the lazy singleton <code>ExecutionEngine</code>; <code>engine.propose_order(...)</code> discovers real per-account targets and calls <code>EnforcementCore.propose_order</code>: freeze-list, circuit-breaker, settled-cash/PDT account filter, reconciliation vs stored qty, per-order + daily USD limits, audit integrity check. <code>dry_run</code> is bound into the hashed intent for every caller, not just agents.
-    <span class="ref"><code>execution/engine.py:877 propose_order</code> → <code>gate.py:72</code></span>
+    <b><span class="pill gate">GATE</span> Propose.</b> <code>get_engine()</code> (<code>orders/shared_engine.py</code>) returns the lazy singleton <code>ExecutionEngine</code>; <code>submit_orders</code> proposes <em>every</em> order before executing any, so a gate refusal stops the run before anything is placed. <code>engine.propose_order(...)</code> discovers real per-account targets and calls <code>EnforcementCore.propose_order</code>: freeze-list, circuit-breaker, settled-cash/PDT account filter, reconciliation vs stored qty, per-order + daily USD limits, audit integrity check (see the note on the enforcement layer for which of those can fire today). <code>dry_run</code> is bound into the hashed intent for every caller, not just agents.
+    <span class="ref"><code>ExecutionEngine.propose_order</code> → <code>EnforcementCore.propose_order</code> (<code>enforcement/gate.py</code>)</span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
     <b><span class="pill tok">MINT</span> One proposal, N leg-tokens.</b> <code>propose_fanout</code> writes one <code>proposals</code> row (self-describing: ticker/side/qty/price/dry_run — ADR 0005) plus one <code>leg_proposals</code> row per target, each with a random 256-bit token bound to the SHA-256 of a <em>single-target</em> intent. Returns a <code>proposal_id</code>.
-    <span class="ref"><code>propose_execute.py:229 propose_fanout</code></span>
+    <span class="ref"><code>enforcement/propose_execute.py propose_fanout</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Execute (fan-out).</b> <code>engine.execute_order(proposal_id)</code> rebuilds the intent from the stored proposal alone, then <code>asyncio.gather</code>s one <code>place_at_broker</code> call per leg over the <code>BrokerPort</code>. A leg failure does <em>not</em> halt its siblings. <code>render_execution_result</code> (<code>cli/common.py</code>) then renders the engine's native per-leg result into the display shape each adapter expects — counts are per-<em>leg</em>, so a broker with taxable+IRA contributes 2, not 1.
-    <span class="ref"><code>execution/engine.py:936 execute_order</code> → <code>cli/common.py render_execution_result</code></span>
+    <b>Execute (fan-out).</b> <code>engine.execute_order(proposal_id)</code> rebuilds the intent from the stored proposal alone, then <code>asyncio.gather</code>s one <code>place_at_broker</code> call per leg over the <code>BrokerPort</code>. A leg failure does <em>not</em> halt its siblings. <code>render_execution_result</code> (<code>orders/submission.py</code>) then renders the engine's native per-leg result into the display shape each adapter expects — counts are per-<em>leg</em>, so a broker with taxable+IRA contributes 2, not 1. An execute-time rejection stops a CLI run and is shown and skipped past by the TUI (the one policy the surfaces differ on, <code>stop_on_rejection</code>).
+    <span class="ref"><code>ExecutionEngine.execute_order</code> → <code>orders/submission.py render_execution_result</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
     <b><span class="pill tok">VERIFY</span> Per-leg, at the broker boundary.</b> Each <code>InProcessBroker.place_at_broker</code> reconstructs its single-target intent, hashes it, and <code>consume_leg</code> atomically rejects unless the hash matches its stored token (defense in depth — same check whether in-process or subprocess). A leg addressed to a real account on a spec whose trade fn is account-blind fails cleanly with <code>account_scoped_dispatch_unsupported</code> rather than risking a double-buy.
-    <span class="ref"><code>execution/in_process.py place_at_broker</code> → <code>gate.py:173 gate_execute_leg</code></span>
+    <span class="ref"><code>execution/in_process.py place_at_broker</code> → <code>EnforcementCore.gate_execute_leg</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b><span class="pill sdk">SDK</span> Place the order.</b> Rate-limit (<code>rate_limiter.wait_if_needed</code>), then call the registry-resolved <code>{broker}Trade(side, qty, ticker, price)</code> — a sync SDK wrapped in <code>asyncio.to_thread</code>. Catch SDK exceptions per leg.
-    <span class="ref"><code>in_process.py spec.trade_fn</code> → <code>brokers/&lt;name&gt;.py</code></span>
+    <b><span class="pill sdk">SDK</span> Place the order.</b> The registry wrapper around the broker's trade function looks up the session, skips an unconfigured broker, and spends one rate-limit slot, then calls <code>{broker}Trade(session, side, qty, ticker, price)</code> (plus <code>account_id</code> for an account-scoped broker) — a sync SDK wrapped in <code>asyncio.to_thread</code>. Only a return of <code>True</code> counts as placed: <code>False</code> or <code>None</code> is <code>broker_reported_failure</code>, and an exception is caught per leg as <code>broker_sdk_failure</code>. The converse is not guaranteed: most brokers catch an exception raised while placing and report the account as <code>False</code>, so a failed leg is not always proof that nothing was placed.
+    <span class="ref"><code>in_process.py ResolvedBroker.trade_fn</code> → <code>registry.py _broker_call</code> → <code>brokers/&lt;name&gt;.py</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Record outcome &amp; aggregate.</b> Each leg writes an <code>execute</code> audit entry (fill qty/price, idempotency key) and updates the circuit breaker. <code>render_execution_result</code> / <code>aggregate_execution_results</code> shape the per-leg results into <code>{successful, failed, skipped}</code> → mapped to an <code>ExitCode</code> (SUCCESS / PARTIAL_BROKER_FAILURE / FULL_BROKER_FAILURE). A rejection (propose-time <code>GateError</code> or execute-time <code>rejected=True</code>) renders as zeros, never a false success.
-    <span class="ref"><code>gate.py:207 record_leg_outcome</code> → <code>cli_runtime.py:68 compute_trade_exit_code</code></span>
+    <b>Record outcome &amp; aggregate.</b> Each leg writes an <code>execute</code> audit entry (ticker, side, qty, idempotency key, USD amount, result) and updates the circuit breaker. Once every order has executed, each placed buy is written to the RSA ledger (<code>record_buy</code> → <code>RsaService.record_trade</code>) under split terms read before the first order ran. <code>render_execution_result</code> / <code>aggregate_execution_results</code> shape the per-leg results into <code>{successful, failed, skipped}</code> → mapped to an <code>ExitCode</code> (SUCCESS / PARTIAL_BROKER_FAILURE / FULL_BROKER_FAILURE). A rejection (propose-time <code>GateError</code> or execute-time <code>rejected=True</code>) renders as zeros, never a false success.
+    <span class="ref"><code>EnforcementCore.record_leg_outcome</code> → <code>orders/submission.py record_buy</code> → <code>cli_runtime.py compute_trade_exit_code</code></span>
   </div></div>
 </div>
 
@@ -284,37 +291,37 @@
 
 <!-- ================= SWEEP FLOW ================= -->
 <h2 id="sweep"><span class="num">03</span>The sweep / RSA flow</h2>
-<p class="lede">The reverse-split-arbitrage side runs on a parallel track. You buy fractional shares before a 1:N split; the broker rounds your fraction up to one whole post-split share; sweep detects when that share has <em>arrived</em> and then sells it.</p>
+<p class="lede">The reverse-split-arbitrage side runs on a parallel track. You buy a whole share before a reverse split; the broker rounds the resulting fraction up to one whole post-split share; sweep detects when that share has <em>arrived</em> and then sells it.</p>
 
 <div class="flow">
-  <div class="fhead"><span class="dot" style="background:var(--rsa)"></span>buy --rsa → sweep → sell_arrived</div>
+  <div class="fhead"><span class="dot" style="background:var(--rsa)"></span>buy → record in the ledger → sweep → sell_arrived</div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Declare the RSA trade at buy time.</b> <code>buy --rsa --ratio 1:25</code> writes an <code>rsa_trades</code> row immediately (ratio, expected split date, notes). Positions are <em>not</em> written yet.
-    <span class="ref"><code>rsa_store.py</code> · table <code>rsa_trades</code></span>
+    <b>Record the trade at buy time.</b> A placed buy is written to the ledger, in one transaction, as an <code>rsa_trades</code> row (ratio, expected split date) plus one <code>rsa_positions</code> row per leg that placed, at the order's quantity. On the CLI/TUI that is <code>record_buy</code> at the end of <code>submit_orders</code>, with the ratio from <code>--split-ratio</code> or a staged signal for the ticker; for an agent it is the <code>record_rsa_trade</code> tool, after <code>execute_order</code>. Both call <code>RsaService.record_trade</code>. A buy with no readable ratio is reported and not recorded. A blind leg is first split into one position per account that holds the ticker, so the sweep sees every account.
+    <span class="ref"><code>orders/submission.py record_buy</code> · <code>rsa_domain/service.py RsaService.record_trade</code> · <code>rsa_domain/ledger.py RsaStore.record_trade</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Lazy position discovery (ADR 0002).</b> The <em>first</em> <code>sweep --from-trade &lt;id&gt;</code> queries holdings on every enabled broker and, for each <code>(broker, account)</code> showing the ticker, lazy-creates an <code>rsa_positions</code> row with <code>pre_split_qty = observed</code>. Broker <code>Trade()</code> functions only return broker-level success, so per-account fills are discovered later, post-settlement.
-    <span class="ref"><code>cli/sweep.py</code> / <code>router/_server.py:266 run_sweep</code></span>
+    <b>Sweep reads holdings once per broker.</b> <code>sweep --from-trade &lt;id&gt;</code> (CLI) and <code>run_sweep</code> (MCP) both call <code>RsaService.sweep_trade</code>, which reads each broker with a position in the trade once, concurrently, and classifies each position against the account it recorded (a blind position against the broker's total). A holdings read raises when any account cannot be read, so a missing account is never read as zero shares.
+    <span class="ref"><code>rsa_domain/service.py RsaService.sweep_trade</code> · <code>rsa_domain/sweep.py read_brokers</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Classify each position.</b> Compare observed vs <code>pre_split_qty</code> and <code>expected_post_qty = ceil(pre·N/D)</code> → one of <code>AWAITING_SPLIT · PROCESSING · FRACTIONAL_PENDING · SHARE_ARRIVED · AMBIGUOUS · SKIPPED · ERROR</code>. Falls back to the <code>{ticker}D</code> symbol some brokers use post-split.
-    <span class="ref"><code>sweep.py:21 SweepStatus</code> · <code>sweep.py:343 classify_holding</code></span>
+    <b>Classify each position.</b> Compare observed vs <code>pre_split_qty</code> and <code>expected_post_qty = ceil(pre·N/D)</code> → one of <code>AWAITING_SPLIT · PROCESSING · FRACTIONAL_PENDING · SHARE_ARRIVED · AMBIGUOUS · SKIPPED · ERROR</code>. A broker that shows nothing under the ticker is read again under the <code>{ticker}D</code> symbol some brokers use post-split.
+    <span class="ref"><code>rsa_domain/model.py SweepStatus</code> · <code>rsa_domain/sweep.py classify_holding</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Resolve ambiguity with date + profile.</b> When observed == pre == post (e.g. 1 share, 1:25), use <code>BROKER_PROFILES.processing_window_days</code> + <code>expected_split_date</code> (or <code>--force</code>) to decide if the share has arrived.
-    <span class="ref"><code>sweep.py:42 BROKER_PROFILES</code> · <code>resolve_ambiguous_with_date</code></span>
+    <b>Resolve ambiguity with date + profile.</b> When observed == pre == post (e.g. 1 share, 1:25), use <code>BROKER_PROFILES.processing_window_days</code> + <code>expected_split_date</code> to decide if the share has arrived. The ad hoc <code>sweep</code> CLI also takes <code>--force</code> to include ambiguous positions in its sellable set.
+    <span class="ref"><code>rsa_domain/sweep.py BROKER_PROFILES</code> · <code>resolve_ambiguous_with_date</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Persist history.</b> Each run upserts <code>sweep_state</code> (latest per position) and appends a <code>sweep_history</code> row — history is never overwritten, status changes print to stdout.
-    <span class="ref"><code>sweep_persistence.py:42 persist_sweep_results</code></span>
+    <b>Persist history.</b> When a sweep persists (<code>run_sweep(dry_run=False)</code>, or the CLI unless <code>--mock-brokers</code>), each position whose holdings were actually read upserts <code>sweep_state</code> (latest per position) and appends a <code>sweep_history</code> row — history is never overwritten, and a skipped or errored read writes nothing. Nothing writes <code>sold_at</code> (<code>RsaStore.mark_sold</code> has no caller), so a trade never closes.
+    <span class="ref"><code>RsaService.sweep_trade</code> → <code>RsaStore.record_sweep</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Sell what arrived.</b> <code>engine.sell_arrived</code> re-sweeps, groups <code>SHARE_ARRIVED</code> legs by observed qty, and mints one sell proposal per qty group — handing it back to the <span class="pill gate">gate</span> → execute path above for confirmation.
-    <span class="ref"><code>execution/engine.py sell_arrived</code></span>
+    <b>Sell what arrived.</b> <code>sell_arrived</code> (<code>agentic/router/rsa_tools.py</code>) re-sweeps as a dry run, plans the sells in <code>execution/sell_plan.py</code>, and mints one sell proposal per distinct quantity through <code>engine.propose</code> — handing it back to the <span class="pill gate">gate</span> → execute path above for confirmation. An account-scoped broker (Robinhood, Fennel) sells each arrived position in its own account; an account-blind broker gets one blind leg, only when every position there arrived and every account holds the same quantity. Anything else, and anything held under <code>{ticker}D</code>, comes back under <code>not_proposed</code> with a reason.
+    <span class="ref"><code>RsaTools.sell_arrived</code> · <code>execution/sell_plan.py plan_sell</code></span>
   </div></div>
 </div>
 
-<div class="note"><b>Two signal feeders into the same <code>buy_signals</code> queue:</b> <code>automation_recap.py</code> parses structured "Recaps" from the RSA community forum, and (shipped 2026-07-02) <code>signals/nasdaq.py</code> polls the Nasdaq splits calendar into <code>calendar_signals</code>, which <code>promote_signal</code> converts into the same <code>buy_signals</code> row shape. Either way, buys land in the <code>watchlist → pending → executed</code> state machine that <code>automate</code>'s due-buy path consumes — see the signals flow below. Buys are still human-gated end to end; the recap/calendar parsers stage candidates, a human (or, per the RSA-engine spec, an approval-gated agent) confirms.</div>
+<div class="note"><b>Two signal feeders into the same <code>buy_signals</code> queue:</b> <code>rsa_domain/recap.py</code> parses structured "Recaps" from the RSA community forum (all four tiers: buys, stock-back sell triggers, research, TBA), and the calendar sources (<code>rsa_domain/signals/nasdaq.py</code>, <code>finra.py</code>) poll into <code>calendar_signals</code>, which <code>promote_signal</code> converts into the same <code>buy_signals</code> row shape. Either way, buys land in the <code>watchlist → pending → executed</code> state machine that <code>automate</code>'s due-buy path consumes — see the signals flow below. Buys are still human-gated end to end; the recap/calendar parsers stage candidates, a human (or, per the RSA-engine spec, an approval-gated agent) confirms.</div>
 
 <!-- ================= SIGNALS FLOW ================= -->
 <h2 id="signals"><span class="num">03a</span>The signals flow — calendar → buy queue</h2>
@@ -323,16 +330,16 @@
 <div class="flow">
   <div class="fhead"><span class="dot" style="background:var(--rsa)"></span>signals scan → promote → automate due-buy</div>
   <div class="step"><div class="n"></div><div class="body">
-    <b>Fetch &amp; parse.</b> <code>signals scan</code> (CLI) or <code>scan_signals(refresh=true)</code> (MCP) polls the Nasdaq corporate-actions splits calendar and parses reverse splits (ratio N:D, N&lt;D) into <code>CalendarSignal</code> objects. Malformed rows are skipped, never fatal — a fetch failure returns a structured error rather than raising.
-    <span class="ref"><code>signals/nasdaq.py fetch_splits_calendar · parse_splits_payload</code></span>
+    <b>Fetch &amp; parse.</b> <code>signals scan</code> (CLI) or <code>scan_signals(refresh=true)</code> (MCP) calls <code>RsaService.scan_signals</code>, which polls the Nasdaq corporate-actions splits calendar and FINRA's OTC Daily List and parses reverse splits (ratio N:D, N&lt;D) into <code>CalendarSignal</code> objects. Malformed rows are skipped, never fatal; the sources fail independently, and a scan only reports an error outright when every source failed.
+    <span class="ref"><code>rsa_domain/signals/nasdaq.py fetch_splits_calendar · parse_splits_payload</code> · <code>finra.py</code> · <code>rsa_domain/service.py scan_signals</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
     <b>Idempotent upsert.</b> Hits land in <code>calendar_signals</code> (in the same <code>automation.sqlite3</code> as everything else). Re-scanning bumps <code>last_seen</code> only — dismissed/promoted/expired rows are never resurrected. A signal whose effective date passes without action auto-expires on the next scan.
-    <span class="ref"><code>automation_recap.py upsert_calendar_signals · expire_stale_calendar_signals</code></span>
+    <span class="ref"><code>rsa_domain/recap.py upsert_calendar_signals · expire_stale_calendar_signals</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
     <b>Evaluate &amp; promote or dismiss.</b> A human or agent reviews `new` signals (price sanity, ratio worth playing, settlement timing) and either <code>promote_signal</code>s it into the actionable <code>buy_signals</code> queue, or <code>dismiss_signal</code>s it with a reason — the audit trail for why a play was skipped. Promote refuses non-`new` signals; a NULL effective date is treated as immediately due.
-    <span class="ref"><code>automation_recap.py promote_calendar_signal</code> → router tools <code>promote_signal</code> · <code>dismiss_signal</code></span>
+    <span class="ref"><code>rsa_domain/recap.py promote_calendar_signal</code> → router tools <code>promote_signal</code> · <code>dismiss_signal</code></span>
   </div></div>
   <div class="step"><div class="n"></div><div class="body">
     <b>Consumed by <code>automate</code>.</b> Promoted signals are ordinary <code>buy_signals</code> rows — the existing due-buy path picks them up on its normal cadence and drives them through the <span class="pill gate">gate</span> → execute flow above, same as a recap-sourced signal.
@@ -345,73 +352,78 @@
 <div class="grid">
   <div class="card">
     <h4><span class="dot" style="background:var(--cli)"></span>Interface — <code>main.py</code>, <code>cli/</code>, <code>tui/</code></h4>
-    <p>Builds the argparse tree, normalizes everything into <code>ExecutionContext</code>, and routes JSON cleanly (broker SDK stdout is redirected to stderr in JSON mode). The TUI shares the same <code>cli/</code> handlers. All order-placing handlers call <code>get_engine()</code> and nothing else.</p>
+    <p>Builds the argparse tree from the <code>COMMANDS</code> table (each <code>Command</code> names its handler and the policies dispatch applies), normalizes everything into <code>ExecutionContext</code>, and routes JSON cleanly (broker SDK stdout is redirected to stderr in JSON mode). The TUI does not use the <code>cli/</code> handlers, but it places orders through the same <code>submit_orders</code> flow they do (<code>orders/submission.py</code>), and a test pins that only that module calls propose/execute among the CLI, TUI and <code>orders/</code> sources.</p>
     <div class="files">
-      <div>main.py · parser + dispatch (+ signals, status actions)</div>
-      <div>cli/{trade,sweep,automate,batch,signals,status,common}.py</div>
-      <div>tui/{app,widgets,holdings_view,*_handler}.py</div>
+      <div>main.py · parser + COMMANDS table + dispatch</div>
+      <div>cli/{trade,batch,automate,sweep,signals,status,holdings,health,credentials,common}.py</div>
+      <div>orders/{submission,shared_engine,rsa_reader}.py</div>
+      <div>tui/{app,broker_status,broker_auth,input_handler,response_handler,widgets,holdings_view}.py</div>
     </div>
   </div>
   <div class="card">
     <h4><span class="dot" style="background:var(--enf)"></span>Enforcement — <code>enforcement/</code></h4>
-    <p>The safety library. <code>EnforcementCore</code> is the composition root; <code>gate_order</code> is the module-level call every execution path must precede a broker call with. Per-leg tokens, intent hashing, idempotency keys, freeze list, circuit breaker, USD limits, append-only audit. Locked by a layering test that fails the build if anything here imports <code>agentic/</code>.</p>
+    <p>The safety library. <code>EnforcementCore</code> is the composition root: <code>propose_order</code> runs the pipeline and mints the proposal, <code>gate_execute_leg</code> consumes a leg's token at the broker boundary, and <code>record_leg_outcome</code> audits the result. Per-leg tokens, intent hashing, idempotency keys, freeze list, circuit breaker, USD limits, append-only audit. Locked by a layering test that fails the build if anything here imports <code>agentic/</code>.</p>
     <div class="files">
       <div>gate.py · propose_execute.py · types.py · intent.py</div>
-      <div>limits.py · freeze.py · circuit_breaker.py</div>
+      <div>limits.py · freeze.py · circuit_breaker.py · safety_settings.py</div>
       <div>account_checks.py · audit_log.py · errors.py</div>
     </div>
   </div>
   <div class="card">
     <h4><span class="dot" style="background:var(--agent)"></span>Execution core — <code>execution/</code> <span class="tag">ADR 0006</span></h4>
-    <p><code>ExecutionEngine</code> — one class body, one propose path, one execute path. Owns fan-out (per real account), <code>validate_targets</code>, the signal tools, and the <code>BrokerPort</code> protocol. Imports only <code>enforcement/</code>, <code>brokers/</code>, stdlib — never <code>agentic/</code>; the layering test enforces the flip.</p>
+    <p><code>ExecutionEngine</code> — one class body, one propose path, one execute path. Owns fan-out (per real account), <code>validate_targets</code> (with each broker's validate function), holdings reads, and the <code>BrokerPort</code> protocol; it has no RSA or signal methods. Imports only <code>enforcement/</code>, <code>brokers/</code>, <code>settings</code> and stdlib — never <code>agentic/</code>; the layering test enforces the flip.</p>
     <div class="files">
-      <div>engine.py · ExecutionEngine (propose_order·execute_order·place_order·validate_targets·run_sweep·sell_arrived·scan_signals)</div>
-      <div>ports.py · BrokerPort protocol</div>
+      <div>engine.py · ExecutionEngine (propose_order·execute_order·place_order·validate_targets·read_holdings·get_holdings)</div>
+      <div>ports.py · BrokerPort protocol · ExecutionResult · PlaceResult</div>
       <div>in_process.py · InProcessBroker</div>
-      <div>telemetry.py · @logged_tool</div>
+      <div>sell_plan.py · plan_sell (which sell legs a sweep can safely become)</div>
+      <div>telemetry.py · @logged_tool · redaction.py · strip_credentials</div>
     </div>
   </div>
   <div class="card">
     <h4><span class="dot" style="background:var(--agent)"></span>Agentic / MCP transport — <code>agentic/</code></h4>
-    <p>What's left of the old fan-out layer after ADR 0006: pure MCP transport around the engine. FastMCP tool registration on <code>ssg-router</code> (12 tools) and <code>SubprocessBrokerProxy</code>'s stdio for process-isolated broker calls. No fan-out logic lives here anymore — it's all on the engine. <code>cli_bridge.py</code> is deleted.</p>
+    <p>What's left of the old fan-out layer after ADR 0006: MCP transport around the engine. FastMCP tool registration on <code>ssg-router</code> (16 tools), the RSA and signal tools over <code>RsaService</code>, a generic single-broker MCP server (<code>python -m agentic.broker &lt;Name&gt;</code>), and <code>SubprocessBrokerProxy</code>'s stdio client for such a server (not wired by the default router). No fan-out logic lives here — it's all on the engine. The MCP servers run unattended: an operator prompt raises instead of reading stdin. <code>cli_bridge.py</code> is deleted.</p>
     <div class="files">
-      <div>router/_server.py · build_router_fastmcp_server · Router = ExecutionEngine alias</div>
+      <div>router/_server.py · build_router_fastmcp_server</div>
+      <div>router/rsa_tools.py · RsaTools</div>
+      <div>broker.py · _base.py · single-broker MCP server</div>
       <div>_subprocess.py · SubprocessBrokerProxy</div>
       <div>cli.py · operator CLI</div>
     </div>
   </div>
   <div class="card">
     <h4><span class="dot" style="background:var(--broker)"></span>Brokers — <code>brokers/</code></h4>
-    <p>12 integrations behind a lazy single-source registry. Shared async infra in <code>base.py</code>: pooled HTTP/2 client, global per-broker rate limiter, TTL'd <code>api_cache</code>, <code>BrokerConfig</code>. Wells Fargo &amp; Chase are browser-driven.</p>
+    <p>13 integrations behind a lazy single-source registry (<code>BrokerSpec</code> carries credentials, rate limit and hooks). Shared async infra in <code>base.py</code>: pooled HTTP/2 client, per-broker rate limiter, TTL'd <code>api_cache</code>, transient-only retry. The session manager owns login. Wells Fargo &amp; Chase are browser-driven; SoFi and Fidelity use a browser only to mint a session.</p>
     <div class="files">
-      <div>registry.py · base.py · session_manager.py</div>
-      <div>robinhood·tradier·tastytrade·public·firstrade</div>
-      <div>fennel (multi_account=False)·schwab·sofi·webull · bbae</div>
+      <div>registry.py · base.py · session_manager.py · holdings.py · accounts.py</div>
+      <div>robinhood (account-scoped)·tradier·tastytrade·public·firstrade</div>
+      <div>fennel (account-scoped)·schwab·sofi·webull·bbae·fidelity</div>
       <div>wellsfargo·chase (zendriver browser) · browser_utils.py</div>
     </div>
   </div>
   <div class="card">
-    <h4><span class="dot" style="background:var(--rsa)"></span>Signals — <code>signals/</code> <span class="tag">shipped 2026-07-02</span></h4>
-    <p>Deterministic reverse-split detection. Nasdaq calendar source adapter, no storage/CLI logic of its own — orchestration lives in the CLI handler and the engine's signal methods.</p>
+    <h4><span class="dot" style="background:var(--rsa)"></span>Signals — <code>rsa_domain/signals/</code></h4>
+    <p>Deterministic reverse-split detection. Source adapters for the Nasdaq calendar, FINRA's OTC Daily List and SEC EDGAR filings; they fetch and parse only, with no storage or CLI logic of their own. Orchestration is <code>RsaService</code> (<code>scan_signals</code>, <code>scan_split_filings</code>), which the CLI handler and the router tools both call.</p>
     <div class="files">
-      <div>signals/nasdaq.py · CalendarSignal · fetch_splits_calendar · parse_splits_payload</div>
+      <div>rsa_domain/signals/{nasdaq,finra,edgar}.py · fetch · parse</div>
       <div>cli/signals.py · scan · list</div>
-      <div>automation_recap.py · calendar_signals table + upsert/promote/dismiss/expire</div>
+      <div>rsa_domain/recap.py · calendar_signals + edgar_leads tables, upsert/promote/dismiss/expire</div>
     </div>
   </div>
   <div class="card">
-    <h4><span class="dot" style="background:var(--rsa)"></span>RSA / Sweep — <code>sweep.py</code>, <code>rsa_store.py</code></h4>
-    <p>Split-status classification + per-broker settlement profiles, lazy position discovery, and full sweep history. Exposed both as a standalone <code>sweep</code> CLI and as engine methods (<code>run_sweep</code>, <code>sell_arrived</code>). <code>cli/status.py</code> emits an aggregate JSON snapshot (trades, positions by sweep status, signal-queue counts) for Pulse polling.</p>
+    <h4><span class="dot" style="background:var(--rsa)"></span>RSA domain — <code>rsa_domain/</code></h4>
+    <p>One package behind one service. <code>RsaService</code> owns sweeps (a ledger trade, or an ad hoc ticker), signal scans, recap ingestion, trade recording, status and split terms; split-status classification and per-broker settlement profiles live in <code>sweep.py</code>, the ledger in <code>ledger.py</code>, one parser each for ratios (<code>ratio.py</code>) and dates (<code>dates.py</code>). The <code>sweep</code>, <code>signals</code>, <code>status</code> and <code>automate</code> commands and the router's RSA tools are adapters over it. <code>cli/status.py</code> emits an aggregate JSON snapshot (trades, positions by sweep status, signal-queue counts) for Pulse polling.</p>
     <div class="files">
+      <div>service.py · RsaService</div>
       <div>sweep.py · BROKER_PROFILES · classify_holding</div>
-      <div>rsa_store.py · sweep_persistence.py</div>
-      <div>automation_recap.py · buy_signals · calendar_signals state machines</div>
+      <div>ledger.py · RsaStore · db.py · schemas + connections</div>
+      <div>recap.py · recap parser + signal store · model.py · ratio.py · dates.py</div>
       <div>cli/status.py · Pulse JSON snapshot</div>
     </div>
   </div>
   <div class="card">
     <h4><span class="dot" style="background:var(--data)"></span>Runtime contract — <code>cli_runtime.py</code></h4>
-    <p>The machine-facing contract: <code>ExitCode</code> enum (0/2/3/4/5/6/8/10), <code>ExecutionContext</code>, and <code>build_response_envelope</code> (ok/command/request_id/data/warnings/errors). Makes the CLI safely scriptable and agent-callable. <code>compute_trade_exit_code</code> reads the engine's rendered result directly — no legacy reshaping.</p>
+    <p>The machine-facing contract: <code>ExitCode</code> enum (0/2/3/4/5/6/7/10; 7 is an operator prompt in an unattended run), <code>ExecutionContext</code>, and <code>build_response_envelope</code> (ok/command/request_id/timestamp/data/warnings/errors). Makes the CLI safely scriptable and agent-callable. <code>compute_trade_exit_code</code> reads the engine's rendered result directly — no legacy reshaping.</p>
     <div class="files">
       <div>cli_runtime.py · ExitCode · ExecutionContext</div>
       <div>build_response_envelope · compute_trade_exit_code</div>
@@ -421,14 +433,14 @@
 
 <!-- ================= DATA ================= -->
 <h2 id="data"><span class="num">05</span>Data stores</h2>
-<p class="lede">Four distinct persistence concerns, four lifecycles. They do not share a database or a cleanup story.</p>
+<p class="lede">Four distinct persistence concerns, four lifecycles. Only the RSA ledger and the signal store share a database file; none of them shares a cleanup story.</p>
 <table>
   <thead><tr><th>Store</th><th>Tables / shape</th><th>Lifecycle</th><th>Owner</th></tr></thead>
   <tbody>
-    <tr><td><code>logs/proposals.sqlite</code></td><td><code>proposals</code> (self-describing order) + <code>leg_proposals</code> (token, intent_hash, consumed_at per leg)</td><td>Ephemeral — 300s TTL; <b>detect-and-drop</b> migration on shape change; rows linger past TTL (no cleanup job)</td><td>enforcement / ProposalStore</td></tr>
-    <tr><td><code>logs/audit.jsonl</code></td><td>append-only JSONL: <code>propose</code> + <code>execute</code> entries with intent hashes, fills, reasons</td><td>Append-only, integrity-checked (<code>require_intact</code>)</td><td>enforcement / AuditLog</td></tr>
-    <tr><td><code>logs/automation.sqlite3</code></td><td><code>rsa_trades · rsa_positions · sweep_state · sweep_history · buy_signals · calendar_signals · pending_sell_triggers</code></td><td>Durable — the RSA system of record; also the signal-detection queue (Nasdaq calendar + recap parser share the same <code>buy_signals</code> destination)</td><td>RsaStore + AutomationRecapStore</td></tr>
-    <tr><td><code>logs/mcp-YYYY-MM-DD.jsonl</code></td><td>one line per MCP tool call (redacted args, duration, ok/error)</td><td>Daily rotation, observability only</td><td>execution / @logged_tool</td></tr>
+    <tr><td><code>logs/proposals.sqlite</code> (under <code>SSG_STATE_DIR</code>)</td><td><code>proposals</code> (self-describing order) + <code>leg_proposals</code> (token, intent_hash, consumed_at per leg)</td><td>Ephemeral — 300s TTL; <b>detect-and-drop</b> migration on shape change; rows linger past TTL (no cleanup job)</td><td>enforcement / ProposalStore</td></tr>
+    <tr><td><code>logs/audit.jsonl</code> (under <code>SSG_STATE_DIR</code>)</td><td>append-only JSONL: <code>propose</code> + <code>execute</code> entries with intent hashes, USD amounts, reasons</td><td>Append-only, integrity-checked (<code>require_intact</code>)</td><td>enforcement / AuditLog</td></tr>
+    <tr><td><code>logs/automation.sqlite3</code> (<code>SSG_DB_PATH</code> overrides; <code>settings.store_path()</code>)</td><td><code>rsa_trades · rsa_positions · sweep_state · sweep_history · buy_signals · calendar_signals · pending_sell_triggers · edgar_leads</code>, plus the recap tables (<code>recap_snapshots · stock_back_state · research_signals · tba_candidates</code>)</td><td>Durable — the RSA system of record; also the signal-detection queue (the calendar sources and the recap parser share the same <code>buy_signals</code> destination)</td><td>RsaStore + AutomationRecapStore (<code>rsa_domain/</code>)</td></tr>
+    <tr><td><code>logs/mcp-YYYY-MM-DD.jsonl</code> (under <code>SSG_MCP_LOG_DIR</code>)</td><td>one line per MCP tool call (redacted args, duration, ok/error)</td><td>Daily rotation, observability only</td><td>execution / @logged_tool</td></tr>
   </tbody>
 </table>
 
@@ -438,11 +450,13 @@
   <thead><tr><th>ADR</th><th>Decision</th><th>Why it matters for a rethink</th></tr></thead>
   <tbody>
     <tr><td><b>0001</b></td><td>Per-account position granularity</td><td>A broker can hold multiple accounts (taxable + IRA) that split differently. Position = one <code>(broker, account)</code>, not one broker.</td></tr>
-    <tr><td><b>0002</b></td><td>Lazy position discovery</td><td>Positions are discovered on first sweep, not at buy — because buys don't return per-account fills and a post-buy query races settlement.</td></tr>
+    <tr><td><b>0002</b></td><td>Lazy position discovery</td><td>Positions are discovered on first sweep, not at buy — because buys don't return per-account fills and a post-buy query races settlement. <em>The code has since moved off this:</em> <code>RsaService.record_trade</code> writes one position per placed leg at buy time, splitting a blind leg into the accounts that then hold the ticker.</td></tr>
     <tr><td><b>0003</b></td><td>MCP fan-out: per-broker MCPs + router + per-leg tokens</td><td>The big one. Reframed the tool for the agentic era: one fan-out call is the differentiator. Introduced the in-process/subprocess duality and per-leg token model.</td></tr>
     <tr><td><b>0004</b></td><td>Broker registry as single source of truth</td><td>Collapsed 5 duplicated broker enumerations into one lazy registry. Importing it imports no SDK; a subprocess resolves only its own broker.</td></tr>
     <tr><td><b>0005</b></td><td>Self-describing proposal (delete router intent cache)</td><td>Order params now live on the proposal row, so execute works across restarts/processes from <code>proposal_id</code> alone. Removed a fragile in-memory sidecar.</td></tr>
     <tr><td><b>0006</b></td><td>Execution engine as core — Router promoted to <code>ExecutionEngine</code>, <code>cli_bridge</code> deleted</td><td><b>Accepted 2026-07-02.</b> Closes the tension below: CLI/TUI/MCP are now provably thin adapters over one engine, one propose path, one result type. Fixed two real bugs the hand-rolled bridge path had (single-<code>"primary"</code>-leg fan-out, <code>--dry-run</code> never reaching the gate).</td></tr>
+    <tr><td><b>0007</b></td><td>Account-scoped broker dispatch — the engine owns the fan-out</td><td>A broker whose trade function can place on one named account (<code>multi_account</code> + <code>account_scoped_trade</code>, set together) gets one leg and one order per real account; every other broker is account-blind and gets one blind leg. Robinhood and Fennel are the scoped brokers today. A real-account leg on a blind broker fails rather than risk N² live orders.</td></tr>
+    <tr><td><b>0008</b></td><td>EDGAR discovery in <code>src/</code>, filing judgment stays in prose</td><td>SEC filings that mention a reverse split are staged as <em>leads</em> (<code>edgar_leads</code>) by code; whether a split rounds up for beneficial owners is judged by the operator skill, never in <code>src/</code>.</td></tr>
   </tbody>
 </table>
 
@@ -458,10 +472,10 @@
 
 <div class="redesign">
   <h4>✓ Shipped — <a href="adr/0006-execution-engine-as-core.md">ADR 0006: Execution Engine as Core</a> <span class="tag" style="color:var(--ok)">Accepted 2026-07-02</span></h4>
-  <p><code>Router</code> was promoted to <code>execution/engine.py::ExecutionEngine</code> (class body relocated, not just renamed — the import direction is now genuinely one-way: <code>agentic/ → execution/ → enforcement/</code>, locked by <code>tests/test_execution_layering.py</code> across both packages). The misnamed <code>BrokerMCPServer</code> split behind a <code>BrokerPort</code> protocol into <code>InProcessBroker</code> (engine-owned) and <code>SubprocessBrokerProxy</code> (agentic-owned MCP transport). <code>cli_bridge.py</code> is deleted — <code>grep -rn cli_bridge src tests</code> returns zero. <code>--dry-run</code> is now a full-pipeline rehearsal (limits/freeze/reconciliation/token-minting all run, nothing is placed) instead of a credentials-only check. All six migration steps shipped incrementally behind the <code>Router = ExecutionEngine</code> alias, each landing with the full suite green; 301 tests pass today (was 258 at the start of this plan, 213 before ADR 0006 began).</p>
+  <p><code>Router</code> was promoted to <code>execution/engine.py::ExecutionEngine</code> (class body relocated, not just renamed — the import direction is now genuinely one-way: <code>agentic/ → execution/ → enforcement/</code>, locked by <code>tests/test_execution_layering.py</code> across both packages). The misnamed <code>BrokerMCPServer</code> split behind a <code>BrokerPort</code> protocol into <code>InProcessBroker</code> (engine-owned) and <code>SubprocessBrokerProxy</code> (agentic-owned MCP transport). <code>cli_bridge.py</code> is deleted — <code>grep -rn cli_bridge src tests</code> returns zero. <code>--dry-run</code> is now a full-pipeline rehearsal (limits/freeze/reconciliation/token-minting all run, nothing is placed) instead of a credentials-only check. The six migration steps shipped incrementally behind a temporary <code>Router = ExecutionEngine</code> alias, which has since been removed.</p>
   <div class="ba">
     <div class="ba-col before">
-      <div class="ba-label">before — two propose paths, glue between</div>
+      <div class="ba-label">before (historical: <code>cli_bridge.py</code> and <code>gate_order</code> no longer exist) — two propose paths, glue between</div>
 <pre>main.py ─┐
 tui/app ─┴─► cli_bridge.py
              ├ apply_main_py_gate ─► gate_order()
@@ -489,14 +503,15 @@ FastMCP    ┘     [real accounts + dry_run for EVERYONE]
 
 imports: agentic/ ─► execution/ ─► enforcement/  (never reverse, test-locked)
 cli_bridge.py: deleted
-render_execution_result() / aggregate_execution_results() (cli/common.py)
+render_execution_result() / aggregate_execution_results() (orders/submission.py)
   replace the old {successful, failed, skipped} reshape by hand</pre>
     </div>
   </div>
 </div>
 
 <div class="tension">
-  <h4>Account-scoped dispatch: <code>TradeFn</code> is account-blind, so per-account fan-out is guard-railed, not real, for every broker but the placeholder case <span class="sev med">med</span></h4>
+  <h4>Account-scoped dispatch: <code>TradeFn</code> is account-blind, so per-account fan-out is guard-railed, not real, for every broker but the placeholder case <span class="sev low">mostly resolved</span></h4>
+  <p><b>Status:</b> ADR 0007 threaded <code>account_id</code> through the trade function for Robinhood and Fennel (<code>multi_account</code> + <code>account_scoped_trade</code>, one order per real account); the other eleven brokers are still account-blind and get one blind leg, and the guard below still refuses a real-account leg addressed to them. The paragraph that follows is the original problem statement.</p>
   <p>ADR 0006 gave every caller real per-account discovery — but <code>TradeFn(side, qty, ticker, price)</code> takes no account parameter, so a broker can't actually be told <em>which</em> account to trade in. Fennel's trade fn fans out internally over all session accounts, so under naive per-account fan-out it would multiply into N² live orders; it's now pinned <code>multi_account=False</code> as a stopgap. A structural guard in <code>InProcessBroker.place_at_broker</code> rejects any leg addressed to a real (non-<code>"primary"</code>) account on a spec without an explicit <code>account_scoped_trade</code> flag — provably inert today (every current broker's real legs are all <code>"primary"</code>) but load-bearing the moment a second multi-account broker shows up.</p>
   <div class="ask">Threading <code>account_id</code> through <code>TradeFn</code> is the documented long-term fix (ADR 0006 open questions) — until then, "per-account fan-out" is a safety guarantee (never double-buy) rather than a fully-realized capability (route to a specific account).</div>
 </div>
@@ -508,13 +523,15 @@ render_execution_result() / aggregate_execution_results() (cli/common.py)
 </div>
 
 <div class="tension">
-  <h4>Dual broker layer: <code>brokers/*</code> functions <em>and</em> <code>InProcessBroker</code> wrapping them <span class="sev med">med</span></h4>
+  <h4>Dual broker layer: <code>brokers/*</code> functions <em>and</em> <code>InProcessBroker</code> wrapping them <span class="sev med">rate limits resolved</span></h4>
+  <p><b>Status:</b> the <code>BrokerSpec</code> now owns the rate limit (and credentials, hooks and the rest); <code>BROKER_LIMITS</code> and <code>BrokerConfig</code> are gone. The <code>InProcessBroker</code> wrapper per broker remains, so the second half of this question is still open. The paragraph that follows is the original problem statement.</p>
   <p>Each broker is described twice — once as raw async functions in <code>brokers/&lt;name&gt;.py</code> (resolved via registry string refs), and again as a uniform runtime wrapper (<code>execution/in_process.py::InProcessBroker</code>, post-ADR-0006) implementing <code>place_at_broker</code> / <code>get_holdings_at_broker</code> / <code>list_accounts_at_broker</code> / <code>health_check</code>. Rate limits live in <code>base.py</code> <em>and</em> the registry owns everything else (ADR 0004 explicitly left rate limits out). Two enumerations of broker capability that must stay in sync.</p>
   <div class="ask">Should the <code>BrokerSpec</code> own rate limits too, closing the last gap in "single source of truth"? And is the <code>BrokerPort</code>-wrapper-per-broker earning its keep in in-process mode, or is it ceremony around a plain function call?</div>
 </div>
 
 <div class="tension">
   <h4>Two deployment shapes, one trust model to maintain <span class="sev med">med</span></h4>
+  <p><b>Status:</b> the default router and the CLI build in-process brokers only; the subprocess client (<code>SubprocessBrokerProxy</code>) exists and is exercised by tests, but nothing in the default launch paths wires it.</p>
   <p>In-process (1 process, fast) vs subprocess (14 processes, isolated). ADR 0003's elegance is that <code>place_at_broker</code> validates identically in both — but you still carry the <code>SubprocessBrokerProxy</code> stdio plumbing, FastMCP result-unwrapping quirks, and a second failure surface for a mode that may rarely run. For a single-user tool on one machine, is the subprocess mode a real requirement or a someday?</p>
   <div class="ask">Is blast-radius isolation across 14 processes worth its complexity for your actual deployment (one operator, one box)? If not, the in-process path could be the only path and the proxy retired.</div>
 </div>
@@ -532,7 +549,8 @@ render_execution_result() / aggregate_execution_results() (cli/common.py)
 </div>
 
 <div class="tension">
-  <h4><code>main.py</code> still carries inline business logic <span class="sev low">low</span></h4>
+  <h4><code>main.py</code> still carries inline business logic <span class="sev low">resolved</span></h4>
+  <p><b>Status:</b> every command's handler is now in <code>cli/</code> (including <code>health</code>, <code>holdings</code> and the credential commands), and <code>main.py</code> dispatches through the <code>COMMANDS</code> table; the Webull-specific health probe moved onto <code>BrokerSpec.health</code>. The paragraph that follows is the original problem statement.</p>
   <p>The <code>cli/</code> split moved trade/sweep/automate/batch/signals/status out, but <code>health</code> and <code>holdings</code> handlers (and all argparse construction) still live inline in the ~800-line <code>main.py</code>, including Webull-specific health probing. The dispatch is a chain of <code>if args.action == …</code>.</p>
   <div class="ask">Finish the extraction — a uniform command registry (<code>{action → handler}</code>) would let <code>main.py</code> shrink to parse → dispatch → render, matching the cleanliness of the layers below it.</div>
 </div>
@@ -546,7 +564,7 @@ render_execution_result() / aggregate_execution_results() (cli/common.py)
 <hr class="soft">
 <p class="lede">The big one — Router as the single execution core with CLI/TUI/MCP as thin adapters — shipped as ADR 0006. If you want, I can take any of the remaining tensions and spin it into a concrete redesign, or generate this map as an editable diagram (Mermaid/SVG) you can mark up.</p>
 
-<div class="foot">StockShotGun · docs/architecture.html · reflects src/ @ 2026-07-02 (originally generated 2026-05-31) · file refs are file:line into src/</div>
+<div class="foot">StockShotGun · docs/architecture.html · reflects src/ as of 2026-11-17 (originally generated 2026-05-31) · file refs name a module and symbol, not a line</div>
 </div>
 </body>
 </html>

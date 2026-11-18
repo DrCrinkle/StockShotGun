@@ -11,8 +11,11 @@ Read the preferences file named by `RSA_PREFERENCES` (default
 default thresholds for a real-money workflow. Load `min_ratio`, `per_play_cap_usd`,
 `max_share_price_usd`, `min_days_to_effective`, `enabled_brokers`.
 
-Confirm the resolved store path is absolute (`SSG_DB_PATH`). If it is not, stop: a
-relative path means the working directory decides which live database gets written.
+Confirm which database the router writes to. `SSG_DB_PATH` must be an absolute path
+(a relative value or an unexpanded placeholder stops the router from starting); unset, the
+store is `logs/automation.sqlite3` under the repo root, never the working directory. If the
+operator expects a different database (a rehearsal copy), check the router was launched
+with that `SSG_DB_PATH` before the first state-changing call.
 
 ## Step 2 — Scan
 
@@ -65,9 +68,11 @@ with its verdict and dismissed in Step 8.
 
 For every signal that reached this step, compute:
 
-1. **Ratio check** — parse the ratio (N:D). Reject if worse than `min_ratio`. Use the same
-   comparison the codebase uses in `sweep.parse_ratio` / its ratio ordering; do not
-   reinvent it.
+1. **Ratio check** — parse the ratio (N:D). Reject if worse than `min_ratio`. The code's
+   one ratio reader is `parse_ratio` in `src/rsa_domain/ratio.py`: it reduces the terms to
+   lowest whole numbers (a calendar's `1:2.5` reads as `2:5`) and returns `new` and `old`
+   shares. It has no ordering function, so the comparison against `min_ratio` is yours to
+   make on those terms.
 2. **Cost check** — estimated play cost = share price × count of enabled-broker accounts
    (call `list_brokers()` if the account count is not already known this session). Reject
    if it exceeds `per_play_cap_usd`.
@@ -109,8 +114,12 @@ signals explicitly approved.
 propose_order(ticker=<ticker>, qty=1, side="buy", brokers=<enabled_brokers or None for all>, dry_run=false)
 ```
 
-Present `estimated_usd`, `leg_count`, and `skipped_brokers` with reasons (insufficient
-settled cash, PDT limit, and so on). This is informational, not a commitment.
+Present `estimated_usd`, `leg_count`, and `skipped_brokers` with reasons (a broker whose
+account discovery failed, reason `account_discovery_failed`; the settled-cash and PDT
+skips exist in the code but cannot occur today, see SKILL.md Gotchas). A tripped circuit
+breaker is not a skip: it rejects the whole proposal (`GateError`). An `estimated_usd` of
+`0.0` on this unpriced order is the limit gate having nothing to measure (SKILL.md
+Gotchas). This is informational, not a commitment.
 
 **A second explicit "yes" is required before executing.** Staging and executing are two
 separate gates; do not execute on the strength of the Step 6 approval.
@@ -148,7 +157,10 @@ Branch on the result in this order:
    failure. The trade was already recorded, which is the case hit when this sequence is
    retried after a timeout. Treat as success: take that `trade_id` and proceed to Step 8 as
    if `ok:true`. Do NOT alarm, and do NOT suggest or perform a manual `rsa_trades` insert;
-   the row exists and inserting another creates a duplicate in the live database.
+   the row exists and inserting another creates a duplicate in the live database. The one
+   exception is spelled out in SKILL.md Gotchas: nothing marks a trade sold, so a genuine
+   re-buy of an identical play after a sale gets this same refusal with the OLD
+   `trade_id`, and the new buy is untracked.
 3. **`ok: false` AND no `trade_id`** (ticker mismatch, or any other unexpected refusal) —
    this is the genuine problem. Surface it loudly: a live buy happened and is not tracked.
    It needs manual follow-up. Never mention this in passing.
