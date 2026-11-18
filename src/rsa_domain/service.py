@@ -20,10 +20,19 @@ from typing import Any
 
 from rsa_domain.dates import split_date_iso
 from rsa_domain.ledger import LedgerTrade, RsaStore
+from rsa_domain.ratio import SplitRatio, parse_ratio
 from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_recap
 from rsa_domain.signals import edgar, finra, nasdaq
 from rsa_domain.signals.edgar import SplitFiling
 from rsa_domain.signals.nasdaq import CalendarSignal
+from rsa_domain.sweep import (
+    HoldingsReader,
+    SweepResult,
+    SweepStatus,
+    read_brokers,
+    result_for_position,
+    results_by_account,
+)
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,38 @@ class SplitTerms:
     ratio: str
     expected_split_date: str | None  # ISO
     signal_id: int | None  # a buy_signals id, never a calendar_signals id
+
+
+class InvalidSplitRatio(ValueError):
+    """A ledger trade's stored ratio cannot be read, so it cannot be swept."""
+
+
+# Results that carry no observation: nothing to record in the ledger.
+_UNREAD = frozenset({SweepStatus.SKIPPED, SweepStatus.ERROR})
+
+
+@dataclass(frozen=True)
+class TradeSweep:
+    trade: LedgerTrade
+    results: list[SweepResult]  # one per position, in ledger order
+    persisted_position_ids: list[int]
+
+
+async def sweep_ticker(
+    ticker: str,
+    ratio: SplitRatio,
+    pre_split_qty: int,
+    brokers: list[str],
+    read_holdings: HoldingsReader,
+) -> list[SweepResult]:
+    """Sweep a ticker with no ledger trade behind it: one result per account
+    holding it at each broker (or one per broker holding nothing)."""
+    readings = await read_brokers(brokers, ticker, read_holdings)
+    return [
+        result
+        for reading in readings
+        for result in results_by_account(reading, pre_split_qty, ratio)
+    ]
 
 
 @dataclass(frozen=True)
@@ -131,6 +172,72 @@ class RsaService:
             buy_signals=counts["buy_signals"],
             pending_sell_triggers=counts["pending_sell_triggers"],
         )
+
+    async def sweep_trade(
+        self,
+        trade_id: int,
+        read_holdings: HoldingsReader,
+        *,
+        today: date,
+        now: datetime,
+        persist: bool,
+        brokers: list[str] | None = None,
+    ) -> TradeSweep:
+        """Classify every position of a ledger trade (only those at `brokers`
+        when given) against what its broker holds now, reading each broker
+        once and all of them concurrently.
+
+        With `persist`, each position whose holdings were actually read gets
+        its state written to `sweep_state` + `sweep_history`; a skipped or
+        failed read writes nothing, so it never overwrites a real observation.
+
+        Raises `LookupError` when the trade does not exist and
+        `InvalidSplitRatio` when its stored ratio cannot be read.
+        """
+        trade = self.trade(trade_id)
+        if trade is None:
+            raise LookupError(f"Trade {trade_id} not found")
+        try:
+            ratio = parse_ratio(trade.split_ratio)
+        except ValueError as exc:
+            raise InvalidSplitRatio(str(exc)) from exc
+
+        positions = [p for p in trade.positions if brokers is None or p.broker in brokers]
+        readings = {
+            reading.broker: reading
+            for reading in await read_brokers(
+                sorted({p.broker for p in positions}), trade.ticker, read_holdings
+            )
+        }
+        results = [
+            result_for_position(
+                readings[p.broker],
+                p.id,
+                p.account_id,
+                p.pre_split_qty,
+                ratio,
+                trade.expected_split_date,
+                today,
+            )
+            for p in positions
+        ]
+
+        persisted: list[int] = []
+        if persist:
+            with self._ledger() as ledger:
+                for result in results:
+                    if result.position_id is None or result.status in _UNREAD:
+                        continue
+                    ledger.record_sweep(
+                        position_id=result.position_id,
+                        status=result.status,
+                        observed_qty=result.observed_qty,
+                        expected_post_qty=result.expected_post_qty,
+                        observed_at=now.isoformat(),
+                        details=result.details or None,
+                    )
+                    persisted.append(result.position_id)
+        return TradeSweep(trade, results, persisted)
 
     def split_terms(self, ticker: str, today: date) -> SplitTerms | None:
         """The split ratio and date a staged signal already knows for

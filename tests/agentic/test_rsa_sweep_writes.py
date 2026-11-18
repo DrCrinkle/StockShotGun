@@ -237,6 +237,66 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     assert fake_b_proposal["qty"] == 2.0
 
 
+def _engine(tmp_path: Path, db_path: Path, specs: list[BrokerMCPSpec]) -> ExecutionEngine:
+    core = EnforcementCore(
+        proposal_store=ProposalStore(tmp_path / "p.sqlite"),
+        audit=AuditLog(tmp_path / "a.jsonl"),
+        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
+        proposal_ttl_seconds=60.0,
+    )
+    return ExecutionEngine(
+        broker_servers={s.name: InProcessBroker(s, core=core) for s in specs},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+        store_path=str(db_path),
+    )
+
+
+def test_sell_arrived_sells_a_share_found_under_the_temporary_symbol(tmp_path: Path):
+    """During reorganisation the post-split share can sit under `{ticker}D`.
+    The sweep finds it there, and the sell is proposed for the symbol the
+    broker holds, not the pre-split ticker it no longer has."""
+    db_path = tmp_path / "d.sqlite3"
+    store = RsaStore(str(db_path))
+    trade_id = store.create_trade(ticker="AREB", split_ratio="1:25")
+    store.add_position(trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=25)
+    store.close()
+    router = _engine(tmp_path, db_path, [_holdings_spec("FakeA", {"AREBD": 1.0})])
+
+    sweep = asyncio.run(router.run_sweep(trade_id))
+    [classification] = sweep["classifications"]
+    assert classification["symbol"] == "AREBD"
+    assert classification["resolved_status"] == "share_arrived"
+
+    out = asyncio.run(router.sell_arrived(trade_id, price=1.0))
+    assert out["ok"]
+    [proposal] = out["proposals"]
+    assert proposal["ticker"] == "AREBD"
+    assert proposal["qty"] == 1.0
+
+
+def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path):
+    """No session is not "processing": nothing was read, so nothing is
+    recorded and the summary counts it as skipped."""
+    db_path = tmp_path / "s.sqlite3"
+    store = RsaStore(str(db_path))
+    trade_id = store.create_trade(ticker="AREB", split_ratio="1:25")
+    store.add_position(trade_id=trade_id, broker="FakeA", account_id="acc1", pre_split_qty=25)
+    store.close()
+
+    async def no_session(ticker=None):
+        return None
+
+    spec = BrokerMCPSpec(name="FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session)
+    out = asyncio.run(_engine(tmp_path, db_path, [spec]).run_sweep(trade_id, dry_run=False))
+
+    [classification] = out["classifications"]
+    assert classification["resolved_status"] == "skipped"
+    assert classification["observed_qty"] is None
+    assert out["summary"]["skipped"] == 1
+    assert out["persisted_position_ids"] == []
+
+
 def test_sell_arrived_proposal_executes_end_to_end(
     rsa_db_and_router: tuple[Path, int, ExecutionEngine]
 ):

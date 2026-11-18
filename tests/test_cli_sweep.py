@@ -180,6 +180,53 @@ def test_from_trade_sweeps_the_ledger_and_records_what_it_saw(tmp_path, brokers)
     assert position["observed_qty"] == 1.0
 
 
+def test_from_trade_sweeps_every_position_as_the_ledger_records_it(tmp_path, brokers):
+    # A blind position ("primary": the broker fans out across its accounts
+    # itself) reads every account's shares; the old account-keyed lookup never
+    # matched it and silently recorded nothing. Different pre-split quantities
+    # are swept per position (they used to be refused).
+    db_path = tmp_path / "db.sqlite3"
+    store = RsaStore(str(db_path))
+    trade_id = store.create_trade("AREB", "1:25", expected_split_date="2026-01-01")
+    blind = store.add_position(trade_id, "Fennel", "primary", 3)
+    skipped = store.add_position(trade_id, "Tradier", "T1", 5)
+    store.close()
+
+    exit_code, data = _sweep(
+        _args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id)
+    )
+
+    assert exit_code == ExitCode.SUCCESS
+    assert data["pre_split_qty"] is None
+    assert [(r["account_id"], r["status"], r["pre_split_qty"]) for r in data["results"]] == [
+        ("primary", "share_arrived", 3),
+        ("T1", "skipped", 5),
+    ]
+    store = RsaStore(str(db_path))
+    states = {p.id: p.status for p in store.load_trade(trade_id).positions}
+    store.close()
+    assert states == {blind: "share_arrived", skipped: None}
+
+
+def test_a_mock_from_trade_sweep_records_nothing(tmp_path, monkeypatch):
+    db_path = tmp_path / "db.sqlite3"
+    store = RsaStore(str(db_path))
+    trade_id = store.create_trade("AREB", "1:25")
+    store.add_position(trade_id, "Fennel", "primary", 3)
+    store.close()
+    monkeypatch.setattr(sweep_mod, "BROKER_FUNCTIONS", {"Fennel": {"holdings": _arrived}})
+
+    exit_code, data = _sweep(
+        _args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id), mock=True
+    )
+
+    assert exit_code == ExitCode.SUCCESS
+    assert data["results"][0]["status"] == "share_arrived"
+    store = RsaStore(str(db_path))
+    assert store.conn.execute("SELECT COUNT(*) FROM sweep_history").fetchone()[0] == 0
+    store.close()
+
+
 def test_from_trade_with_a_ticker_is_rejected(tmp_path, brokers):
     with pytest.raises(CliRuntimeError):
         _sweep(_args(tmp_path / "db.sqlite3", from_trade=1))

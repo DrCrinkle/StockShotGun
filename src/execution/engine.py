@@ -286,33 +286,31 @@ class ExecutionEngine:
         dry_run: bool = True,
     ) -> dict[str, Any]:
         """Classify every position in an RSA trade against current broker
-        holdings. v0.1 is read-only (dry_run only) — surfaces per-position
-        status (`share_arrived`, `processing`, `awaiting_split`, etc.) so the
-        agent can decide which positions are ready to sell. Live-sell on
-        ARRIVED is v0.2 (will use propose_order/execute_order per ready leg).
+        holdings (`RsaService.sweep_trade`, the same sweep `sweep
+        --from-trade` runs). Surfaces per-position status (`share_arrived`,
+        `processing`, `awaiting_split`, `skipped`, `error`, ...) so the agent
+        can decide which positions are ready to sell; `sell_arrived` proposes
+        those sells. `dry_run=False` also records each observation.
 
-        Per-broker `processing_window_days` from the existing
-        `BROKER_PROFILES` table resolves AMBIGUOUS classifications when the
-        `expected_split_date` + window has elapsed.
+        Per-broker `processing_window_days` from `BROKER_PROFILES` resolves
+        AMBIGUOUS classifications once `expected_split_date` + window has
+        elapsed. `symbol` is where the shares were seen: the ticker, or its
+        temporary `{ticker}D` symbol during reorganisation.
         """
-        from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
-        from rsa_domain.sweep import (  # type: ignore[import-untyped]
-            BROKER_PROFILES,
-            UNKNOWN_PROFILE,
-            classify_holding,
-            resolve_ambiguous_with_date,
-        )
+        from rsa_domain.service import InvalidSplitRatio  # type: ignore[import-untyped]
 
-        # Read the trade + positions via get_rsa_trade so MCP semantics stay
-        # consistent (one source of truth for trade data shape).
-        trade = await self.get_rsa_trade(trade_id)
-        if not trade.get("ok"):
-            return trade
-
-        ticker = trade["ticker"]
+        today = date.today()
         try:
-            ratio = parse_ratio(trade["split_ratio"])
-        except ValueError as e:
+            sweep = await self._rsa().sweep_trade(
+                trade_id,
+                self._read_holdings,
+                today=today,
+                now=datetime.now(),
+                persist=not dry_run,
+            )
+        except LookupError:
+            return {"ok": False, "reason": "trade_not_found", "trade_id": trade_id}
+        except InvalidSplitRatio as e:
             return {
                 "ok": False,
                 "reason": "invalid_split_ratio",
@@ -320,136 +318,46 @@ class ExecutionEngine:
                 "trade_id": trade_id,
             }
 
-        # Fan out get_holdings_at_broker for every broker that has a position
-        brokers_in_trade = sorted({p["broker"] for p in trade["positions"]})
-        per_broker_holdings: dict[str, Any] = {}
-        for broker in brokers_in_trade:
-            if broker not in self.broker_servers:
-                per_broker_holdings[broker] = {"_error": "broker_not_registered"}
-                continue
-            try:
-                per_broker_holdings[broker] = await self.broker_servers[
-                    broker
-                ].get_holdings_at_broker(ticker)
-            except Exception as e:
-                per_broker_holdings[broker] = {"_error": str(e)}
+        from rsa_domain.sweep import status_summary  # type: ignore[import-untyped]
 
-        today = date.today()
-        expected_split_date = trade.get("expected_split_date")
-
-        classifications: list[dict[str, Any]] = []
-        for position in trade["positions"]:
-            broker = position["broker"]
-            account_id = position["account_id"]
-            pre_split_qty = int(position["pre_split_qty"])
-            expected_post = ratio.post_split_qty(pre_split_qty)
-            profile = BROKER_PROFILES.get(broker, UNKNOWN_PROFILE)
-
-            broker_holdings = per_broker_holdings.get(broker)
-            error = None
-            observed_qty: float | None = None
-            if isinstance(broker_holdings, dict) and broker_holdings.get("_error"):
-                error = broker_holdings["_error"]
-            else:
-                held = holdings_reader.quantity_by_account(broker_holdings, ticker)
-                observed_qty = (
-                    sum(held.values())
-                    if account_id in BLIND_ACCOUNT_IDS
-                    else held.get(account_id, 0.0)
-                )
-
-            initial_status = classify_holding(
-                observed_qty, pre_split_qty, expected_post
-            )
-            resolved_status = resolve_ambiguous_with_date(
-                initial_status,
-                expected_split_date,
-                profile.processing_window_days,
-                today,
-            )
-            classifications.append(
-                {
-                    "position_id": position["position_id"],
-                    "broker": broker,
-                    "account_id": account_id,
-                    "pre_split_qty": pre_split_qty,
-                    "expected_post_qty": expected_post,
-                    "observed_qty": observed_qty,
-                    "initial_status": str(initial_status.value),
-                    "resolved_status": str(resolved_status.value),
-                    "processing_window_days": profile.processing_window_days,
-                    "error": error,
-                }
-            )
-
-        summary = {
-            "share_arrived": sum(
-                1 for c in classifications if c["resolved_status"] == "share_arrived"
-            ),
-            "processing": sum(
-                1 for c in classifications if c["resolved_status"] == "processing"
-            ),
-            "ambiguous": sum(
-                1 for c in classifications if c["resolved_status"] == "ambiguous"
-            ),
-            "awaiting_split": sum(
-                1 for c in classifications if c["resolved_status"] == "awaiting_split"
-            ),
-            "fractional_pending": sum(
-                1
-                for c in classifications
-                if c["resolved_status"] == "fractional_pending"
-            ),
-            "error": sum(1 for c in classifications if c["error"]),
-        }
-        persisted: list[int] = []
-        if not dry_run:
-            # F3 v0.2 — write each classification to sweep_state via the
-            # canonical `rsa_store.record_sweep` primitive (same path the
-            # legacy `python3 main.py sweep --from-trade <id>` uses). The
-            # sweep is now agent-driveable end-to-end without the CLI.
-            from rsa_domain.sweep import SweepStatus  # type: ignore[import-untyped]
-
-            store = self._open_rsa_store()
-            try:
-                from datetime import datetime as _dt, UTC as _UTC
-
-                observed_at = _dt.now(_UTC).isoformat()
-                for c in classifications:
-                    if c.get("error"):
-                        continue
-                    status_value = c["resolved_status"]
-                    try:
-                        status_enum = SweepStatus(status_value)
-                    except ValueError:
-                        continue
-                    store.record_sweep(
-                        position_id=int(c["position_id"]),
-                        status=status_enum,
-                        observed_qty=c["observed_qty"],
-                        expected_post_qty=int(c["expected_post_qty"]),
-                        observed_at=observed_at,
-                        details=f"router-sweep status={status_value}",
-                    )
-                    persisted.append(int(c["position_id"]))
-            finally:
-                store.close()
-
+        classifications = [
+            {
+                "position_id": r.position_id,
+                "broker": r.broker,
+                "account_id": r.account_id,
+                "pre_split_qty": r.pre_split_qty,
+                "expected_post_qty": r.expected_post_qty,
+                "observed_qty": r.observed_qty,
+                "symbol": r.symbol,
+                "initial_status": r.initial_status.value,
+                "resolved_status": r.status.value,
+                "processing_window_days": r.profile.processing_window_days,
+                "error": r.error,
+            }
+            for r in sweep.results
+        ]
         return {
             "ok": True,
             "trade_id": trade_id,
-            "ticker": ticker,
-            "split_ratio": trade["split_ratio"],
-            "expected_split_date": expected_split_date,
+            "ticker": sweep.trade.ticker,
+            "split_ratio": sweep.trade.split_ratio,
+            "expected_split_date": sweep.trade.expected_split_date,
             "today": today.isoformat(),
             "dry_run": dry_run,
             "classifications": classifications,
-            "summary": summary,
+            "summary": status_summary(sweep.results),
             "would_sell": [
                 c for c in classifications if c["resolved_status"] == "share_arrived"
             ],
-            "persisted_position_ids": persisted,
+            "persisted_position_ids": sweep.persisted_position_ids,
         }
+
+    async def _read_holdings(self, broker: str, symbol: str) -> Any:
+        """The sweep's holdings reader over this engine's broker servers."""
+        server = self.broker_servers.get(broker)
+        if server is None:
+            raise LookupError("broker_not_registered")
+        return await server.get_holdings_at_broker(symbol)
 
     @logged_tool(tool="router.recap_ingest")
     async def recap_ingest(self, recap_text: str) -> dict[str, Any]:
@@ -648,23 +556,23 @@ class ExecutionEngine:
 
         ticker = sweep_result["ticker"]
 
-        # v0.4 — group arrived legs by their observed_qty. Each unique qty
-        # becomes its own fan-out proposal (single OrderIntent must have one
-        # qty across all targets). For the common case (all legs same qty)
-        # this yields one proposal; for heterogeneous arrivals it yields N.
-        qty_groups: dict[float, list[dict[str, Any]]] = {}
+        # Group arrived legs by the symbol they are held under and their
+        # observed_qty: one OrderIntent has one symbol and one qty across all
+        # targets. A leg seen under the temporary `{ticker}D` symbol is sold
+        # under that symbol, the one the broker actually holds. The common
+        # case (one symbol, one qty) yields one proposal.
+        groups: dict[tuple[str, float], list[dict[str, Any]]] = {}
         for c in arrived:
-            qty = float(c["observed_qty"])
-            qty_groups.setdefault(qty, []).append(c)
+            groups.setdefault((c["symbol"], float(c["observed_qty"])), []).append(c)
 
         proposals: list[dict[str, Any]] = []
         ref_price = price if price is not None else 0.0
-        for qty, group_legs in qty_groups.items():
+        for (symbol, qty), group_legs in groups.items():
             targets = tuple(
                 BrokerAccount(c["broker"], c["account_id"]) for c in group_legs
             )
             intent = OrderIntent(
-                ticker=ticker,
+                ticker=symbol,
                 side=OrderSide.SELL,
                 qty=qty,
                 targets=targets,
@@ -684,6 +592,7 @@ class ExecutionEngine:
                 proposals.append(
                     {
                         "ok": False,
+                        "ticker": symbol,
                         "qty": qty,
                         "reason": e.reason,
                         "detail": str(e),
@@ -697,6 +606,7 @@ class ExecutionEngine:
             proposals.append(
                 {
                     "ok": True,
+                    "ticker": symbol,
                     "qty": qty,
                     "proposal_id": proposal.proposal_id,
                     "valid_until_ts": proposal.valid_until_ts,

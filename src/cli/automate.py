@@ -13,7 +13,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
 )
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from rsa_domain.service import RsaService  # type: ignore[import-untyped]
-from brokers import session_manager  # type: ignore[import-untyped]
+from brokers import holdings as holdings_reader, session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 
 # Per-broker functions derived from the broker registry (ADR 0004).
@@ -29,7 +29,6 @@ from cli.common import (
     get_engine,
     render_execution_result,
 )
-from cli.sweep import _sum_holdings_quantity
 from rsa_domain.dates import in_year  # type: ignore[import-untyped]
 
 
@@ -146,7 +145,8 @@ async def _run_automate_from_recap(args, parser, context):
                         f"⚠ Holdings lookup failed for {trigger['ticker']} on {broker_name}: {exc}"
                     )
                     holdings = None
-                quantity = _sum_holdings_quantity(holdings)
+                # Whole shares only: a fraction is not sold here.
+                quantity = int(holdings_reader.total_quantity(holdings, trigger["ticker"]))
                 if quantity <= 0:
                     continue
                 orders.append(

@@ -649,9 +649,9 @@ class _PendingSellFakeStore(_FakeStore):
 
 @pytest.fixture
 def one_broker_with_position(monkeypatch):
-    """`one_broker`'s holdings stub returns `{ticker: 5}`, which
-    `_sum_holdings_quantity` reads as zero shares (it iterates each account's
-    POSITION LIST). A sell leg is only generated when the sum is > 0, so this
+    """`one_broker`'s holdings stub returns `{ticker: 5}`, which the holdings
+    reader (`brokers.holdings`) reads as zero shares: it reads each account's
+    POSITION LIST. A sell leg is only generated when the total is > 0, so this
     fixture returns the real per-account position shape."""
 
     async def _holdings_with_position(ticker=None):

@@ -8,13 +8,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from rsa_domain.ratio import parse_ratio  # noqa: E402
+from rsa_domain.service import sweep_ticker  # noqa: E402
 from rsa_domain.sweep import (  # noqa: E402
     BROKER_PROFILES,
     HoldingsOutcome,
     SweepStatus,
     classify_holding,
     resolve_ambiguous_with_date,
-    sweep_broker,
 )
 
 
@@ -47,28 +48,67 @@ class SweepLogicTests(unittest.TestCase):
         self.assertEqual(set(BROKER_PROFILES), expected_brokers)
 
 
-class SweepBrokerTests(unittest.TestCase):
-    def test_sweep_broker_distinguishes_no_credentials(self) -> None:
+def _sweep(holdings_fn, broker="Fennel", pre_qty=3, brokers=None):
+    async def read(_broker: str, symbol: str):
+        return await holdings_fn(symbol)
+
+    return asyncio.run(
+        sweep_ticker("AREB", parse_ratio("1:25"), pre_qty, brokers or [broker], read)
+    )
+
+
+class SweepTickerTests(unittest.TestCase):
+    def test_distinguishes_no_credentials(self) -> None:
         async def holdings_fn(_ticker: str):
             return None
 
-        results = asyncio.run(
-            sweep_broker("Tradier", "AREB", holdings_fn, 1, "1:25")
-        )
+        results = _sweep(holdings_fn, broker="Tradier", pre_qty=1)
         self.assertEqual(results[0].holdings_outcome, HoldingsOutcome.NO_CREDENTIALS)
         self.assertEqual(results[0].status, SweepStatus.SKIPPED)
 
-    def test_sweep_broker_uses_d_suffix_fallback(self) -> None:
+    def test_uses_d_suffix_fallback(self) -> None:
         async def holdings_fn(ticker: str):
             if ticker == "AREBD":
                 return {"acct": [{"symbol": "AREBD", "quantity": 1}]}
             return {}
 
+        [result] = _sweep(holdings_fn)
+        self.assertEqual(result.status, SweepStatus.SHARE_ARRIVED)
+        self.assertEqual(result.symbol, "AREBD")
+        self.assertIn("AREBD", result.details)
+
+    def test_a_failed_read_is_an_error_with_its_message(self) -> None:
+        async def holdings_fn(_ticker: str):
+            raise RuntimeError("HTTP 500")
+
+        [result] = _sweep(holdings_fn)
+        self.assertEqual(result.status, SweepStatus.ERROR)
+        self.assertEqual(result.holdings_outcome, HoldingsOutcome.QUERY_ERROR)
+        self.assertEqual(result.error, "HTTP 500")
+        self.assertEqual(result.details, "HTTP 500")  # no stray traceback text
+
+    def test_only_the_swept_symbol_counts(self) -> None:
+        async def holdings_fn(ticker: str):
+            return {"acct": [{"symbol": "AREB", "quantity": 1}, {"symbol": "XYZ", "quantity": 50}]}
+
+        [result] = _sweep(holdings_fn)
+        self.assertEqual(result.observed_qty, 1.0)
+
+    def test_each_result_belongs_to_the_broker_that_produced_it(self) -> None:
+        # The old fan-out zipped results against the unfiltered broker list,
+        # so one broker's error could be reported under another's name.
+        async def read(broker: str, symbol: str):
+            if broker == "Public":
+                raise RuntimeError("public down")
+            return {f"{broker}-acct": [{"symbol": symbol, "quantity": 1}]}
+
         results = asyncio.run(
-            sweep_broker("Fennel", "AREB", holdings_fn, 3, "1:25")
+            sweep_ticker("AREB", parse_ratio("1:25"), 3, ["Fennel", "Public", "Webull"], read)
         )
-        self.assertEqual(results[0].status, SweepStatus.SHARE_ARRIVED)
-        self.assertIn("AREBD", results[0].details)
+        by_broker = {r.broker: r for r in results}
+        self.assertEqual(by_broker["Public"].status, SweepStatus.ERROR)
+        self.assertEqual(by_broker["Fennel"].account_id, "Fennel-acct")
+        self.assertEqual(by_broker["Webull"].account_id, "Webull-acct")
 
 
 class ResolveAmbiguousWithDateTests(unittest.TestCase):
