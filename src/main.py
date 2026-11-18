@@ -179,24 +179,25 @@ def _emit_log_event(context, level, event, details=None):
         print(serialized, file=sys.stderr)
 
 
-#: Commands whose handler actually reads `args.account`. Everything else must
-#: refuse it rather than accept and drop it (final review I4).
-_ACCOUNT_AWARE_ACTIONS = frozenset({"buy", "sell"})
+#: The commands whose handler reads `args.account`. This one table decides
+#: both which subparsers declare `--account` (`_build_parser`) and which
+#: paths `_reject_unhonored_account` lets it through on; every other command
+#: refuses it rather than accept and drop it (final review I4).
+_ACCOUNT_AWARE_ACTIONS = ("buy", "sell")
 
 
 def _reject_unhonored_account(args) -> None:
     """Refuse `--account` on any path that does not honor it.
 
-    The buy/sell subparsers declare `--account` themselves; every other
-    subparser does not, so argparse rejects it outright. This catches what
-    argparse cannot see: `--from-file` batch (which outranks even a `buy`
-    action in `run_cli`'s dispatch, so `buy --from-file` is batch, not a
-    trade), the interactive TUI, and an `--account` typed BEFORE the
-    subcommand. Batch is a real-money path that would otherwise take an
-    account scope and place estate-wide anyway. Called from
-    both `main` (which reaches the TUI without going through `run_cli`) and
-    `run_cli` itself, so no entry point misses it. Wiring `--account` into
-    batch/automate is a feature, not this guard.
+    Only the `_ACCOUNT_AWARE_ACTIONS` subparsers declare `--account`, so
+    argparse rejects it after any other subcommand. This catches what argparse
+    cannot see: `--from-file` batch (which outranks even a `buy` action in
+    `run_cli`'s dispatch, so `buy --from-file` is batch, not a trade), the
+    interactive TUI, and an `--account` typed BEFORE the subcommand. Batch is
+    a real-money path that would otherwise take an account scope and place
+    estate-wide anyway. `main` calls it before choosing between the TUI and
+    `run_cli`, so every entry point passes through it. Wiring `--account`
+    into batch/automate is a feature, not this guard.
     """
     if not getattr(args, "account", None):
         return
@@ -221,8 +222,6 @@ def _reject_unhonored_account(args) -> None:
 
 
 async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
-    _reject_unhonored_account(args)
-
     if args.from_file:
         return await _run_batch_from_file(args, parser, context)
 
@@ -565,27 +564,6 @@ def _build_parser():
             parents=[shared_parent],
             help=f"{action.capitalize()} across selected brokers",
         )
-        # `--account` lives HERE, not on the shared parent, because buy and
-        # sell are the only commands that honor it. On the shared parent every
-        # subparser inherited it and silently dropped it — `batch` and
-        # `automate` would accept an account scope on a real-money path and
-        # place the order estate-wide anyway. Declared only where it is read,
-        # so anywhere else argparse rejects it as an unrecognized argument
-        # (final review I4). Wiring it into batch/automate is a feature, not
-        # this fix.
-        trade_parser.add_argument(
-            "--account",
-            action="append",
-            # SUPPRESS, not None: a subparser default OVERWRITES the value the
-            # root parser already parsed, so a plain default would silently
-            # discard `./stockshotgun --account F:X buy 1 KAPA`.
-            default=argparse.SUPPRESS,
-            help=(
-                "Account(s) to target, qualified by broker (e.g. --account "
-                "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
-                "named. Omit to use every account at every selected broker."
-            ),
-        )
         trade_parser.add_argument("quantity", type=int, help="Quantity to trade")
         trade_parser.add_argument("ticker", help="Ticker symbol")
         trade_parser.add_argument(
@@ -694,6 +672,25 @@ def _build_parser():
         help="Aggregate JSON snapshot of RSA state (for Pulse/monitoring)",
     )
     status_parser.set_defaults(quantity=None, ticker=None, price=None)
+
+    # `--account` only on the commands that read it, never on the shared
+    # parent: there every subparser inherited it and `batch`/`automate` took an
+    # account scope on a real-money path and placed estate-wide anyway. Any
+    # other subcommand now rejects it as an unrecognized argument.
+    for action in _ACCOUNT_AWARE_ACTIONS:
+        subparsers.choices[action].add_argument(
+            "--account",
+            action="append",
+            # SUPPRESS, not None: a subparser default OVERWRITES the value the
+            # root parser already parsed, so a plain default would silently
+            # discard `./stockshotgun --account F:X buy 1 KAPA`.
+            default=argparse.SUPPRESS,
+            help=(
+                "Account(s) to target, qualified by broker (e.g. --account "
+                "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
+                "named. Omit to use every account at every selected broker."
+            ),
+        )
 
     parser.action_names = tuple(subparsers.choices)
     return parser
