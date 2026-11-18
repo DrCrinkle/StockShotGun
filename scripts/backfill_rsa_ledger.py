@@ -80,7 +80,7 @@ async def main():
 
     from datetime import date
 
-    from cli.common import get_engine
+    from orders.shared_engine import get_engine
     from rsa_domain.service import RsaService
 
     legs, skipped = load_ok_buy_legs(args.audit, args.date, set(args.exclude_broker))

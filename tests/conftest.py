@@ -15,6 +15,20 @@ def _isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_broker_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may reach a live broker. Importing `settings` loads the real
+    `.env`, so every broker credential is blanked here; a blank value also
+    keeps a child process's own `.env` load from refilling it (dotenv never
+    overrides a variable that is already set). Tests that need a broker
+    configured set their own fake values after this runs."""
+    from brokers import registry
+
+    for spec in registry.all_specs():
+        for credential in spec.credentials:
+            monkeypatch.setenv(credential.env, "")
+
+
+@pytest.fixture(autouse=True)
 def _no_live_finra(monkeypatch: pytest.MonkeyPatch) -> None:
     """The signals scan always includes the FINRA source. Tests that don't
     inject a FINRA fetcher must never reach api.finra.org, so the real fetch

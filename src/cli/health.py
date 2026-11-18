@@ -24,7 +24,7 @@ async def run_health(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         missing_env_vars = spec.missing_credentials()
         credentials_present = not missing_env_vars
         broker_details: dict[str, Any] = {}
-        session_initialized = session_manager.sessions.get(spec.session_key) is not None
+        session_initialized = session_manager.peek(broker_name) is not None
         # Every enabled spec names a trade and a holdings fn.
         has_trade = has_holdings = broker_name in enabled
         ready = credentials_present and has_trade

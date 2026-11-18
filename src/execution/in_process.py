@@ -67,8 +67,9 @@ async def _default_single_account() -> list[str]:
 
 async def session_manager_accounts(broker_name: str) -> list[str]:
     """The `account_ids` the broker's session published, else the blind
-    placeholder: the broker is unknown, its session is not up yet or is not
-    a dict (Schwab's is a client object), or it published no ids.
+    placeholder: the broker is unknown or has no credentials, its session is not
+    a dict (Schwab's is a client object), or it published no ids. A failed
+    login raises, so discovery reports it as that broker's skip reason.
 
     The placeholder keeps `propose_order` working with one blind leg before
     real discovery has run; `list_accounts_at_broker` refuses it for a
@@ -77,7 +78,7 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
     from brokers.session_manager import session_manager
 
     spec = registry.get(broker_name)
-    session = session_manager.sessions.get(spec.session_key) if spec else None
+    session = await session_manager.get_session(broker_name) if spec else None
     if not isinstance(session, dict) or not session.get("account_ids"):
         return [BLIND_ACCOUNT_ID]
     return [str(a) for a in session["account_ids"]]
@@ -87,7 +88,7 @@ def make_session_accounts_fn(broker_name: str) -> ListAccountsFn:
     """Build a `list_accounts_fn` closure bound to a broker name. Use in a
     broker SPEC: `list_accounts_fn=make_session_accounts_fn("Fennel")`.
 
-    The closure reads from `brokers.session_manager.sessions[session_key]`
+    The closure reads the broker's session (logging in once if needed)
     at every call, so account changes between sessions (e.g., a new IRA
     added at the broker) surface on the next call without restart.
     """
