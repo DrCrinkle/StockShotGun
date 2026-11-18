@@ -17,6 +17,7 @@ import pytest
 import cli.sweep as sweep_mod
 from cli_runtime import CliRuntimeError, ExitCode
 from rsa_domain.ledger import RsaStore
+from rsa_domain.sweep import BrokerNotRegistered
 
 ENVELOPE_KEYS = {
     "mock",
@@ -65,23 +66,24 @@ async def _login_expired(ticker):
     raise RuntimeError("login expired")
 
 
-@pytest.fixture
-def brokers(monkeypatch):
-    async def init(selected):
-        return None
+def _reader(holdings_by_broker):
+    """A sweep `HoldingsReader` over per-broker holdings functions; a broker
+    it does not know was never registered, as the engine's reader says."""
 
-    monkeypatch.setattr(
-        sweep_mod,
-        "BROKER_FUNCTIONS",
-        {
-            "Fennel": {"holdings": _arrived},
-            "Tradier": {"holdings": _no_session},
-            "Public": {"holdings": _login_expired},
-        },
-    )
-    monkeypatch.setattr(
-        sweep_mod, "session_manager", SimpleNamespace(initialize_selected_sessions=init)
-    )
+    async def read(broker, symbol):
+        if broker not in holdings_by_broker:
+            raise BrokerNotRegistered()
+        return await holdings_by_broker[broker](symbol)
+
+    return read
+
+
+THREE_BROKERS = _reader({"Fennel": _arrived, "Tradier": _no_session, "Public": _login_expired})
+
+
+@pytest.fixture
+def brokers():
+    """The three brokers `_args` selects; `_sweep` reads them by default."""
 
 
 def _ctx(mock=False):
@@ -102,8 +104,12 @@ def _args(db_path, **over):
     return SimpleNamespace(**base)
 
 
-def _sweep(args, mock=False):
-    return asyncio.run(sweep_mod._run_sweep(args, argparse.ArgumentParser(prog="sweep"), _ctx(mock)))
+def _sweep(args, mock=False, reader=THREE_BROKERS):
+    return asyncio.run(
+        sweep_mod._run_sweep(
+            args, argparse.ArgumentParser(prog="sweep"), _ctx(mock), read_holdings=reader
+        )
+    )
 
 
 def test_ad_hoc_sweep_envelope_and_classification(tmp_path, brokers):
@@ -208,13 +214,12 @@ def test_from_trade_sweeps_every_position_as_the_ledger_records_it(tmp_path, bro
     assert states == {blind: "share_arrived", skipped: None}
 
 
-def test_a_mock_from_trade_sweep_records_nothing(tmp_path, monkeypatch):
+def test_a_mock_from_trade_sweep_records_nothing(tmp_path):
     db_path = tmp_path / "db.sqlite3"
     store = RsaStore(str(db_path))
     trade_id = store.create_trade("AREB", "1:25")
     store.add_position(trade_id, "Fennel", "primary", 3)
     store.close()
-    monkeypatch.setattr(sweep_mod, "BROKER_FUNCTIONS", {"Fennel": {"holdings": _arrived}})
 
     exit_code, data = _sweep(
         _args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id), mock=True
@@ -227,29 +232,15 @@ def test_a_mock_from_trade_sweep_records_nothing(tmp_path, monkeypatch):
     store.close()
 
 
-def test_a_broker_without_a_holdings_function_is_reported_under_its_own_name(
-    tmp_path, monkeypatch
-):
+def test_a_broker_the_reader_cannot_read_is_reported_under_its_own_name(tmp_path):
     # The old fan-out built tasks only for brokers with a holdings function
     # and zipped the results against every selected broker (strict=False):
     # such a broker vanished from the output, and an exception surfacing from
     # the gather would have been labelled with the wrong broker's name.
-    async def init(selected):
-        return None
-
-    monkeypatch.setattr(
-        sweep_mod,
-        "BROKER_FUNCTIONS",
-        {
-            "Chase": {"trade": None},  # registered, but no holdings function
-            "Public": {"holdings": _login_expired},
-            "Fennel": {"holdings": _arrived},
-        },
+    reader = _reader({"Public": _login_expired, "Fennel": _arrived})  # no Chase
+    _, data = _sweep(
+        _args(tmp_path / "db.sqlite3", broker=["Chase", "Public", "Fennel"]), reader=reader
     )
-    monkeypatch.setattr(
-        sweep_mod, "session_manager", SimpleNamespace(initialize_selected_sessions=init)
-    )
-    _, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Chase", "Public", "Fennel"]))
 
     by_broker = {r["broker"]: r for r in data["results"]}
     assert by_broker["Chase"]["status"] == "error"
@@ -283,21 +274,15 @@ def test_from_trade_for_a_missing_trade_is_invalid_args(tmp_path, brokers):
     assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
 
 
-def test_mock_sweep_reads_no_broker(tmp_path, monkeypatch):
+def test_mock_sweep_reads_no_broker(tmp_path):
     async def must_not_run(*_args, **_kwargs):
         raise AssertionError("mock sweep must not touch a broker")
 
-    monkeypatch.setattr(
-        sweep_mod,
-        "BROKER_FUNCTIONS",
-        {"Fennel": {"holdings": must_not_run}, "Public": {"holdings": must_not_run}},
+    exit_code, data = _sweep(
+        _args(tmp_path / "db.sqlite3", broker=["Fennel", "Public"]),
+        mock=True,
+        reader=must_not_run,
     )
-    monkeypatch.setattr(
-        sweep_mod,
-        "session_manager",
-        SimpleNamespace(initialize_selected_sessions=must_not_run),
-    )
-    exit_code, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Fennel", "Public"]), mock=True)
     assert exit_code == ExitCode.SUCCESS
     assert data["mock"] is True
     assert {r["broker"] for r in data["results"]} == {"Fennel", "Public"}

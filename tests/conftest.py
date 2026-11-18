@@ -8,9 +8,21 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+# The shared FakeEngine (`engine_fake`) lives beside the tests.
+TESTS = Path(__file__).resolve().parent
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
 
 
 import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Every order run writes the RSA ledger for a placed buy. A test that
+    names no store must land in its own temp file, never the project's
+    default database."""
+    monkeypatch.setenv("SSG_DB_PATH", str(tmp_path / "automation.sqlite3"))
 
 
 @pytest.fixture(autouse=True)

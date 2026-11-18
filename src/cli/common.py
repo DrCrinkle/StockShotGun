@@ -6,21 +6,26 @@ modules never need to import from each other in a way that creates a cycle.
 """
 
 import asyncio
-from datetime import date
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import registry  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
-from rsa_domain.service import RsaService  # type: ignore[import-untyped]
+from brokers import registry, session_manager  # type: ignore[import-untyped]
+from cli.submission import (
+    Order,
+    OrderOutcome,
+    OrderRefused,
+    Submission,
+    submit_orders,
+    tally,
+)
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
 )
+from execution.engine import AccountTargetError
 
 _engine: Any = None
 _engine_lock = asyncio.Lock()
@@ -42,6 +47,26 @@ async def get_engine() -> Any:
         return _engine
 
 
+@dataclass(frozen=True)
+class Brokerage:
+    """What an order run touches outside the process: the engine, and the
+    broker sessions it must find initialized. Handlers take one so a test can
+    hand in a fake instead of patching module globals."""
+
+    engine: Any
+    init_sessions: Callable[[list[str]], Awaitable[Any]]
+
+
+async def _init_live_sessions(brokers: list[str]) -> Any:
+    # Looked up per call, not bound once, so the session manager stays the
+    # single owner of that entry point.
+    return await session_manager.initialize_selected_sessions(brokers)
+
+
+async def live_brokerage() -> Brokerage:
+    """The real engine and session manager."""
+    return Brokerage(engine=await get_engine(), init_sessions=_init_live_sessions)
+
 
 def store_path(args) -> str:
     """The SQLite store a command reads and writes: `--db-path`, else `settings`."""
@@ -57,11 +82,26 @@ def _raise_parser_error(parser, message, context) -> NoReturn:
     )
 
 
-def _default_brokers_for_trade():
-    brokers = []
-    for broker_name in registry.enabled_names():
-        if broker_name in BROKER_FUNCTIONS and "trade" in BROKER_FUNCTIONS[broker_name]:
-            brokers.append(broker_name)
+def check_brokers(names, parser, context, among: list[str] | None = None) -> list[str]:
+    """`names` unchanged, once each is one of `among`: the enabled brokers,
+    unless a command (setup, health) works on every registered one."""
+    known = set(registry.enabled_names() if among is None else among)
+    for name in names:
+        if name not in known:
+            _raise_parser_error(parser, f"Invalid broker specified: {name}", context)
+    return list(names)
+
+
+def selected_brokers(requested, parser, context) -> list[str]:
+    """The brokers a command acts on: the ones named, checked, or else every
+    enabled broker."""
+    if requested:
+        return check_brokers(requested, parser, context)
+    brokers = registry.enabled_names()
+    if not brokers:
+        raise CliRuntimeError(
+            "No broker credentials configured", ExitCode.CONFIG_CREDENTIAL_MISSING
+        )
     return brokers
 
 
@@ -93,219 +133,105 @@ def _mock_batch_results(orders):
     }
 
 
-def _leg_label(broker: str, account_id: str | None) -> str:
-    """Render one leg's broker label.
+class MessageSink:
+    """Where a CLI order run's progress lines go: stdout in text mode, the
+    JSON envelope's `messages` in JSON mode, so a piped or unattended run
+    still carries every line."""
 
-    `"Broker"` when `account_id` is `"primary"`, empty, or `None`; otherwise
-    `"Broker:account_id"`. This keeps today's single-account-per-broker output
-    byte-identical to the pre-ADR-0006 `order_processor`/`execute_via_router`
-    shape (which never had an account_id concept), while surfacing real
-    multi-account fan-out (ADR 0001) once brokers report more than one leg.
-    """
-    if not account_id or account_id == "primary":
-        return broker
-    return f"{broker}:{account_id}"
+    def __init__(self, context: Any) -> None:
+        self._json = context.output_format == "json"
+        self.lines: list[str] = []
 
-
-def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
-    """Translate one `ExecutionEngine.execute_order` result into the legacy
-    `order_processor`-shaped dict `{successful, failed, skipped, statuses}`
-    consumed by `cli_runtime.compute_trade_exit_code` and the CLI/TUI
-    printers.
-
-    Pure function — no I/O, no engine imports. The engine's native dict is
-    the contract (see docs/adr/0006-execution-engine-as-core.md Decision §3):
-
-        {"ticker", "side", "qty", "dry_run",
-         "results": [{"broker", "account_id", "ok", "dry_run",
-                       "idempotency_key", "reason", "detail"}, ...],
-         "success_count", "failure_count"}
-
-    or the rejection variant (gate refused at execute time, e.g. proposal not
-    found / expired / dry_run mismatch):
-
-        {"proposal_id", "dry_run", "results": [], "success_count": 0,
-         "failure_count": 0, "rejected": True, "reason", "detail"}
-
-    Semantics pinned by ADR 0006 Task 1 (do not change without updating the
-    ADR):
-
-    1. Counts are per-LEG, not per-broker — a broker with 2 accounts (e.g.
-       taxable + IRA) contributes 2 to `successful`/`failed`. This is the
-       ADR's announced multi-account behavior change (ADR 0001 finally holds
-       for the main CLI/TUI, not just the agent path).
-    2. Each leg renders via `_leg_label`: bare broker name when
-       `account_id` is `"primary"`/empty/`None`, `"Broker:account_id"`
-       otherwise.
-    3. `action` in the status entry comes from `execution["side"]` (`None`
-       when absent, as in the rejection variant, which carries no order
-       params — those live on the Proposal, not the rejection dict).
-    4. Rejection variant: `results` is always `[]` on rejection (the gate
-       refused before any leg was dispatched), so there are no legs to
-       count — `successful=0, failed=0, skipped=0`. The rejection carries no
-       broker/account list to derive a fabricated skip count from, so we
-       render the honest zero rather than inventing one. `reason` (and
-       `detail`) are carried into the single status entry instead, so callers
-       can still surface *why* nothing happened. Note: the all-zeros
-       rendering means `compute_trade_exit_code` would return SUCCESS for a
-       bare rejection — callers MUST branch on `execution['rejected']` and
-       raise before rendering (see run_trade for the pattern).
-    5. `ok=True` legs -> `successful`; `ok=False` legs -> `failed`. The engine
-       has no third "skipped" leg state at execute time — leg failures
-       (breaker-open, gate rejection, broker error) all come back as
-       `ok=False` with a `reason` describing which. Skips happen only at
-       *propose* time (`propose_order`'s `skipped_brokers` — accounts/brokers
-       that never made it into the proposal at all) and are out of scope for
-       this function; `skipped` is therefore always 0 for a single rendered
-       execution.
-    6. `dry_run` does not alter shape or counts — a dry-run execution renders
-       identically to the equivalent live one.
-    """
-    legs = execution.get("results") or []
-
-    successful: list[str] = []
-    failed: list[str] = []
-    skipped: list[str] = []
-
-    for leg in legs:
-        label = _leg_label(leg.get("broker", ""), leg.get("account_id"))
-        if leg.get("ok"):
-            successful.append(label)
+    def __call__(self, message: str) -> None:
+        if not message:
+            return
+        if self._json:
+            self.lines.append(message)
         else:
-            failed.append(label)
-
-    status: dict[str, Any] = {
-        "ticker": execution.get("ticker"),
-        "action": execution.get("side"),
-        "successful": successful,
-        "failed": failed,
-        "skipped": skipped,
-    }
-    if execution.get("rejected"):
-        status["reason"] = execution.get("reason")
-        status["detail"] = execution.get("detail")
-
-    return {
-        "successful": len(successful),
-        "failed": len(failed),
-        "skipped": len(skipped),
-        "statuses": [status],
-    }
+            print(message)
 
 
-def extract_discovery_skips(proposal: dict[str, Any]) -> list[dict[str, str]]:
-    """Pull the account-discovery skips out of a `propose_order` result.
-
-    The engine drops a broker whose `multi_account=True` session yields no
-    real account_ids (ADR 0007's guard — typically an expired token, since
-    several session initializers swallow an auth failure into
-    `sessions[key] = None`) and reports it in `skipped_brokers` rather than
-    aborting the whole order. That is only half a fix: a returned field is
-    silent unless the calling surface renders it, and a broker dropped from a
-    real-money fan-out with no trace is exactly the silent degradation the
-    raise used to prevent. Every propose call site must surface these.
-
-    `skipped_brokers` also carries the enforcement gate's own pre-existing
-    skips (insufficient settled cash, breaker open, ...), which surfaces
-    already handle; only `account_discovery_failed` entries come back here.
-    """
-    return [
-        {
-            "broker": s.get("broker", ""),
-            "reason": s.get("detail") or s.get("reason", ""),
-        }
-        for s in (proposal.get("skipped_brokers") or [])
-        if s.get("reason") == "account_discovery_failed"
-    ]
-
-
-def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any]:
-    """Sum counts and concatenate `statuses` across multiple
-    `render_execution_result` outputs — used by batch/automate/TUI
-    multi-order paths that execute more than one order per invocation.
-    """
-    successful = 0
-    failed = 0
-    skipped = 0
-    statuses: list[dict[str, Any]] = []
-
-    for result in rendered:
-        successful += int(result.get("successful", 0))
-        failed += int(result.get("failed", 0))
-        skipped += int(result.get("skipped", 0))
-        statuses.extend(result.get("statuses", []))
-
-    return {
-        "successful": successful,
-        "failed": failed,
-        "skipped": skipped,
-        "statuses": statuses,
-    }
-
-
-async def capture_rsa_trade(
-    engine: Any,
+async def submit(
+    orders: list[Order],
     *,
-    action: str,
-    ticker: str,
-    execution: dict[str, Any],
-    split_ratio: str | None,
-    respond: Any,
-) -> dict[str, Any] | None:
-    """Write the RSA ledger rows for a completed buy.
+    brokerage: Brokerage,
+    context: Any,
+    store_path: str,
+    messages: MessageSink,
+    on_executed: Callable[[OrderOutcome], None] | None = None,
+) -> Submission:
+    """Run `orders` through the submission flow for a CLI command.
 
-    ``record_rsa_trade`` has existed on the engine since the agent-capture work
-    but only the MCP router ever called it, so every CLI and TUI buy left
-    ``rsa_trades``/``rsa_positions`` empty and the sweep could not see the play
-    (``status`` reported "No RSA trades on record" after a day of real fills).
-
-    Without ``split_ratio`` the terms come from a staged signal
-    (`RsaService.split_terms`). Never silent: if the ledger is skipped, say
-    why and say how to fix it. Never raises: the order is already placed.
-    Returns the engine's result dict, or None when nothing was recorded.
+    The CLI stops at the first execute-time rejection and fails the command;
+    a gate refusal at propose time fails it before anything executes.
     """
-    if action != "buy":
-        return None
-    if execution.get("dry_run") or execution.get("rejected"):
-        return None
-    if not any(leg.get("ok") for leg in execution.get("results", [])):
-        return None
-
-    resolved_date = None
-    signal_id = None
     try:
-        if not split_ratio:
-            terms = RsaService(engine.store_path).split_terms(ticker, date.today())
-            if terms is not None:
-                split_ratio = terms.ratio
-                resolved_date = terms.expected_split_date
-                signal_id = terms.signal_id
-
-        if not split_ratio:
-            respond(
-                f"⚠ {ticker} NOT recorded in the RSA ledger: no split ratio. "
-                f"The sweep cannot sell what it cannot see. "
-                f"Re-run with --split-ratio (e.g. --split-ratio 1:100), or ingest "
-                f"the recap so a buy signal supplies it."
-            )
-            return None
-
-        result = await engine.record_rsa_trade(
-            ticker=ticker,
-            split_ratio=split_ratio,
-            execution=execution,
-            expected_split_date=resolved_date,
-            signal_id=signal_id,
+        submission = await submit_orders(
+            orders,
+            engine=brokerage.engine,
+            init_sessions=brokerage.init_sessions,
+            store_path=store_path,
+            dry_run=bool(context.dry_run),
+            emit=messages,
+            stop_on_rejection=True,
+            on_executed=on_executed,
         )
-    except Exception as exc:  # ledger failure must never lose a placed order
-        respond(f"⚠ {ticker} placed but RSA ledger write failed: {exc}")
-        return None
+    except OrderRefused as refused:
+        raise _refusal_error(refused, len(orders)) from refused.cause
 
-    if result.get("ok"):
-        respond(
-            f"📒 RSA ledger: trade #{result.get('trade_id')} {ticker} "
-            f"{split_ratio} with {result.get('position_count', 0)} position(s)"
+    rejected = submission.rejection
+    if rejected is not None:
+        execution = rejected.execution or {}
+        completed = submission.completed
+        raise CliRuntimeError(
+            f"Execution rejected by enforcement gate "
+            f"({execution.get('reason')}): {execution.get('detail')}",
+            ExitCode.FULL_BROKER_FAILURE,
+            details={
+                "reason": execution.get("reason"),
+                "detail": execution.get("detail"),
+                "proposal_id": (rejected.proposal or {}).get("proposal_id"),
+                "brokers": rejected.validated,
+                "ticker": rejected.order.ticker,
+                "qty": rejected.order.quantity,
+                "price": rejected.order.price,
+                "action": rejected.order.action,
+                # Orders that ran before the rejection are not lost from the
+                # error output.
+                "completed_results": tally(completed),
+                "completed_orders": len(completed),
+            },
         )
-    else:
-        respond(f"⚠ {ticker} not added to the RSA ledger: {result.get('error')}")
-    return result
+    return submission
+
+
+def _refusal_error(refused: OrderRefused, order_count: int) -> CliRuntimeError:
+    order, cause = refused.order, refused.cause
+    if isinstance(cause, AccountTargetError):
+        # The operator named an account the broker cannot target yet: their
+        # input was refused before anything was minted.
+        return CliRuntimeError(str(cause), ExitCode.INVALID_ARGS)
+    reason = cause.reason
+    return CliRuntimeError(
+        f"Order rejected by enforcement gate ({reason}): {cause}",
+        ExitCode.INVALID_ARGS,
+        details={
+            "reason": reason,
+            "order_count": order_count,
+            "brokers": list(order.brokers),
+            "ticker": order.ticker,
+            "qty": order.quantity,
+            "price": order.price,
+            "action": order.action,
+        },
+    )
+
+
+def print_summary(results: dict[str, Any]) -> None:
+    print(f"\n{'=' * 60}")
+    print("🎯 Total Results:")
+    print(f"  ✅ Successful brokers: {results['successful']}")
+    print(f"  ❌ Failed brokers: {results['failed']}")
+    if results["skipped"] > 0:
+        print(f"  ⚠️  Skipped brokers: {results['skipped']}")
+    print(f"{'=' * 60}")

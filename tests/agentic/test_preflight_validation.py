@@ -44,6 +44,7 @@ def _run(coro):
 
 
 def test_no_validate_fn_passes_through(engine: ExecutionEngine):
+    engine.validators = {}
     validated, skipped = _run(
         engine.validate_targets(
             selected_brokers=["Alpha", "Beta"],
@@ -51,7 +52,6 @@ def test_no_validate_fn_passes_through(engine: ExecutionEngine):
             quantity=1,
             ticker="TSLA",
             price=None,
-            validate_functions={},  # no validators registered
         )
     )
     assert set(validated) == {"Alpha", "Beta"}
@@ -68,6 +68,8 @@ def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
     async def reject(*a):
         return (False, "Insufficient shares (0 available)")
 
+    engine.validators = {"Good": ok, "NoCreds": no_creds, "Bad": reject}
+
     validated, skipped = _run(
         engine.validate_targets(
             selected_brokers=["Good", "NoCreds", "Bad"],
@@ -75,7 +77,6 @@ def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
             quantity=1,
             ticker="TSLA",
             price=None,
-            validate_functions={"Good": ok, "NoCreds": no_creds, "Bad": reject},
         )
     )
     assert set(validated) == {"Good", "NoCreds"}
@@ -86,6 +87,8 @@ def test_exception_is_skipped_with_message(engine: ExecutionEngine):
     async def boom(*a):
         raise RuntimeError("broker exploded\nsecond line")
 
+    engine.validators = {"Boom": boom}
+
     validated, skipped = _run(
         engine.validate_targets(
             selected_brokers=["Boom"],
@@ -93,7 +96,6 @@ def test_exception_is_skipped_with_message(engine: ExecutionEngine):
             quantity=1,
             ticker="TSLA",
             price=None,
-            validate_functions={"Boom": boom},
         )
     )
     assert validated == []
@@ -110,6 +112,8 @@ def test_timeout_is_skipped(engine: ExecutionEngine):
         await asyncio.sleep(1.0)
         return (True, "")
 
+    engine.validators = {"Slow": slow}
+
     validated, skipped = _run(
         engine.validate_targets(
             selected_brokers=["Slow"],
@@ -117,7 +121,6 @@ def test_timeout_is_skipped(engine: ExecutionEngine):
             quantity=1,
             ticker="TSLA",
             price=None,
-            validate_functions={"Slow": slow},
             timeout=0.05,
         )
     )
@@ -140,15 +143,33 @@ def test_validations_run_concurrently(engine: ExecutionEngine):
 
     async def build_and_run():
         vf = {"A": await slowish("A"), "B": await slowish("B")}
+        engine.validators = vf
         return await engine.validate_targets(
             selected_brokers=["A", "B"],
             action="buy",
             quantity=1,
             ticker="TSLA",
             price=None,
-            validate_functions=vf,
         )
 
     validated, skipped = _run(build_and_run())
     assert set(validated) == {"A", "B"}
     assert skipped == []
+
+
+def test_engine_resolves_each_brokers_validate_fn_itself(tmp_path: Path):
+    """Surfaces no longer hand the engine a validate map: the engine built
+    from the registry carries one validator per broker spec that has one."""
+    from brokers import registry
+
+    core = EnforcementCore(
+        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
+        audit=AuditLog(tmp_path / "audit.jsonl"),
+        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
+        proposal_ttl_seconds=60.0,
+    )
+    engine = ExecutionEngine.from_all_brokers(core=core)
+
+    expected = {s.name for s in registry.enabled_specs() if s.validate}
+    assert set(engine.validators) == expected
+    assert expected, "the registry should declare at least one validate fn"

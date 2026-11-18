@@ -7,14 +7,9 @@ import sys
 import warnings
 from typing import Any
 from setup import setup  # type: ignore[import-untyped]
-from tui.app import run_tui  # type: ignore[import-untyped]
 import interaction
 from enforcement import GateError  # type: ignore[import-untyped]
 from brokers import registry, session_manager  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
 
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
@@ -23,7 +18,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     build_response_envelope,
 )
 
-from cli.common import _raise_parser_error
+from cli.common import _raise_parser_error, check_brokers
 from cli.automate import _run_automate_from_recap
 from cli.signals import _run_signals
 from cli.status import _run_status
@@ -184,24 +179,25 @@ def _emit_log_event(context, level, event, details=None):
         print(serialized, file=sys.stderr)
 
 
-#: Commands whose handler actually reads `args.account`. Everything else must
-#: refuse it rather than accept and drop it (final review I4).
-_ACCOUNT_AWARE_ACTIONS = frozenset({"buy", "sell"})
+#: The commands whose handler reads `args.account`. This one table decides
+#: both which subparsers declare `--account` (`_build_parser`) and which
+#: paths `_reject_unhonored_account` lets it through on; every other command
+#: refuses it rather than accept and drop it (final review I4).
+_ACCOUNT_AWARE_ACTIONS = ("buy", "sell")
 
 
 def _reject_unhonored_account(args) -> None:
     """Refuse `--account` on any path that does not honor it.
 
-    The buy/sell subparsers declare `--account` themselves; every other
-    subparser does not, so argparse rejects it outright. This catches what
-    argparse cannot see: `--from-file` batch (which outranks even a `buy`
-    action in `run_cli`'s dispatch, so `buy --from-file` is batch, not a
-    trade), the interactive TUI, and an `--account` typed BEFORE the
-    subcommand. Batch is a real-money path that would otherwise take an
-    account scope and place estate-wide anyway. Called from
-    both `main` (which reaches the TUI without going through `run_cli`) and
-    `run_cli` itself, so no entry point misses it. Wiring `--account` into
-    batch/automate is a feature, not this guard.
+    Only the `_ACCOUNT_AWARE_ACTIONS` subparsers declare `--account`, so
+    argparse rejects it after any other subcommand. This catches what argparse
+    cannot see: `--from-file` batch (which outranks even a `buy` action in
+    `run_cli`'s dispatch, so `buy --from-file` is batch, not a trade), the
+    interactive TUI, and an `--account` typed BEFORE the subcommand. Batch is
+    a real-money path that would otherwise take an account scope and place
+    estate-wide anyway. `main` calls it before choosing between the TUI and
+    `run_cli`, so every entry point passes through it. Wiring `--account`
+    into batch/automate is a feature, not this guard.
     """
     if not getattr(args, "account", None):
         return
@@ -226,8 +222,6 @@ def _reject_unhonored_account(args) -> None:
 
 
 async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
-    _reject_unhonored_account(args)
-
     if args.from_file:
         return await _run_batch_from_file(args, parser, context)
 
@@ -302,11 +296,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
             )
 
-        for broker_name in args.broker or []:
-            if broker_name not in registry.BROKERS:
-                _raise_parser_error(
-                    parser, f"Invalid broker specified: {broker_name}", context
-                )
+        check_brokers(args.broker or [], parser, context, among=registry.all_names())
 
         setup_logs = []
         if context.output_format == "json":
@@ -328,17 +318,14 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         }
 
     if args.action == "health":
-        if args.broker:
-            brokers_to_check = args.broker
-            for broker_name in brokers_to_check:
-                if broker_name not in registry.BROKERS:
-                    _raise_parser_error(
-                        parser, f"Invalid broker specified: {broker_name}", context
-                    )
-        else:
-            brokers_to_check = registry.enabled_names()
+        brokers_to_check = (
+            check_brokers(args.broker, parser, context, among=registry.all_names())
+            if args.broker
+            else registry.enabled_names()
+        )
+        enabled = set(registry.enabled_names())
 
-        broker_health = []
+        broker_health: list[dict[str, Any]] = []
         summaries: dict[str, list[str]] = {}
         ready_count = 0
         for broker_name in brokers_to_check:
@@ -350,15 +337,9 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             session_initialized = bool(
                 session_key and session_manager.sessions.get(session_key) is not None
             )
-            has_trade = (
-                broker_name in BROKER_FUNCTIONS
-                and "trade" in BROKER_FUNCTIONS[broker_name]
-            )
-            has_holdings = (
-                broker_name in BROKER_FUNCTIONS
-                and "holdings" in BROKER_FUNCTIONS[broker_name]
-            )
-            ready = credentials_present and (has_trade or has_holdings)
+            # Every enabled spec names a trade and a holdings fn.
+            has_trade = has_holdings = broker_name in enabled
+            ready = credentials_present and has_trade
 
             summary_lines: list[str] = []
             probe = registry.resolve_health(broker_name)
@@ -421,7 +402,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 parser, "--broker is required for holdings action", context
             )
         broker = args.broker[0]  # For holdings, use the first specified broker
-        if broker not in BROKER_FUNCTIONS:
+        if broker not in registry.enabled_names():
             _raise_parser_error(
                 parser, "Invalid broker specified for holdings", context
             )
@@ -441,8 +422,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             try:
                 # Initialize only the selected broker
                 await session_manager.initialize_selected_sessions([broker])
-                holdings_func = BROKER_FUNCTIONS[broker]["holdings"]
-                holdings = await holdings_func(args.ticker)
+                holdings = await registry.resolve_holdings(broker)(args.ticker)
             except interaction.InteractionRequired:
                 raise
             except Exception as exc:
@@ -584,27 +564,6 @@ def _build_parser():
             parents=[shared_parent],
             help=f"{action.capitalize()} across selected brokers",
         )
-        # `--account` lives HERE, not on the shared parent, because buy and
-        # sell are the only commands that honor it. On the shared parent every
-        # subparser inherited it and silently dropped it — `batch` and
-        # `automate` would accept an account scope on a real-money path and
-        # place the order estate-wide anyway. Declared only where it is read,
-        # so anywhere else argparse rejects it as an unrecognized argument
-        # (final review I4). Wiring it into batch/automate is a feature, not
-        # this fix.
-        trade_parser.add_argument(
-            "--account",
-            action="append",
-            # SUPPRESS, not None: a subparser default OVERWRITES the value the
-            # root parser already parsed, so a plain default would silently
-            # discard `./stockshotgun --account F:X buy 1 KAPA`.
-            default=argparse.SUPPRESS,
-            help=(
-                "Account(s) to target, qualified by broker (e.g. --account "
-                "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
-                "named. Omit to use every account at every selected broker."
-            ),
-        )
         trade_parser.add_argument("quantity", type=int, help="Quantity to trade")
         trade_parser.add_argument("ticker", help="Ticker symbol")
         trade_parser.add_argument(
@@ -714,6 +673,25 @@ def _build_parser():
     )
     status_parser.set_defaults(quantity=None, ticker=None, price=None)
 
+    # `--account` only on the commands that read it, never on the shared
+    # parent: there every subparser inherited it and `batch`/`automate` took an
+    # account scope on a real-money path and placed estate-wide anyway. Any
+    # other subcommand now rejects it as an unrecognized argument.
+    for action in _ACCOUNT_AWARE_ACTIONS:
+        subparsers.choices[action].add_argument(
+            "--account",
+            action="append",
+            # SUPPRESS, not None: a subparser default OVERWRITES the value the
+            # root parser already parsed, so a plain default would silently
+            # discard `./stockshotgun --account F:X buy 1 KAPA`.
+            default=argparse.SUPPRESS,
+            help=(
+                "Account(s) to target, qualified by broker (e.g. --account "
+                "SoFi:ACCT1001). Repeatable. Implies --broker for the brokers "
+                "named. Omit to use every account at every selected broker."
+            ),
+        )
+
     parser.action_names = tuple(subparsers.choices)
     return parser
 
@@ -789,6 +767,10 @@ def main():
                     "Action is required when using --output json",
                     ExitCode.INVALID_ARGS,
                 )
+            # Imported here: the TUI pulls in urwid and the Robinhood SDK,
+            # which no CLI command needs.
+            from tui.app import run_tui  # type: ignore[import-untyped]
+
             try:
                 run_tui()
             finally:
