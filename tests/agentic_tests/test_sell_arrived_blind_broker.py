@@ -79,7 +79,7 @@ def test_expanded_positions_sell_as_one_blind_leg(tmp_path: Path):
 
     result = asyncio.run(
         engine.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert (result["success_count"], result["failure_count"]) == (1, 0)
     # One order, no account named: the broker sells 4 in each account itself.
     assert calls == [("sell", 4.0, "TSLA", 10.0, {})]

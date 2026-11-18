@@ -207,8 +207,6 @@ class EnforcementCore:
         result: str,
         reason: str | None = None,
         usd_amount: float | None = None,
-        fill_qty: float | None = None,
-        fill_price: float | None = None,
     ) -> None:
         normalized = intent.normalized()
         is_success = result == "ok"
@@ -233,8 +231,6 @@ class EnforcementCore:
                     "qty": normalized.qty,
                     "idempotency_key": idempotency_key_value,
                     "usd_amount": usd_amount,
-                    "fill_qty": fill_qty,
-                    "fill_price": fill_price,
                 },
             )
         )

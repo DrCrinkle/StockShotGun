@@ -24,6 +24,7 @@ from cli.trade import run_trade
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from execution.engine import AccountTargetError
+from execution.ports import ExecutionResult
 from harness import make_core
 
 
@@ -228,16 +229,9 @@ def test_multi_account_fan_out_renders_per_leg():
 def test_execute_rejection_is_not_success():
     engine = FakeEngine(
         executions=[
-            {
-                "proposal_id": "p1",
-                "dry_run": False,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "proposal_not_found",
-                "detail": "no proposal with id p1",
-            }
+            ExecutionResult.rejected(
+                "p1", False, "proposal_not_found", "no proposal with id p1"
+            )
         ]
     )
     with pytest.raises(CliRuntimeError) as excinfo:

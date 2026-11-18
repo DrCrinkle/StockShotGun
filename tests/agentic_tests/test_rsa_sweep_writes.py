@@ -274,6 +274,6 @@ def test_sell_arrived_proposal_executes_end_to_end(
     assert proposal["ok"]
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert result["success_count"] == 2
     assert result["failure_count"] == 0

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from execution.ports import ExecutionResult, PlaceResult
+
 
 class FakeEngine:
     def __init__(
@@ -20,7 +22,7 @@ class FakeEngine:
         store_path: str = ":memory:",
         preflight_failures: dict[str, str] | None = None,
         proposals: list[dict[str, Any] | Exception | None] | None = None,
-        executions: list[dict[str, Any] | Exception | None] | None = None,
+        executions: list[ExecutionResult | Exception | None] | None = None,
         holdings: dict[str, Any] | None = None,
     ) -> None:
         self.store_path = store_path
@@ -132,7 +134,7 @@ class FakeEngine:
         *,
         proposal_id: str,
         dry_run: bool = False,
-    ) -> dict[str, Any]:
+    ) -> ExecutionResult:
         self.calls.append(
             ("execute_order", {"proposal_id": proposal_id, "dry_run": dry_run})
         )
@@ -142,28 +144,25 @@ class FakeEngine:
         if scripted is not None:
             return scripted
         proposal = self._minted[proposal_id]
-        legs = [
-            {
-                "broker": broker,
-                "account_id": account_id,
-                "ok": True,
-                "dry_run": dry_run,
-                "idempotency_key": f"{proposal_id}-{broker}-{account_id}",
-                "reason": None,
-                "detail": "dry-run ok" if dry_run else "placed",
-            }
-            for broker, account_ids in proposal["accounts_by_broker"].items()
-            for account_id in account_ids
-        ]
-        return {
-            "ticker": proposal["ticker"],
-            "side": proposal["side"],
-            "qty": proposal["qty"],
-            "dry_run": dry_run,
-            "results": legs,
-            "success_count": len(legs),
-            "failure_count": 0,
-        }
+        return ExecutionResult(
+            proposal_id=proposal_id,
+            dry_run=dry_run,
+            ticker=proposal["ticker"],
+            side=proposal["side"],
+            qty=proposal["qty"],
+            legs=tuple(
+                PlaceResult(
+                    broker=broker,
+                    account_id=account_id,
+                    ok=True,
+                    dry_run=dry_run,
+                    idempotency_key=f"{proposal_id}-{broker}-{account_id}",
+                    detail="dry-run ok" if dry_run else "placed",
+                )
+                for broker, account_ids in proposal["accounts_by_broker"].items()
+                for account_id in account_ids
+            ),
+        )
 
     async def get_holdings(
         self,

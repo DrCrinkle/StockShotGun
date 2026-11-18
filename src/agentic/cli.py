@@ -152,8 +152,8 @@ async def _cmd_propose(router: ExecutionEngine, args: argparse.Namespace) -> int
 
 async def _cmd_execute(router: ExecutionEngine, args: argparse.Namespace) -> int:
     out = await router.execute_order(proposal_id=args.proposal_id, dry_run=args.dry_run)
-    _print(out, args.json)
-    return OK if out.get("success_count", 0) > 0 else ERR
+    _print(out.as_dict(), args.json)
+    return OK if out.success_count > 0 else ERR
 
 
 async def _cmd_dry_run(router: ExecutionEngine, args: argparse.Namespace) -> int:
@@ -174,7 +174,7 @@ async def _cmd_dry_run(router: ExecutionEngine, args: argparse.Namespace) -> int
         )
         return ERR
     out = await router.execute_order(proposal_id=proposal["proposal_id"], dry_run=True)
-    _print({"proposal": proposal, "execution": out}, args.json)
+    _print({"proposal": proposal, "execution": out.as_dict()}, args.json)
     return OK
 
 

@@ -21,7 +21,7 @@ from execution.in_process import (
     ValidateFn,
     build_broker_mcp_spec,
 )
-from execution.ports import BrokerPort
+from execution.ports import BrokerPort, ExecutionResult, PlaceResult
 from brokers import holdings as holdings_reader
 from execution.sell_plan import SweptPosition, plan_sell
 from execution.telemetry import logged_tool
@@ -30,6 +30,7 @@ from enforcement import (
     BrokerAccount,
     EnforcementCore,
     GateError,
+    LegProposal,
     OrderIntent,
     OrderSide,
 )
@@ -964,13 +965,13 @@ class ExecutionEngine:
         *,
         proposal_id: str,
         dry_run: bool = False,
-    ) -> dict[str, Any]:
+    ) -> ExecutionResult:
         """Fan out the live order using a previously minted fan-out proposal.
 
         Per-leg-token model:
           1. Look up the Proposal by `proposal_id` — pulls all N LegProposals.
-          2. Dispatch each leg via `InProcessBroker.place_at_broker` with that
-             leg's own token. The broker validates the leg token against its
+          2. Dispatch each leg via `place_at_broker` with that leg's own
+             token. The broker validates the leg token against its
              single-target intent (consumed atomically inside the gate).
           3. Per-leg failures isolate; one leg's intent_mismatch or
              token_already_used does NOT halt sibling legs.
@@ -982,137 +983,74 @@ class ExecutionEngine:
         """
         proposal = self.core.proposal_store.get_proposal(proposal_id)
         if proposal is None:
-            return {
-                "proposal_id": proposal_id,
-                "dry_run": dry_run,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "proposal_not_found",
-                "detail": f"no proposal with id {proposal_id}",
-            }
-
+            return ExecutionResult.rejected(
+                proposal_id, dry_run, "proposal_not_found", f"no proposal with id {proposal_id}"
+            )
         if not proposal.legs:
-            return {
-                "proposal_id": proposal_id,
-                "dry_run": dry_run,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "empty_proposal",
-                "detail": "proposal has no legs",
-            }
-
-        # The Proposal is self-describing (ADR 0005): it carries the order
-        # params it authorizes, so execute is sufficient from the durable store
-        # alone — no engine-side intent cache, works across restarts and across
-        # processes. The per-leg intent_hash remains the security authority.
-        ticker = proposal.ticker
-        qty = proposal.qty
-        side = proposal.side.value
-        price = proposal.price
-
+            return ExecutionResult.rejected(
+                proposal_id, dry_run, "empty_proposal", "proposal has no legs"
+            )
         # dry_run is bound into each leg's intent_hash, so a proposal is born
         # live-or-dry. Enforce that the caller's dry_run matches what was minted
         # rather than silently flipping the order's mode (or failing every leg
         # with an opaque intent_mismatch).
         if dry_run != proposal.dry_run:
-            return {
-                "proposal_id": proposal_id,
-                "dry_run": dry_run,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "dry_run_mismatch",
-                "detail": (
-                    f"proposal minted with dry_run={proposal.dry_run}; "
-                    f"execute called with dry_run={dry_run}"
-                ),
-            }
-
-        async def _place_leg(leg: Any) -> Any:
-            # A proposal can outlive the broker set that minted it (broker
-            # SDK import failure on restart). A missing
-            # broker server is a per-leg failure, not a raw KeyError that
-            # aborts the whole fan-out.
-            server = self.broker_servers.get(leg.broker)
-            if server is None:
-                return {
-                    "broker": leg.broker,
-                    "account_id": leg.account_id,
-                    "ok": False,
-                    "dry_run": dry_run,
-                    "idempotency_key": "",
-                    "reason": "broker_unavailable",
-                    "detail": f"no broker server registered for {leg.broker!r}",
-                }
-            return await server.place_at_broker(
-                ticker=ticker,
-                qty=qty,
-                side=side,
-                price=price,
-                account_id=leg.account_id,
-                dry_run=dry_run,
-                confirmation_token=leg.token,
+            return ExecutionResult.rejected(
+                proposal_id,
+                dry_run,
+                "dry_run_mismatch",
+                f"proposal minted with dry_run={proposal.dry_run}; "
+                f"execute called with dry_run={dry_run}",
             )
 
-        legs = await asyncio.gather(
-            *(_place_leg(leg) for leg in proposal.legs),
-            return_exceptions=True,
-        )
-        results: list[dict[str, Any]] = []
-        success_count = 0
-        failure_count = 0
-        for leg_proposal, leg in zip(proposal.legs, legs):
-            name = leg_proposal.broker
-            if isinstance(leg, BaseException):
-                # Exception legs keep the full leg shape (account_id + reason
-                # + detail), so renderers and completion tracking treat them
-                # like any other failed leg.
-                results.append(
-                    {
-                        "broker": name,
-                        "account_id": leg_proposal.account_id,
-                        "ok": False,
-                        "dry_run": dry_run,
-                        "idempotency_key": "",
-                        "reason": "exception",
-                        "detail": str(leg),
-                        "error": str(leg),  # duplicate of `detail`, for clients that read `error`
-                    }
+        # The Proposal is self-describing (ADR 0005): it carries the order
+        # params it authorizes, so execute is sufficient from the durable store
+        # alone — no engine-side intent cache, works across restarts and across
+        # processes. The per-leg intent_hash remains the security authority.
+        side = proposal.side.value
+
+        def failed(leg: LegProposal, reason: str, detail: str) -> PlaceResult:
+            return PlaceResult(
+                broker=leg.broker,
+                account_id=leg.account_id,
+                ok=False,
+                dry_run=dry_run,
+                idempotency_key="",
+                reason=reason,
+                detail=detail,
+            )
+
+        async def place(leg: LegProposal) -> PlaceResult:
+            # A proposal can outlive the broker set that minted it (broker SDK
+            # import failure on restart): a per-leg failure, not a KeyError
+            # that aborts the whole fan-out.
+            server = self.broker_servers.get(leg.broker)
+            if server is None:
+                return failed(
+                    leg, "broker_unavailable", f"no broker server registered for {leg.broker!r}"
                 )
-                failure_count += 1
-            elif isinstance(leg, dict):
-                # broker_unavailable leg from _place_leg — already leg-shaped.
-                results.append(leg)
-                failure_count += 1
-            else:
-                r = {
-                    "broker": leg.broker,
-                    "account_id": leg.account_id,
-                    "ok": leg.ok,
-                    "dry_run": leg.dry_run,
-                    "idempotency_key": leg.idempotency_key,
-                    "reason": leg.reason,
-                    "detail": leg.detail,
-                }
-                results.append(r)
-                if leg.ok:
-                    success_count += 1
-                else:
-                    failure_count += 1
-        return {
-            "ticker": ticker,
-            "side": side,
-            "qty": qty,
-            "dry_run": dry_run,
-            "results": results,
-            "success_count": success_count,
-            "failure_count": failure_count,
-        }
+            try:
+                return await server.place_at_broker(
+                    ticker=proposal.ticker,
+                    qty=proposal.qty,
+                    side=side,
+                    price=proposal.price,
+                    account_id=leg.account_id,
+                    dry_run=dry_run,
+                    confirmation_token=leg.token,
+                )
+            except Exception as exc:  # noqa: BLE001 — one leg's failure must not sink its siblings
+                return failed(leg, "exception", str(exc))
+
+        legs = await asyncio.gather(*(place(leg) for leg in proposal.legs))
+        return ExecutionResult(
+            proposal_id=proposal_id,
+            dry_run=dry_run,
+            ticker=proposal.ticker,
+            side=side,
+            qty=proposal.qty,
+            legs=tuple(legs),
+        )
 
     @logged_tool(tool="router.place_order")
     async def place_order(
@@ -1125,7 +1063,7 @@ class ExecutionEngine:
         price: float | None = None,
         dry_run: bool = True,
         proposal_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> ExecutionResult:
         """Convenience: propose-then-execute in one call.
 
         - With no proposal_id + dry_run=True: propose + execute as dry-run preview.
@@ -1156,7 +1094,6 @@ class ExecutionEngine:
 
 
 __all__ = [
-
     "PermissiveAccountStatusProvider",
     "load_all_broker_specs",
     "ExecutionEngine",

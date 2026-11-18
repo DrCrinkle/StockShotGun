@@ -8,24 +8,6 @@ from typing import Any
 
 import interaction
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from execution.ports import PlaceResult
-
-
-def _result_to_dict(r: PlaceResult) -> dict[str, Any]:
-    """PlaceResult → JSON-RPC-safe dict. Used at the MCP tool boundary because
-    dataclass instances don't serialize cleanly over the wire.
-    """
-    return {
-        "ok": r.ok,
-        "broker": r.broker,
-        "account_id": r.account_id,
-        "idempotency_key": r.idempotency_key,
-        "dry_run": r.dry_run,
-        "reason": r.reason,
-        "detail": r.detail,
-        "fill_qty": r.fill_qty,
-        "fill_price": r.fill_price,
-    }
 
 
 def build_fastmcp_server(
@@ -68,7 +50,7 @@ def build_fastmcp_server(
             dry_run=dry_run,
             confirmation_token=confirmation_token,
         )
-        return _result_to_dict(result)
+        return result.as_dict()
 
     @app.tool()
     async def get_holdings_at_broker(ticker: str | None = None) -> dict[str, Any]:

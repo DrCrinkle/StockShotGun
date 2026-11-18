@@ -118,7 +118,7 @@ def test_router_propose_then_execute_dry_run(fake_router):
             proposal_id=proposal["proposal_id"],
             dry_run=True,
         )
-    )
+    ).as_dict()
     assert result["success_count"] == 2
     assert result["failure_count"] == 0
     assert all(r["ok"] for r in result["results"])
@@ -143,7 +143,7 @@ def test_router_propose_then_execute_live(fake_router):
             proposal_id=proposal["proposal_id"],
             dry_run=False,
         )
-    )
+    ).as_dict()
     assert result["success_count"] == 2
     # Each broker SDK invoked exactly once
     broker_calls = {entry[0] for entry in trade_log}
@@ -177,7 +177,7 @@ def test_router_place_order_dry_run_auto_proposes(fake_router):
             price=5.0,
             dry_run=True,
         )
-    )
+    ).as_dict()
     assert out["success_count"] == 1
     assert trade_log == []  # dry-run never reaches SDK
 
@@ -189,7 +189,7 @@ def test_router_unknown_proposal_id_rejected(fake_router):
             proposal_id="not-a-real-proposal-id",
             dry_run=False,
         )
-    )
+    ).as_dict()
     assert result["rejected"] is True
     assert result["reason"] == "proposal_not_found"
     assert trade_log == []
@@ -213,14 +213,14 @@ def test_router_per_leg_tokens_are_single_use(fake_router):
             proposal_id=proposal["proposal_id"],
             dry_run=False,
         )
-    )
+    ).as_dict()
     assert first["success_count"] == 1
     second = asyncio.run(
         router.execute_order(
             proposal_id=proposal["proposal_id"],
             dry_run=False,
         )
-    )
+    ).as_dict()
     # Per-leg single-use → second call sees all legs already consumed
     assert second["success_count"] == 0
     assert second["failure_count"] == 1
@@ -258,7 +258,7 @@ def test_router_partial_failure_isolates_legs(fake_router, core: EnforcementCore
             proposal_id=proposal["proposal_id"],
             dry_run=False,
         )
-    )
+    ).as_dict()
     assert result["success_count"] == 1
     assert result["failure_count"] == 1
     by_broker = {r["broker"]: r for r in result["results"]}
@@ -354,7 +354,7 @@ def test_router_fans_out_per_account_for_multi_account_broker(core: EnforcementC
             proposal_id=proposal["proposal_id"],
             dry_run=False,
         )
-    )
+    ).as_dict()
     assert result["success_count"] == 3
     assert result["failure_count"] == 0
     accounts_hit = {r["account_id"] for r in result["results"]}
@@ -402,7 +402,7 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
 
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert result["success_count"] == 2
     assert result["failure_count"] == 0
 
@@ -446,7 +446,7 @@ def test_multi_account_fan_out_with_blind_trade_fn_fails_per_leg(
     assert proposal["leg_count"] == 2
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert result["success_count"] == 0
     assert result["failure_count"] == 2
     assert all(
@@ -502,7 +502,7 @@ def test_execute_order_missing_broker_server_is_per_leg_failure(
     del router.broker_servers["FakeB"]
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert result["success_count"] == 1
     assert result["failure_count"] == 1
     by_broker = {r["broker"]: r for r in result["results"]}
@@ -541,7 +541,7 @@ def test_execute_order_exception_leg_keeps_full_leg_shape(
     router.broker_servers["FakeA"].place_at_broker = explode  # type: ignore[method-assign]
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert result["failure_count"] == 1
     leg = result["results"][0]
     assert leg["ok"] is False

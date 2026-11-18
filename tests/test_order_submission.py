@@ -26,6 +26,7 @@ from cli.submission import (
 from engine_fake import FakeEngine
 from enforcement import GateError
 from execution.engine import ExecutionEngine
+from execution.ports import ExecutionResult, PlaceResult
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,20 +56,18 @@ def _submit(orders, engine, *, messages=None, stop=True, dry_run=False, on_execu
 
 
 def _rejection(reason="breaker_open", detail="circuit open"):
-    return {"dry_run": False, "results": [], "success_count": 0, "failure_count": 0,
-            "rejected": True, "reason": reason, "detail": detail}
+    return ExecutionResult.rejected("p", False, reason, detail)
 
 
 def _failed_legs(ticker, brokers, reason="broker_error", detail="insufficient funds"):
-    return {
-        "ticker": ticker, "side": "buy", "qty": 1, "dry_run": False,
-        "results": [
-            {"broker": b, "account_id": "primary", "ok": False, "dry_run": False,
-             "idempotency_key": f"k-{b}", "reason": reason, "detail": detail}
+    return ExecutionResult(
+        proposal_id="p", dry_run=False, ticker=ticker, side="buy", qty=1,
+        legs=tuple(
+            PlaceResult(broker=b, account_id="primary", ok=False, dry_run=False,
+                        idempotency_key=f"k-{b}", reason=reason, detail=detail)
             for b in brokers
-        ],
-        "success_count": 0, "failure_count": len(brokers),
-    }
+        ),
+    )
 
 
 def _discovery_skip(broker="Fennel"):

@@ -433,9 +433,8 @@ async def submit_orders(
                 f"executing proposal {proposal_id[:12]}… for {outcome.order.label} "
                 f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
-            outcome.execution = await engine.execute_order(
-                proposal_id=proposal_id, dry_run=dry_run
-            )
+            executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
+            outcome.execution = executed.as_dict()
             if outcome.rejected:
                 say(
                     f"✗ {outcome.order.label} rejected by enforcement gate "

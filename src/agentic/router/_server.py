@@ -222,10 +222,11 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         dispatches each broker leg with its own single-use token. Per-leg
         failures isolate; sibling legs continue.
         """
-        return await router.execute_order(
+        result = await router.execute_order(
             proposal_id=proposal_id,
             dry_run=dry_run,
         )
+        return result.as_dict()
 
     @app.tool()
     async def place_order(
@@ -241,7 +242,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         executes with a supplied proposal_id. Live orders without a proposal_id
         are rejected.
         """
-        return await router.place_order(
+        result = await router.place_order(
             ticker=ticker,
             qty=qty,
             side=side,
@@ -250,6 +251,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
             dry_run=dry_run,
             proposal_id=proposal_id,
         )
+        return result.as_dict()
 
     return app
 

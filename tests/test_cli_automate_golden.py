@@ -24,6 +24,7 @@ from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from enforcement import GateError
+from execution.ports import ExecutionResult, PlaceResult
 from rsa_domain.recap import AutomationRecapStore
 
 BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
@@ -102,34 +103,26 @@ def _automate(recap_file, db, engine, context=None, broker=("Public",), default_
 
 
 def _rejection(pid):
-    return {
-        "proposal_id": pid,
-        "dry_run": False,
-        "results": [],
-        "success_count": 0,
-        "failure_count": 0,
-        "rejected": True,
-        "reason": "proposal_not_found",
-        "detail": f"no proposal with id {pid}",
-    }
+    return ExecutionResult.rejected(
+        pid, False, "proposal_not_found", f"no proposal with id {pid}"
+    )
 
 
 def _legs(pid, ticker, side, legs):
-    return {
-        "proposal_id": pid,
-        "ticker": ticker,
-        "side": side,
-        "qty": 1,
-        "dry_run": False,
-        "results": [
-            {"broker": broker, "account_id": account_id, "ok": ok, "dry_run": False,
-             "idempotency_key": f"k-{pid}-{account_id}", "reason": None if ok else "boom",
-             "detail": "placed" if ok else "broker error"}
+    return ExecutionResult(
+        proposal_id=pid,
+        dry_run=False,
+        ticker=ticker,
+        side=side,
+        qty=1,
+        legs=tuple(
+            PlaceResult(broker=broker, account_id=account_id, ok=ok, dry_run=False,
+                        idempotency_key=f"k-{pid}-{account_id}",
+                        reason=None if ok else "boom",
+                        detail="placed" if ok else "broker error")
             for broker, account_id, ok in legs
-        ],
-        "success_count": sum(1 for *_x, ok in legs if ok),
-        "failure_count": sum(1 for *_x, ok in legs if not ok),
-    }
+        ),
+    )
 
 
 def test_automate_proposes_and_executes_a_due_buy(recap_file, db):

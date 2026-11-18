@@ -153,8 +153,6 @@ class SubprocessBrokerProxy:
             dry_run=bool(payload.get("dry_run", dry_run)),
             reason=payload.get("reason"),
             detail=payload.get("detail"),
-            fill_qty=payload.get("fill_qty"),
-            fill_price=payload.get("fill_price"),
         )
 
 
