@@ -20,6 +20,7 @@ from enforcement.limits import (
     check_daily_limit,
     check_per_order_limit,
     estimate_usd,
+    leg_usd,
 )
 from enforcement.propose_execute import (
     ProposalStore,
@@ -109,9 +110,7 @@ class EnforcementCore:
             check_per_order_limit(estimated)
             check_daily_limit(estimated, self.audit)
             self.audit.require_intact()
-            unit_cost = (
-                float(filtered.price) if filtered.price is not None else float(ref_price)
-            ) * float(filtered.qty)
+            unit_cost = leg_usd(filtered.qty, filtered.price, ref_price) or 0.0
             estimated_per_leg = {target: unit_cost for target in filtered.targets}
             proposal = _propose_fanout(
                 intent=filtered,

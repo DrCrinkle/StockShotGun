@@ -28,14 +28,22 @@ def per_day_limit() -> float:
     return _env_float("SSG_MAX_DAILY_USD", DEFAULT_MAX_DAILY_USD)
 
 
-def estimate_usd(intent: OrderIntent, ref_price: float) -> float:
-    """Sum the estimated USD across all targets. For market orders the caller
-    supplies a reference price (last quote); for limit orders intent.price is
-    authoritative. Either way the SAME estimate must be passed to propose()
-    so the per-day-limit calculation is consistent across propose and execute.
+def leg_usd(qty: float, price: float | None, ref_price: float | None = None) -> float | None:
+    """Dollars of one leg: qty at the limit price, else at a market reference
+    price; None when neither is known. The one rule every limit, the per-leg
+    estimate, the settled-cash check and the audited fill amount use.
     """
-    unit_price = intent.price if intent.price is not None else ref_price
-    return float(intent.qty) * float(unit_price) * len(intent.targets)
+    unit = price if price is not None else ref_price
+    return None if unit is None else float(qty) * float(unit)
+
+
+def estimate_usd(intent: OrderIntent, ref_price: float) -> float:
+    """Estimated dollars across every target. For market orders the caller
+    supplies a reference price (last quote); for limit orders intent.price is
+    authoritative. The SAME estimate is passed to propose() so the per-day
+    limit is consistent across propose and execute.
+    """
+    return (leg_usd(intent.qty, intent.price, ref_price) or 0.0) * len(intent.targets)
 
 
 def check_per_order_limit(estimated: float) -> None:

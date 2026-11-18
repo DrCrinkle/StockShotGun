@@ -28,6 +28,7 @@ from enforcement import (
     OrderIntent,
     OrderSide,
 )
+from enforcement.limits import leg_usd
 from execution.telemetry import logged_tool
 
 # Blind shape: (side, qty, ticker, price) — the common contract every trade
@@ -337,7 +338,7 @@ class InProcessBroker:
                 leg=leg,
                 idempotency_key_value=idem,
                 result="ok",
-                usd_amount=(price or 0.0) * qty if price else None,
+                usd_amount=leg_usd(qty, price),
             )
             return PlaceResult(
                 ok=True,
@@ -374,7 +375,7 @@ class InProcessBroker:
                 idempotency_key_value=idem,
                 result="error",
                 reason="broker_sdk_failure",
-                usd_amount=(price or 0.0) * qty if price else None,
+                usd_amount=leg_usd(qty, price),
             )
             return PlaceResult(
                 ok=False,
@@ -399,7 +400,7 @@ class InProcessBroker:
                 idempotency_key_value=idem,
                 result="error",
                 reason="broker_reported_failure",
-                usd_amount=(price or 0.0) * qty if price else None,
+                usd_amount=leg_usd(qty, price),
             )
             return PlaceResult(
                 ok=False,
@@ -421,7 +422,7 @@ class InProcessBroker:
             leg=leg,
             idempotency_key_value=idem,
             result="ok",
-            usd_amount=(price or 0.0) * qty if price else None,
+            usd_amount=leg_usd(qty, price),
         )
         return PlaceResult(
             ok=True,

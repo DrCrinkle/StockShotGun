@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enforcement.errors import ReconciliationDivergence
+from enforcement.limits import leg_usd
 from enforcement.types import AccountStatusProvider, BrokerAccount, OrderIntent, OrderSide
 
 DEFAULT_RECONCILIATION_EPSILON = 0.0
@@ -58,8 +59,7 @@ def filter_eligible_accounts(
     if intent.side != OrderSide.BUY:
         return intent.targets, []
 
-    unit_price = intent.price if intent.price is not None else 0.0
-    per_leg_cost = float(intent.qty) * float(unit_price)
+    per_leg_cost = leg_usd(intent.qty, intent.price)
     kept: list[BrokerAccount] = []
     skipped: list[tuple[str, str, str]] = []
     for account in intent.targets:
@@ -69,7 +69,7 @@ def filter_eligible_accounts(
         except Exception as e:
             skipped.append((broker, account_id, f"settled_cash_unavailable: {e}"))
             continue
-        if unit_price > 0 and settled < per_leg_cost:
+        if per_leg_cost and settled < per_leg_cost:
             skipped.append(
                 (broker, account_id, f"insufficient_settled_cash:{settled:.2f}<{per_leg_cost:.2f}")
             )
