@@ -14,7 +14,7 @@ src/
 ├── cli/               # Command handlers: trade, batch, automate, sweep + shared common
 ├── order_processor.py # Retired fan-out; now only the current_broker context var
 ├── cli_runtime.py     # ExitCode, CliRuntimeError, ExecutionContext, JSON response envelopes
-├── automation_recap.py# SQLite recap ingestion + due-buy/due-sell extraction helpers
+├── rsa_domain/recap.py# SQLite recap ingestion + due-buy/due-sell extraction helpers
 ├── setup.py           # Interactive credential wizard writing .env entries
 ├── execution/         # ExecutionEngine (engine.py) — the execution core; adapters sit on top (ADR 0006)
 ├── agentic/           # FastMCP tool registration + subprocess broker transport (thin adapter over execution/)
@@ -29,7 +29,7 @@ src/
 | Add/change CLI action | `main.py` (`run_cli` dispatch) + `cli/` handler | Keep action routing + output envelope behavior aligned |
 | Buy/sell flow | `cli/trade.py` (`run_trade`) | `engine.validate_targets` → `engine.propose_order` → `engine.execute_order` |
 | Batch order file flow | `cli/batch.py` (`_validate_batch_orders`, `_run_batch_from_file`) | Validates schema and broker selection before execution |
-| Automation from recap | `cli/automate.py` (`_run_automate_from_recap`) + `automation_recap.py` | Recap parsing + due-signal execution path |
+| Automation from recap | `cli/automate.py` (`_run_automate_from_recap`) + `rsa_domain/recap.py` | Recap parsing + due-signal execution path |
 | Runtime envelope/errors | `cli_runtime.py` | Source of truth for machine-readable CLI responses |
 | Order execution + gating | `execution/engine.py` (`ExecutionEngine`), via `cli/common.py`'s `get_engine()` | `validate_targets` → `propose_order` → `execute_order`; enforcement gate runs inside propose/execute |
 | Setup credentials | `setup.py` | Writes `.env`; not packaging/build setup |

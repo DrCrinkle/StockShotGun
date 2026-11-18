@@ -30,7 +30,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from rsa_store import RsaStore  # type: ignore[import-untyped]
+from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:

@@ -20,10 +20,10 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
-from signals.nasdaq import CalendarSignal
+from rsa_domain.signals.nasdaq import CalendarSignal
 
 
 @pytest.fixture
@@ -77,7 +77,7 @@ def test_scan_signals_refresh_true_uses_injected_fetcher(
         raise AssertionError("real fetcher called")
 
     monkeypatch.setattr(
-        "signals.nasdaq.fetch_splits_calendar", _real_fetcher_should_never_be_called
+        "rsa_domain.signals.nasdaq.fetch_splits_calendar", _real_fetcher_should_never_be_called
     )
 
     async def fake_fetch():
@@ -192,7 +192,7 @@ def test_scan_signals_all_sources_down_is_structured_error(engine: ExecutionEngi
 
 
 def _filing(accession="0001213900-26-105209", ticker="ITOC"):
-    from signals.edgar import SplitFiling
+    from rsa_domain.signals.edgar import SplitFiling
 
     return SplitFiling(
         accession=accession,
@@ -251,7 +251,7 @@ def test_dismiss_edgar_lead(engine: ExecutionEngine):
 
 
 def test_find_split_filings(engine: ExecutionEngine, monkeypatch: pytest.MonkeyPatch):
-    import signals.edgar
+    from rsa_domain.signals import edgar
 
     async def resolve(ticker):
         return "0001970544" if ticker == "ITOC" else None
@@ -260,8 +260,8 @@ def test_find_split_filings(engine: ExecutionEngine, monkeypatch: pytest.MonkeyP
         assert cik == "0001970544"
         return [_filing()]
 
-    monkeypatch.setattr(signals.edgar, "resolve_cik", resolve)
-    monkeypatch.setattr(signals.edgar, "fetch_split_filings", fetch)
+    monkeypatch.setattr(edgar, "resolve_cik", resolve)
+    monkeypatch.setattr(edgar, "fetch_split_filings", fetch)
     result = asyncio.run(engine.find_split_filings(ticker="ITOC"))
     assert result["ok"] is True
     assert result["cik"] == "0001970544"

@@ -8,9 +8,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-import signals.edgar as edgar
-from automation_recap import AutomationRecapStore
-from signals.edgar import parse_company_tickers, parse_search_payload
+import rsa_domain.signals.edgar as edgar
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.signals.edgar import parse_company_tickers, parse_search_payload
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 10, 2, 12, 0, 0)
@@ -254,7 +254,7 @@ def test_leads_upsert_is_idempotent_and_never_resurrects(tmp_path):
 
 
 def test_lead_reports_calendar_coverage(tmp_path):
-    from signals.nasdaq import CalendarSignal
+    from rsa_domain.signals.nasdaq import CalendarSignal
 
     store = AutomationRecapStore(str(tmp_path / "a.sqlite3"))
     filings = parse_search_payload(_load("edgar_fts_itoc_sample.json"))

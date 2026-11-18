@@ -11,7 +11,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from automation_recap import AutomationRecapStore, parse_chat_recap  # type: ignore[import-untyped]
+from rsa_domain.recap import AutomationRecapStore, parse_chat_recap  # type: ignore[import-untyped]
 from brokers import session_manager  # type: ignore[import-untyped]
 from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 

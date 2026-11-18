@@ -11,8 +11,8 @@ SRC = os.path.join(ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-from rsa_store import RsaStore  # noqa: E402
-from sweep import SweepStatus  # noqa: E402
+from rsa_domain.ledger import RsaStore  # noqa: E402
+from rsa_domain.sweep import SweepStatus  # noqa: E402
 
 
 class RsaStoreTradeTests(unittest.TestCase):

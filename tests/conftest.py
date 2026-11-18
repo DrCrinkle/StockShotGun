@@ -19,22 +19,22 @@ def _no_live_finra(monkeypatch: pytest.MonkeyPatch) -> None:
     inject a FINRA fetcher must never reach api.finra.org, so the real fetch
     fails loudly instead. Sources fail independently, so a Nasdaq-only test
     still sees its own signals."""
-    import signals.finra
+    from rsa_domain.signals import finra
 
     async def _blocked(*args, **kwargs):
         raise RuntimeError("live FINRA fetch disabled in tests")
 
-    monkeypatch.setattr(signals.finra, "fetch_daily_list", _blocked)
+    monkeypatch.setattr(finra, "fetch_daily_list", _blocked)
 
 
 @pytest.fixture(autouse=True)
 def _no_live_edgar(monkeypatch: pytest.MonkeyPatch) -> None:
     """Same guard for SEC EDGAR: no test may reach efts.sec.gov or sec.gov
     unless it explicitly restores the real functions (test_signals_edgar)."""
-    import signals.edgar
+    from rsa_domain.signals import edgar
 
     async def _blocked(*args, **kwargs):
         raise RuntimeError("live EDGAR fetch disabled in tests")
 
-    monkeypatch.setattr(signals.edgar, "fetch_split_filings", _blocked)
-    monkeypatch.setattr(signals.edgar, "resolve_cik", _blocked)
+    monkeypatch.setattr(edgar, "fetch_split_filings", _blocked)
+    monkeypatch.setattr(edgar, "resolve_cik", _blocked)

@@ -8,8 +8,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-import signals.finra as finra
-from signals.finra import parse_daily_list_payload
+import rsa_domain.signals.finra as finra
+from rsa_domain.signals.finra import parse_daily_list_payload
 
 # Real Daily List rows recorded 2026-10-02 (window 2026-09-01..2026-10-02):
 # every reverse split in the window, two forward splits, four other actions.

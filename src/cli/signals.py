@@ -11,14 +11,14 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
-from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
 )
 from cli.common import store_path
-from signals import finra  # type: ignore[import-untyped]
-from signals.nasdaq import (  # type: ignore[import-untyped]
+from rsa_domain.signals import finra  # type: ignore[import-untyped]
+from rsa_domain.signals.nasdaq import (  # type: ignore[import-untyped]
     SOURCE_NAME,
     CalendarSignal,
     fetch_splits_calendar,

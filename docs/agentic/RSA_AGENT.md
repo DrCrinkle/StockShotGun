@@ -76,7 +76,7 @@ For each per-broker, per-account `Position` in an RSA trade, `run_sweep` returns
 5. **`processing`** — wait. Observed quantity is 0 or in flux. The broker is mid-settlement.
 6. **`error`** — surface to principal. The broker MCP couldn't return holdings (auth expired, rate-limit, SDK exception).
 
-Per-broker `processing_window_days` lives in `src/sweep.py::BROKER_PROFILES`. Default for unknown brokers is 20 days.
+Per-broker `processing_window_days` lives in `src/rsa_domain/sweep.py::BROKER_PROFILES`. Default for unknown brokers is 20 days.
 
 ## Per-broker failure semantics during sweep
 
@@ -93,9 +93,9 @@ The agent reads RSA state through three tables, all in `logs/automation.sqlite3`
 
 | Table | Owner | What the agent reads |
 |-------|-------|----------------------|
-| `rsa_trades` | `rsa_store.RsaStore.create_trade` writes; agent reads via `get_rsa_trade` | `ticker`, `split_ratio`, `expected_split_date`, `created_at` |
+| `rsa_trades` | `rsa_domain.ledger.RsaStore.create_trade` writes; agent reads via `get_rsa_trade` | `ticker`, `split_ratio`, `expected_split_date`, `created_at` |
 | `rsa_positions` | Lazy-discovered on first sweep (see ADR 0002); agent reads via `get_rsa_trade` | `broker`, `account_id`, `pre_split_qty` |
-| `sweep_state` | `rsa_store.RsaStore.record_sweep` writes per sweep; agent reads via `get_rsa_trade` | `status`, `observed_qty`, `expected_post_qty`, `last_checked`, `sold_at` |
+| `sweep_state` | `rsa_domain.ledger.RsaStore.record_sweep` writes per sweep; agent reads via `get_rsa_trade` | `status`, `observed_qty`, `expected_post_qty`, `last_checked`, `sold_at` |
 
 The agent never writes these tables directly. `run_sweep` is read-only in v0.1 — the legacy `python3 main.py sweep --from-trade <id>` flow is what writes `sweep_state` today. v0.2 of `run_sweep` will optionally write the state through the router after classification.
 

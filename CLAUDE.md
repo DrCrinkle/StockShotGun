@@ -561,7 +561,7 @@ The agent-facing half of this repo ships as an [Agent Plugins](https://agent-plu
 **The boundary (ADR 0006, `ISA.md`): the app is hands and ledger, the skill is the brain.**
 Judgment — whether a split's terms round fractional shares up at the beneficial-owner
 level, whether a signal clears thresholds, when to sell — lives in skill prose. It does
-NOT get implemented in `src/`. `src/signals/nasdaq.py` stays a mechanical fetch/parse
+NOT get implemented in `src/`. `src/rsa_domain/signals/nasdaq.py` stays a mechanical fetch/parse
 layer and never learns what a good play is.
 
 Because the skill's reference docs describe this codebase's own tool contract, they can

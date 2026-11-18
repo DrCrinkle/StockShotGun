@@ -17,7 +17,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from automation_recap import (  # type: ignore[import-untyped]
+from rsa_domain.recap import (  # type: ignore[import-untyped]
     AutomationRecapStore,
     parse_chat_recap,
     parse_chat_recap_full,

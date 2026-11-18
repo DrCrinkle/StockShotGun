@@ -33,7 +33,7 @@ from enforcement import (
 )
 
 if TYPE_CHECKING:
-    from signals.nasdaq import CalendarSignal
+    from rsa_domain.signals.nasdaq import CalendarSignal
 
 DEFAULT_PLACEHOLDER_ACCOUNT_ID = "primary"
 
@@ -237,7 +237,7 @@ class ExecutionEngine:
         """Open an RsaStore against the configured sqlite path. Lazy import so
         the agentic package doesn't pull `rsa_store` into the import graph at
         module-load time."""
-        from rsa_store import RsaStore  # type: ignore[import-untyped]
+        from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
 
         return RsaStore(self.store_path)
 
@@ -297,7 +297,7 @@ class ExecutionEngine:
         `BROKER_PROFILES` table resolves AMBIGUOUS classifications when the
         `expected_split_date` + window has elapsed.
         """
-        from sweep import (  # type: ignore[import-untyped]
+        from rsa_domain.sweep import (  # type: ignore[import-untyped]
             BROKER_PROFILES,
             UNKNOWN_PROFILE,
             calculate_expected_post_qty,
@@ -413,7 +413,7 @@ class ExecutionEngine:
             # canonical `rsa_store.record_sweep` primitive (same path the
             # legacy `python3 main.py sweep --from-trade <id>` uses). The
             # sweep is now agent-driveable end-to-end without the CLI.
-            from sweep import SweepStatus  # type: ignore[import-untyped]
+            from rsa_domain.sweep import SweepStatus  # type: ignore[import-untyped]
 
             store = self._open_rsa_store()
             try:
@@ -475,7 +475,7 @@ class ExecutionEngine:
         """
         from datetime import datetime as _dt
 
-        from automation_recap import (  # type: ignore[import-untyped]
+        from rsa_domain.recap import (  # type: ignore[import-untyped]
             AutomationRecapStore,
             parse_chat_recap_full,
         )
@@ -532,7 +532,7 @@ class ExecutionEngine:
         """
         from datetime import datetime as _dt
 
-        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 
         now = _dt.now()
         store = AutomationRecapStore(self.store_path)
@@ -540,7 +540,7 @@ class ExecutionEngine:
             counts = {"new": 0, "seen": 0, "expired": 0}
             errors: dict[str, str] = {}
             if refresh:
-                from signals import finra, nasdaq  # type: ignore[import-untyped]
+                from rsa_domain.signals import finra, nasdaq  # type: ignore[import-untyped]
 
                 async def _nasdaq() -> list["CalendarSignal"]:
                     return nasdaq.parse_splits_payload(
@@ -602,8 +602,8 @@ class ExecutionEngine:
         """
         from datetime import datetime as _dt
 
-        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
-        from signals import edgar  # type: ignore[import-untyped]
+        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from rsa_domain.signals import edgar  # type: ignore[import-untyped]
 
         store = AutomationRecapStore(self.store_path)
         try:
@@ -630,7 +630,7 @@ class ExecutionEngine:
         """Live lookup of one issuer's reverse-split filings, newest first,
         each with its document URL. Read-only and unstored: it finds the
         filings the agent must read, it does not read them."""
-        from signals import edgar  # type: ignore[import-untyped]
+        from rsa_domain.signals import edgar  # type: ignore[import-untyped]
 
         try:
             cik = await edgar.resolve_cik(ticker)
@@ -669,7 +669,7 @@ class ExecutionEngine:
         """Mark a 'new' EDGAR lead dismissed with a reason (audit trail)."""
         from datetime import datetime as _dt
 
-        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 
         store = AutomationRecapStore(self.store_path)
         try:
@@ -686,7 +686,7 @@ class ExecutionEngine:
         """Mark a 'new' calendar signal dismissed with a reason (audit trail)."""
         from datetime import datetime as _dt
 
-        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 
         store = AutomationRecapStore(self.store_path)
         try:
@@ -706,7 +706,7 @@ class ExecutionEngine:
         becomes immediately due. Dismiss instead if unsure."""
         from datetime import datetime as _dt
 
-        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 
         store = AutomationRecapStore(self.store_path)
         try:
@@ -1008,7 +1008,7 @@ class ExecutionEngine:
             }
         pre_split_qty = int(qty_float)
 
-        from sweep import parse_ratio  # type: ignore[import-untyped]
+        from rsa_domain.sweep import parse_ratio  # type: ignore[import-untyped]
 
         try:
             parse_ratio(split_ratio)

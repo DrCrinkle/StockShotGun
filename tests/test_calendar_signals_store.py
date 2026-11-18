@@ -2,8 +2,8 @@ from datetime import date, datetime
 
 import pytest
 
-from automation_recap import AutomationRecapStore
-from signals.nasdaq import CalendarSignal
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.signals.nasdaq import CalendarSignal
 
 NOW = datetime(2026, 7, 1, 12, 0, 0)
 LATER = datetime(2026, 7, 2, 12, 0, 0)

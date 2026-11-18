@@ -9,10 +9,10 @@ import argparse
 import asyncio
 from datetime import datetime
 
-from automation_recap import AutomationRecapStore
+from rsa_domain.recap import AutomationRecapStore
 from cli.signals import _run_signals
 from cli_runtime import ExecutionContext, ExitCode
-from signals.nasdaq import CalendarSignal
+from rsa_domain.signals.nasdaq import CalendarSignal
 
 NOW = datetime(2026, 7, 1, 12, 0, 0)
 

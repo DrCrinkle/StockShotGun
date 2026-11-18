@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from signals.nasdaq import parse_splits_payload
+from rsa_domain.signals.nasdaq import parse_splits_payload
 
 FIXTURE = Path(__file__).parent / "fixtures" / "nasdaq_splits_sample.json"
 

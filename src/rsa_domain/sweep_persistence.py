@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from rsa_store import RsaStore
-from sweep import SweepResult
+from rsa_domain.ledger import RsaStore
+from rsa_domain.sweep import SweepResult
 
 
 def load_trade_for_sweep(store: RsaStore, trade_id: int) -> dict[str, Any]:

@@ -127,7 +127,7 @@ def test_engine_refusal_reason_is_surfaced():
 
 
 def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
-    from automation_recap import AutomationRecapStore
+    from rsa_domain.recap import AutomationRecapStore
 
     db = tmp_path / "automation.sqlite3"
     store = AutomationRecapStore(str(db))
@@ -159,7 +159,7 @@ def test_resolve_split_ratio_is_safe_when_there_is_no_store():
 
 
 def _seed_calendar(db, ticker, ratio, eff):
-    from automation_recap import AutomationRecapStore
+    from rsa_domain.recap import AutomationRecapStore
     store = AutomationRecapStore(str(db))
     now = datetime.now().isoformat()
     store.conn.execute(
@@ -185,7 +185,7 @@ def test_ratio_falls_back_to_a_calendar_signal(tmp_path):
 
 
 def test_a_pending_buy_signal_wins_over_a_calendar_signal(tmp_path):
-    from automation_recap import AutomationRecapStore
+    from rsa_domain.recap import AutomationRecapStore
     db = tmp_path / "automation.sqlite3"
     _seed_calendar(db, "KAPA", "1:7", "2026-09-01")
     store = AutomationRecapStore(str(db))
@@ -202,7 +202,7 @@ def test_a_pending_buy_signal_wins_over_a_calendar_signal(tmp_path):
 
 
 def test_dismissed_calendar_signals_are_ignored(tmp_path):
-    from automation_recap import AutomationRecapStore
+    from rsa_domain.recap import AutomationRecapStore
     db = tmp_path / "automation.sqlite3"
     _seed_calendar(db, "ZZZZ", "1:9", "2026-09-01")
     store = AutomationRecapStore(str(db))
@@ -245,7 +245,7 @@ def test_unparseable_dates_return_none_rather_than_raising(value):
 
 
 def test_normalised_date_survives_the_full_resolution_path(tmp_path):
-    from automation_recap import AutomationRecapStore
+    from rsa_domain.recap import AutomationRecapStore
 
     db = tmp_path / "automation.sqlite3"
     store = AutomationRecapStore(str(db))

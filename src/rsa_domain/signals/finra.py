@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from signals.nasdaq import CalendarSignal
+from rsa_domain.signals.nasdaq import CalendarSignal
 
 FINRA_DAILY_LIST_URL = (
     "https://api.finra.org/data/group/otcMarket/name/otcDailyList"

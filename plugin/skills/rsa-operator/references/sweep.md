@@ -32,7 +32,7 @@ Per-position `resolved_status` values: `share_arrived`, `processing`, `ambiguous
 ## Step 3 — Judge each position against its own clearing tier
 
 Read `references/broker-settlement.md` for what "normal" looks like per tier, and
-`BROKER_PROFILES` in `src/sweep.py` for the live numeric windows. Do not hardcode
+`BROKER_PROFILES` in `src/rsa_domain/sweep.py` for the live numeric windows. Do not hardcode
 timings into your report; read the file if precision matters.
 
 Present each position's `resolved_status` next to what is expected for **its own

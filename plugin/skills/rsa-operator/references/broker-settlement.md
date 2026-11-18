@@ -1,7 +1,7 @@
 # Broker settlement tiers for reverse splits
 
 Clearing behaviour, not numbers. The live numeric windows are `BROKER_PROFILES` in
-`src/sweep.py`; read that file when precision matters rather than trusting values copied
+`src/rsa_domain/sweep.py`; read that file when precision matters rather than trusting values copied
 into prose, which drift.
 
 The point of this document is to answer one question during a sweep: **is this position

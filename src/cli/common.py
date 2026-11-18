@@ -296,7 +296,7 @@ def resolve_split_ratio(ticker: str, store_path: str) -> tuple[str | None, str |
     pending signal matches.
     """
     try:
-        from automation_recap import AutomationRecapStore  # type: ignore[import-untyped]
+        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
     except ImportError:
         return (None, None, None)
 

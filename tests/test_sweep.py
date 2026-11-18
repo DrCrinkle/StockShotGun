@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sweep import (  # noqa: E402
+from rsa_domain.sweep import (  # noqa: E402
     BROKER_PROFILES,
     HoldingsOutcome,
     SweepStatus,
