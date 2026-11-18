@@ -194,62 +194,6 @@ def _emit_log_event(context, level, event, details=None):
         print(serialized, file=sys.stderr)
 
 
-async def _collect_webull_health_details(context: ExecutionContext) -> dict[str, Any]:
-    """Readiness for the Webull OpenAPI path: signed keys + verified tokens."""
-    from brokers.webull import _load_token, load_profiles
-
-    profiles = load_profiles()
-    details: dict[str, Any] = {
-        "profiles_configured": len(profiles),
-        "profiles_token_ready": 0,
-        "token_status": "missing",
-        "accounts_discovered": 0,
-        "init_error": "",
-    }
-
-    if not profiles:
-        details["init_error"] = (
-            "No Webull credentials configured "
-            "(WEBULL_PROFILES, or WEBULL_APP_KEY/WEBULL_APP_SECRET)"
-        )
-        return details
-
-    statuses = []
-    for profile in profiles:
-        cached_token = _load_token(profile)
-        status = str(cached_token.get("status") or "unknown") if cached_token else "missing"
-        statuses.append(f"{profile['name']}={status}")
-        if status == "NORMAL":
-            details["profiles_token_ready"] += 1
-    details["token_status"] = (
-        statuses[0].split("=", 1)[1] if len(statuses) == 1 else ", ".join(statuses)
-    )
-
-    if context.mock_brokers:
-        return details
-
-    try:
-        if session_manager.sessions.get("webull") is None:
-            sink = io.StringIO()
-            with contextlib.redirect_stdout(sink):
-                await session_manager.initialize_selected_sessions(["Webull"])
-
-        webull_session = session_manager.sessions.get("webull")
-        if not webull_session:
-            if not details["init_error"]:
-                details["init_error"] = (
-                    "Webull session not initialized "
-                    "(run `./stockshotgun webull-token`)"
-                )
-            return details
-
-        details["accounts_discovered"] = len(webull_session.get("account_ids") or [])
-    except Exception as exc:
-        details["init_error"] = str(exc)
-
-    return details
-
-
 #: Commands whose handler actually reads `args.account`. Everything else must
 #: refuse it rather than accept and drop it (final review I4).
 _ACCOUNT_AWARE_ACTIONS = frozenset({"buy", "sell"})
@@ -405,6 +349,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             brokers_to_check = registry.enabled_names()
 
         broker_health = []
+        summaries: dict[str, list[str]] = {}
         ready_count = 0
         for broker_name in brokers_to_check:
             missing_env_vars = registry.BROKERS[broker_name].missing_credentials()
@@ -425,14 +370,14 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             )
             ready = credentials_present and (has_trade or has_holdings)
 
-            if broker_name == "Webull" and credentials_present:
-                broker_details = await _collect_webull_health_details(context)
-                discovered_accounts = int(
-                    broker_details.get("accounts_discovered", 0) or 0
+            summary_lines: list[str] = []
+            probe = registry.resolve_health(broker_name)
+            if probe and credentials_present:
+                probe_ready, broker_details, summary_lines = await probe(
+                    mock=context.mock_brokers
                 )
-                token_ready = int(broker_details.get("profiles_token_ready", 0) or 0)
-                if token_ready == 0 or discovered_accounts == 0:
-                    ready = False
+                ready = ready and probe_ready
+            summaries[broker_name] = summary_lines
 
             if context.mock_brokers:
                 missing_env_vars = []
@@ -465,21 +410,8 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                     print(
                         f"  missing credentials: {', '.join(item['missing_env_vars'])}"
                     )
-                details = item.get("details") or {}
-                if item["broker"] == "Webull" and details:
-                    configured = int(details.get("profiles_configured", 0) or 0)
-                    token_ready = int(details.get("profiles_token_ready", 0) or 0)
-                    print(
-                        f"  logins configured: {configured}, "
-                        f"token-verified: {token_ready}"
-                    )
-                    print(f"  trade token: {details.get('token_status', 'missing')}")
-                    print(
-                        f"  accounts discovered: {details.get('accounts_discovered', 0)}"
-                    )
-                    init_error = details.get("init_error")
-                    if init_error:
-                        print(f"  init error: {init_error}")
+                for line in summaries.get(item["broker"], []):
+                    print(f"  {line}")
             print("=" * 60)
             print(f"Ready brokers: {ready_count}/{len(broker_health)}")
 

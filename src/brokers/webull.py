@@ -901,3 +901,66 @@ async def webullAuthenticate(session, progress=None):
     if str(session.get("token") or "").strip():
         return True, ""
     return False, "Webull needs a verified trade token — run `./stockshotgun webull-token`"
+
+
+async def webullHealth(mock: bool = False):
+    """Readiness beyond credentials: signed keys + verified tokens + accounts.
+
+    Returns ``(ready, details, lines)``: whether Webull can trade, the details
+    the health JSON carries, and the human summary lines.
+    """
+    import contextlib
+    import io
+
+    from .session_manager import session_manager
+
+    profiles = load_profiles()
+    details = {
+        "profiles_configured": len(profiles),
+        "profiles_token_ready": 0,
+        "token_status": "missing",
+        "accounts_discovered": 0,
+        "init_error": "",
+    }
+
+    if profiles:
+        statuses = []
+        for profile in profiles:
+            cached_token = _load_token(profile)
+            status = str(cached_token.get("status") or "unknown") if cached_token else "missing"
+            statuses.append(f"{profile['name']}={status}")
+            if status == "NORMAL":
+                details["profiles_token_ready"] += 1
+        details["token_status"] = (
+            statuses[0].split("=", 1)[1] if len(statuses) == 1 else ", ".join(statuses)
+        )
+        if not mock:
+            try:
+                if session_manager.sessions.get("webull") is None:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        await session_manager.initialize_selected_sessions(["Webull"])
+                webull_session = session_manager.sessions.get("webull")
+                if webull_session:
+                    details["accounts_discovered"] = len(webull_session.get("account_ids") or [])
+                else:
+                    details["init_error"] = (
+                        "Webull session not initialized (run `./stockshotgun webull-token`)"
+                    )
+            except Exception as exc:
+                details["init_error"] = str(exc)
+    else:
+        details["init_error"] = (
+            "No Webull credentials configured "
+            "(WEBULL_PROFILES, or WEBULL_APP_KEY/WEBULL_APP_SECRET)"
+        )
+
+    ready = details["profiles_token_ready"] > 0 and details["accounts_discovered"] > 0
+    lines = [
+        f"logins configured: {details['profiles_configured']}, "
+        f"token-verified: {details['profiles_token_ready']}",
+        f"trade token: {details['token_status']}",
+        f"accounts discovered: {details['accounts_discovered']}",
+    ]
+    if details["init_error"]:
+        lines.append(f"init error: {details['init_error']}")
+    return ready, details, lines

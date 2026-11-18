@@ -62,6 +62,9 @@ class BrokerSpec:
     # login, a token minted by a separate command) before they can trade.
     # `async (session, progress=None) -> (ok: bool, message: str)`.
     authenticate: Optional[str] = None
+    # Readiness beyond credentials, for `health`:
+    # `async (mock: bool) -> (ready, details: dict, summary_lines: list[str])`.
+    health: Optional[str] = None
     requires_mfa: bool = False
     supports_fractional: bool = False
     # True only for brokers whose TRADE FN can place on one specific account
@@ -291,6 +294,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         rate_limit=1,  # official OpenAPI order limit is 1/s
         credential_alternatives=(("WEBULL_PROFILES",),),
         authenticate="brokers.webull:webullAuthenticate",
+        health="brokers.webull:webullHealth",
         notes="Official signed-key OpenAPI; needs a verified trade token",
     ),
     BrokerSpec(
@@ -494,4 +498,10 @@ def broker_functions_map(
 def resolve_authenticate(name: str) -> Optional[Callable[..., Awaitable[tuple[bool, str]]]]:
     """Resolve a broker's interactive-auth hook, or ``None`` if it needs none."""
     ref = _spec_or_raise(name).authenticate
+    return _resolve(ref) if ref else None
+
+
+def resolve_health(name: str) -> Optional[Callable[..., Awaitable[Any]]]:
+    """Resolve a broker's readiness probe, or ``None`` if credentials suffice."""
+    ref = _spec_or_raise(name).health
     return _resolve(ref) if ref else None

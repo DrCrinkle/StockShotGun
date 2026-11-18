@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -451,3 +452,12 @@ class WebullMultiProfileFanoutTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_health_probe_without_credentials_is_not_ready(monkeypatch):
+    for var in ("WEBULL_PROFILES", "WEBULL_APP_KEY", "WEBULL_APP_SECRET"):
+        monkeypatch.delenv(var, raising=False)
+    ready, details, lines = asyncio.run(webull.webullHealth(mock=True))
+    assert ready is False
+    assert "No Webull credentials configured" in details["init_error"]
+    assert any(line.startswith("init error:") for line in lines)
