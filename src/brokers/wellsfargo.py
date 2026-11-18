@@ -978,7 +978,7 @@ class WellsFargoClient:
                     has_errors = False
                     error_messages = []
                     if error_texts:
-                        lines = error_texts.split("\\n")
+                        lines = error_texts.splitlines()
                         for line in lines:
                             line = line.strip()
                             if line.startswith("Error:") and "Warning:" not in line:
