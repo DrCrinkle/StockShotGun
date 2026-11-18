@@ -63,9 +63,31 @@ async def _init_live_sessions(brokers: list[str]) -> Any:
     return await session_manager.initialize_selected_sessions(brokers)
 
 
-async def live_brokerage() -> Brokerage:
-    """The real engine and session manager."""
+async def _no_sessions(brokers: list[str]) -> None:
+    return None
+
+
+async def brokerage_for(context: Any) -> Brokerage:
+    """The brokerage a command runs against: the real engine and session
+    manager, or under `--mock-brokers` the mock engine, which reaches no
+    broker. The one place that choice is made."""
+    if context.mock_brokers:
+        from cli.mock import MockEngine
+
+        return Brokerage(engine=MockEngine(), init_sessions=_no_sessions)
     return Brokerage(engine=await get_engine(), init_sessions=_init_live_sessions)
+
+
+def is_rehearsal(context: Any) -> bool:
+    """A dry run or a mock run: nothing is placed, recorded or marked."""
+    return bool(context.dry_run or context.mock_brokers)
+
+
+def run_label(context: Any) -> str:
+    """The prefix of an order run's text header."""
+    if context.mock_brokers:
+        return "MOCK "
+    return "DRY RUN " if context.dry_run else ""
 
 
 def store_path(args) -> str:
@@ -103,34 +125,6 @@ def selected_brokers(requested, parser, context) -> list[str]:
             "No broker credentials configured", ExitCode.CONFIG_CREDENTIAL_MISSING
         )
     return brokers
-
-
-def _mock_order_status(order):
-    return {
-        "successful": len(order["selected_brokers"]),
-        "failed": 0,
-        "skipped": 0,
-        "status": {
-            "successful": list(order["selected_brokers"]),
-            "failed": [],
-            "skipped": [],
-        },
-    }
-
-
-def _mock_batch_results(orders):
-    statuses = []
-    successful = 0
-    for order in orders:
-        status = _mock_order_status(order)
-        successful += status["successful"]
-        statuses.append(status["status"])
-    return {
-        "successful": successful,
-        "failed": 0,
-        "skipped": 0,
-        "statuses": statuses,
-    }
 
 
 class MessageSink:
@@ -171,7 +165,7 @@ async def submit(
             engine=brokerage.engine,
             init_sessions=brokerage.init_sessions,
             store_path=store_path,
-            dry_run=bool(context.dry_run),
+            dry_run=is_rehearsal(context),
             emit=messages,
             stop_on_rejection=True,
             on_executed=on_executed,

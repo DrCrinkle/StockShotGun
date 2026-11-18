@@ -59,9 +59,12 @@ def test_mock_buy_envelope_is_pinned():
     args = _args(quantity=10, ticker="TSLA", broker=["Public", "Robinhood"])
     exit_code, data = asyncio.run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
 
+    # A mock run is the real order run against the mock engine, as a
+    # rehearsal: the same envelope as a dry run, with `mock: True`.
     assert exit_code == ExitCode.SUCCESS
-    assert data == {
+    assert {k: v for k, v in data.items() if k != "messages"} == {
         "mock": True,
+        "dry_run": True,
         "order": {
             "action": "buy",
             "quantity": 10,
@@ -74,11 +77,19 @@ def test_mock_buy_envelope_is_pinned():
             "failed": 0,
             "skipped": 0,
             "statuses": [
-                {"successful": ["Public", "Robinhood"], "failed": [], "skipped": []}
+                {
+                    "ticker": "TSLA",
+                    "action": "buy",
+                    "successful": ["Public", "Robinhood"],
+                    "failed": [],
+                    "skipped": [],
+                }
             ],
         },
-        "messages": ["Mock mode: no live broker calls were executed"],
+        "validation_skipped": [],
+        "discovery_skipped": [],
     }
+    assert "✓ Public: mock: no broker called" in data["messages"]
 
 
 def test_mock_sell_with_limit_price_is_pinned():
@@ -94,7 +105,7 @@ def test_mock_sell_with_limit_price_is_pinned():
         "selected_brokers": ["Public"],
     }
     assert data["results"]["statuses"] == [
-        {"successful": ["Public"], "failed": [], "skipped": []}
+        {"ticker": "AAPL", "action": "sell", "successful": ["Public"], "failed": [], "skipped": []}
     ]
 
 

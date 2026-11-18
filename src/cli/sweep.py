@@ -29,16 +29,11 @@ from rsa_domain.sweep import (  # type: ignore[import-untyped]
 
 from cli.common import (
     _raise_parser_error,
+    brokerage_for,
     check_brokers,
-    live_brokerage,
     selected_brokers,
     store_path,
 )
-
-
-async def _read_mock_holdings(broker: str, symbol: str) -> Any:
-    """`--mock-brokers`: every broker holds one share in one mock account."""
-    return {f"MOCK-{broker.upper()}": [{"symbol": symbol, "quantity": 1}]}
 
 
 def _sweep_result_to_dict(result: SweepResult) -> dict[str, Any]:
@@ -99,13 +94,11 @@ def _print_sweep_results(
 async def _holdings_reader(
     brokers: list[str], context, live: HoldingsReader | None
 ) -> HoldingsReader:
-    """The mock reader under `--mock-brokers`; else `live` (a test's), or the
-    engine's holdings reader once the brokers' sessions are up."""
-    if context.mock_brokers:
-        return _read_mock_holdings
-    if live is not None:
+    """`live` (a test's), else the command's engine's holdings reader once
+    the brokers' sessions are up (the mock engine's under `--mock-brokers`)."""
+    if live is not None and not context.mock_brokers:
         return live
-    brokerage = await live_brokerage()
+    brokerage = await brokerage_for(context)
     await brokerage.init_sessions(brokers)
     return brokerage.engine.read_holdings
 

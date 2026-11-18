@@ -8,11 +8,11 @@ from cli.account_selector import AccountSelectorError, parse_account_selectors
 from cli.common import (
     Brokerage,
     MessageSink,
-    _mock_batch_results,
     _raise_parser_error,
+    brokerage_for,
     check_brokers,
-    live_brokerage,
     render_submission,
+    run_label,
     selected_brokers,
     store_path,
     submit,
@@ -68,23 +68,9 @@ async def run_trade(
             "selected_brokers": selected_brokers,
         }
 
-    if context.mock_brokers:
-        order = order_envelope(brokers_to_use)
-        if context.output_format != "json":
-            print(
-                f"\nMOCK {args.action.upper()} {args.quantity} {ticker} @ ${args.price if args.price else 'market'}"
-            )
-            print("Mock mode: no live broker calls were executed")
-        return ExitCode.SUCCESS, {
-            "mock": True,
-            "order": order,
-            "results": _mock_batch_results([order]),
-            "messages": ["Mock mode: no live broker calls were executed"],
-        }
-
     if context.output_format != "json":
         print(
-            f"\n{'DRY RUN ' if context.dry_run else ''}{args.action.upper()} "
+            f"\n{run_label(context)}{args.action.upper()} "
             f"{args.quantity} {ticker} @ ${args.price if args.price else 'market'} "
             f"across {len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
         )
@@ -101,7 +87,7 @@ async def run_trade(
                 split_ratio=getattr(args, "split_ratio", None) or None,
             )
         ],
-        brokerage=brokerage or await live_brokerage(),
+        brokerage=brokerage or await brokerage_for(context),
         context=context,
         store_path=store_path(args),
         messages=messages,

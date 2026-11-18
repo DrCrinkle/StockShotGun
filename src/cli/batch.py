@@ -10,11 +10,11 @@ from brokers import registry  # type: ignore[import-untyped]
 from cli.common import (
     Brokerage,
     MessageSink,
-    _mock_batch_results,
     _raise_parser_error,
+    brokerage_for,
     check_brokers,
-    live_brokerage,
     render_submission,
+    run_label,
     store_path,
     submit,
 )
@@ -145,21 +145,9 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
         for order in orders:
             order["selected_brokers"] = args.broker
 
-    if context.mock_brokers:
-        results = _mock_batch_results(orders)
-        if context.output_format != "json":
-            print(f"\nMOCK BATCH RUN: {len(orders)} order(s)")
-        return ExitCode.SUCCESS, {
-            "mock": True,
-            "batch": True,
-            "order_count": len(orders),
-            "results": results,
-            "messages": ["Mock mode: no live broker calls were executed"],
-        }
-
     if context.output_format != "json":
         print(
-            f"\n{'DRY RUN ' if context.dry_run else ''}BATCH RUN: {len(orders)} order(s) "
+            f"\n{run_label(context)}BATCH RUN: {len(orders)} order(s) "
             f"across {len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
         )
     messages = MessageSink(context)
@@ -175,7 +163,7 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
             )
             for order in orders
         ],
-        brokerage=brokerage or await live_brokerage(),
+        brokerage=brokerage or await brokerage_for(context),
         context=context,
         store_path=store_path(args),
         messages=messages,

@@ -4,14 +4,8 @@ from typing import Any
 
 import interaction
 from brokers import registry  # type: ignore[import-untyped]
-from cli.common import Brokerage, _raise_parser_error, live_brokerage
+from cli.common import Brokerage, _raise_parser_error, brokerage_for
 from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
-
-_MOCK_HOLDINGS_TEMPLATE = {
-    "quantity": 100,
-    "cost_basis": 10.0,
-    "current_value": 1200.0,
-}
 
 
 def print_holdings(holdings: Any) -> None:
@@ -58,23 +52,18 @@ async def run_holdings(
     if broker not in registry.enabled_names():
         _raise_parser_error(parser, "Invalid broker specified for holdings", context)
 
-    if context.mock_brokers:
-        holdings: Any = {
-            "MOCK-ACCOUNT": [{"symbol": args.ticker or "MOCK", **_MOCK_HOLDINGS_TEMPLATE}]
-        }
-    else:
-        brokerage = brokerage or await live_brokerage()
-        try:
-            await brokerage.init_sessions([broker])
-            holdings = await brokerage.engine.read_holdings(broker, args.ticker)
-        except interaction.InteractionRequired:
-            raise
-        except Exception as exc:
-            raise CliRuntimeError(
-                f"Failed to fetch holdings for {broker}: {exc}",
-                ExitCode.AUTH_SESSION_FAILURE,
-                details={"broker": broker},
-            ) from exc
+    brokerage = brokerage or await brokerage_for(context)
+    try:
+        await brokerage.init_sessions([broker])
+        holdings = await brokerage.engine.read_holdings(broker, args.ticker)
+    except interaction.InteractionRequired:
+        raise
+    except Exception as exc:
+        raise CliRuntimeError(
+            f"Failed to fetch holdings for {broker}: {exc}",
+            ExitCode.AUTH_SESSION_FAILURE,
+            details={"broker": broker},
+        ) from exc
 
     if context.output_format != "json":
         print_holdings(holdings)

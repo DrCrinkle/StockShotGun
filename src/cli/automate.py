@@ -14,10 +14,10 @@ from brokers import holdings as holdings_reader, registry  # type: ignore[import
 from cli.common import (
     Brokerage,
     MessageSink,
-    _mock_batch_results,
     _raise_parser_error,
+    brokerage_for,
     check_brokers,
-    live_brokerage,
+    is_rehearsal,
     render_submission,
     store_path,
     submit,
@@ -114,16 +114,13 @@ async def _run_automate_from_recap(
             if not selected_brokers:
                 continue
 
-            # A mock run reads nothing; a dry run reads real holdings, so the
-            # rehearsal sells what the live run would.
-            if context.mock_brokers:
-                quantities = {b: max(1, args.default_qty) for b in selected_brokers}
-            else:
-                brokerage = brokerage or await live_brokerage()
-                await brokerage.init_sessions(selected_brokers)
-                quantities = await _whole_shares_held(
-                    brokerage.engine, trigger["ticker"], selected_brokers, messages
-                )
+            # A dry run reads real holdings, so the rehearsal sells what the
+            # live run would.
+            brokerage = brokerage or await brokerage_for(context)
+            await brokerage.init_sessions(selected_brokers)
+            quantities = await _whole_shares_held(
+                brokerage.engine, trigger["ticker"], selected_brokers, messages
+            )
 
             # One order per broker, so a broker holding nothing is not asked to sell.
             for broker_name, quantity in quantities.items():
@@ -149,18 +146,6 @@ async def _run_automate_from_recap(
                 "generated_orders": 0,
             }
 
-        if context.mock_brokers:
-            return ExitCode.SUCCESS, {
-                "automation": True,
-                "mock": True,
-                "ingestion": ingestion,
-                "today_mmdd": today_mmdd,
-                "generated_orders": len(orders),
-                "results": _mock_batch_results(
-                    [{"selected_brokers": list(o.brokers)} for o in orders]
-                ),
-            }
-
         # A source is executed once every broker it was sent to placed at
         # least one leg. A sell trigger spans one order per broker, so the
         # full expected set is known only across all of its orders.
@@ -174,7 +159,7 @@ async def _run_automate_from_recap(
             """Runs right after each order executes, so a later order that is
             rejected or raises cannot leave this one's signal pending to be
             placed again on the next run. A rehearsal placed nothing."""
-            if context.dry_run or outcome.rejected:
+            if is_rehearsal(context) or outcome.rejected:
                 return
             source = sources[outcome.index]
             placed[source].update(outcome.placed_brokers)
@@ -189,7 +174,7 @@ async def _run_automate_from_recap(
 
         submission = await submit(
             orders,
-            brokerage=brokerage or await live_brokerage(),
+            brokerage=brokerage or await brokerage_for(context),
             context=context,
             store_path=store_path(args),
             messages=messages,

@@ -138,6 +138,28 @@ def test_automate_proposes_and_executes_a_due_buy(recap_file, db):
     assert _statuses(db, "buy_signals") == {1: "executed"}
 
 
+def test_a_mock_run_reaches_no_broker_and_marks_nothing_executed(recap_file, db):
+    _seed_buys(db, "TSLA")
+    _seed_sell(db, "AREB")
+    args = SimpleNamespace(
+        recap_file=recap_file, db_path=db, today_mmdd=None, default_qty=1, broker=["Public"]
+    )
+
+    # No brokerage handed in: the command selects the mock one itself.
+    exit_code, data = asyncio.run(
+        _run_automate_from_recap(args, parser=None, context=_ctx(mock_brokers=True))
+    )
+
+    assert exit_code == ExitCode.SUCCESS
+    assert data["dry_run"] is True
+    assert data["generated_orders"] == 2  # the buy, and the sell of the mock share
+    assert data["results"]["successful"] == 2
+    assert data["executed_buy_signals"] == []
+    assert data["executed_sell_triggers"] == []
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
 def test_automate_aborts_wholesale_on_first_gate_rejection(recap_file, db):
     _seed_buys(db, "TSLA")
     gate_err = GateError("frozen ticker")
