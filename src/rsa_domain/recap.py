@@ -258,9 +258,10 @@ class AutomationRecapStore:
         """Store one parsed recap, all four tiers, in one transaction.
 
         Upcoming buys become pending `buy_signals`; a stock-back line that is
-        new or changed since the last recap becomes a pending sell trigger;
-        research and TBA lines become active watchlist rows. Replaying a recap
-        writes nothing new. Returns how many rows each tier added.
+        new or changed since the last recap becomes a pending sell trigger,
+        superseding the ticker's pending one; research and TBA lines become
+        active watchlist rows. Replaying a recap writes nothing new. Returns
+        how many rows each tier added.
         """
         now_iso = now.isoformat()
         counts = {
@@ -318,21 +319,15 @@ class AutomationRecapStore:
                 if existing is not None and existing["detail_hash"] == detail_hash:
                     continue
                 reason = "new" if existing is None else "changed"
-                counts["new_sell_triggers"] += self._insert_new(
-                    """
-                    INSERT INTO pending_sell_triggers(
-                        ticker, reason, brokers_json, source_hash, status, created_at
-                    ) VALUES (?, ?, ?, ?, 'pending', ?)
-                    ON CONFLICT(source_hash) DO NOTHING
-                    """,
-                    (
-                        item.ticker,
-                        reason,
-                        json.dumps(item.brokers),
-                        _line_hash(f"{item.ticker}|{reason}|{detail_hash}"),
-                        now_iso,
-                    ),
-                )
+                source_hash = _line_hash(f"{item.ticker}|{reason}|{detail_hash}")
+                if self.conn.execute(
+                    "SELECT 1 FROM pending_sell_triggers WHERE source_hash = ?", (source_hash,)
+                ).fetchone():
+                    # A detail seen before (it flipped back): its trigger
+                    # exists, so nothing is added and nothing is superseded.
+                    continue
+                self._supersede_pending_sell(item, reason, source_hash, now_iso)
+                counts["new_sell_triggers"] += 1
 
             for research in result.research:
                 key = _line_hash(f"research|{research.ticker}|{research.date_mmdd}|{research.raw_line}")
@@ -358,6 +353,100 @@ class AutomationRecapStore:
                     (candidate.ticker, candidate.ratio, candidate.notes, key, now_iso),
                 )
         return counts
+
+    def _supersede_pending_sell(
+        self, item: StockBackItem, reason: str, source_hash: str, now_iso: str
+    ) -> None:
+        """Add `item`'s pending sell trigger in place of the ticker's pending
+        one, which becomes 'superseded' (kept for history, pointing at its
+        successor). Its sales carry over: a broker or account that already
+        sold for it is one the new trigger never sells at again. What it
+        still owed does not carry: the new line names its own brokers."""
+        previous = [
+            int(row["id"])
+            for row in self.conn.execute(
+                "SELECT id FROM pending_sell_triggers WHERE ticker = ? AND status = 'pending'",
+                (item.ticker,),
+            )
+        ]
+        self.conn.executemany(
+            "UPDATE pending_sell_triggers SET status = 'superseded' WHERE id = ?",
+            [(trigger_id,) for trigger_id in previous],
+        )
+        cursor = self.conn.execute(
+            """
+            INSERT INTO pending_sell_triggers(
+                ticker, reason, brokers_json, source_hash, status, created_at
+            ) VALUES (?, ?, ?, ?, 'pending', ?)
+            """,
+            (item.ticker, reason, json.dumps(item.brokers), source_hash, now_iso),
+        )
+        new_id = cursor.lastrowid
+        for trigger_id in previous:
+            self.conn.execute(
+                "UPDATE pending_sell_triggers SET superseded_by = ? WHERE id = ?",
+                (new_id, trigger_id),
+            )
+            self.conn.execute(
+                """
+                INSERT INTO automation_targets(
+                    kind, source_id, broker, account_id, state, note, updated_at
+                )
+                SELECT 'sell', ?, broker, account_id, state,
+                       'sold for superseded trigger #' || source_id, ?
+                FROM automation_targets
+                WHERE kind = 'sell' AND source_id = ? AND state IN ('done', 'placed')
+                ON CONFLICT DO NOTHING
+                """,
+                (new_id, now_iso, trigger_id),
+            )
+
+    # --- what automate owes each source (`automation_targets`) -------------
+
+    def automation_targets(self, kind: str, source_id: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT broker, account_id, state, note FROM automation_targets "
+            "WHERE kind = ? AND source_id = ? ORDER BY broker, account_id",
+            (kind, source_id),
+        ).fetchall()
+
+    def need_brokers(self, kind: str, source_id: int, brokers: list[str], now: datetime) -> None:
+        """Add each of `brokers` the source has no row for as 'owed'. A broker
+        already done, owed or released keeps its state."""
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO automation_targets(kind, source_id, broker, account_id, state, "
+                "updated_at) VALUES (?, ?, ?, '', 'owed', ?) ON CONFLICT DO NOTHING",
+                [(kind, source_id, broker, now.isoformat()) for broker in brokers],
+            )
+
+    def set_target_states(
+        self,
+        kind: str,
+        source_id: int,
+        states: list[tuple[str, str, str, str | None]],
+        now: datetime,
+    ) -> None:
+        """Write `(broker, account_id, state, note)` rows in one transaction.
+        A target that placed ('placed', or a broker 'done') never moves back:
+        a later 'failed' or 'owed' for it is ignored."""
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO automation_targets(
+                    kind, source_id, broker, account_id, state, note, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(kind, source_id, broker, account_id) DO UPDATE SET
+                    state = excluded.state,
+                    note = excluded.note,
+                    updated_at = excluded.updated_at
+                WHERE automation_targets.state NOT IN ('placed', 'done')
+                """,
+                [
+                    (kind, source_id, broker, account_id, state, note, now.isoformat())
+                    for broker, account_id, state, note in states
+                ],
+            )
 
     def get_due_buy_signals(self, today: date) -> list[sqlite3.Row]:
         rows = self.conn.execute(
