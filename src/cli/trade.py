@@ -46,8 +46,7 @@ async def run_trade(
         # Both flags given: the two must agree. Silently taking the union
         # would widen the order past what the operator asked for (a token
         # minted for brokers they did not name); silently dropping the
-        # selector would narrow it. Neither is ours to decide — say so
-        # (final review R23).
+        # selector would narrow it. Neither is ours to decide — say so.
         outside = sorted(b for b in account_selection if b not in brokers_to_use)
         if outside:
             raise CliRuntimeError(
@@ -57,10 +56,9 @@ async def run_trade(
                 ExitCode.INVALID_ARGS,
             )
     elif account_selection:
-        # `--account` implies `--broker` (spec: specs/account-scoped-brokers.md,
-        # "one account, broker implied"). Without this the selector narrowed one
-        # broker to one account and left every OTHER broker at full fan-out —
-        # so `--account Fennel:X` minted a token for the whole estate.
+        # `--account` implies `--broker` (specs/account-scoped-brokers.md).
+        # Otherwise every OTHER broker would stay at full fan-out and
+        # `--account Fennel:X` would mint a token for the whole estate.
         brokers_to_use = check_brokers(list(account_selection), parser, context)
     else:
         brokers_to_use = selected_brokers(None, parser, context)

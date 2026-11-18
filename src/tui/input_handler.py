@@ -20,11 +20,10 @@ class TUIInputHandler:
         self.loop = loop
 
     async def async_prompt(self, prompt_text):
-        """Show modal input dialog and await user input (async, no event loop pumping).
+        """Show the modal input dialog and await what the user enters.
 
-        This creates a Future, shows the modal, and awaits the Future.
-        The event loop continues running normally - no _run_once() re-entrancy.
-        When the user submits or cancels, the modal callback resolves the Future.
+        Awaits a Future that the modal's submit/cancel callback resolves, so
+        the event loop keeps running normally (no re-entrant `_run_once()`).
         """
         future = asyncio.get_running_loop().create_future()
         self._pending_requests.append((prompt_text, future))
@@ -41,10 +40,8 @@ class TUIInputHandler:
         prompt_text, future = self._pending_requests.popleft()
         self._active_request = (prompt_text, future)
 
-        # Create input widget
         self.input_edit = urwid.Edit("")
 
-        # Create dialog content
         dialog_content = [
             urwid.Text(("header", "Input Required"), align="center"),
             urwid.Divider(),
@@ -71,13 +68,11 @@ class TUIInputHandler:
             ),
         ]
 
-        # Create modal dialog
         dialog = urwid.LineBox(
             urwid.Filler(urwid.Pile(dialog_content), valign="middle"),
             title=" User Input Required ",
         )
 
-        # Create overlay
         self._modal_widget = urwid.Overlay(
             dialog,
             loop.widget,
@@ -87,11 +82,9 @@ class TUIInputHandler:
             height=MODAL_HEIGHT,
         )
 
-        # Store original widget and show overlay
         self.original_widget = loop.widget
         loop.widget = self._modal_widget
 
-        # Override the unhandled input to handle our modal
         self.original_unhandled_input = loop.unhandled_input
         loop.unhandled_input = self._handle_modal_input
 
@@ -110,7 +103,6 @@ class TUIInputHandler:
             self._cancel_input()
             return True
         else:
-            # Let the input widget handle other keys
             size = loop.screen.get_cols_rows()
             self.input_edit.keypress(size, key)
             loop.draw_screen()
@@ -149,5 +141,4 @@ class TUIInputHandler:
         self.input_edit = None
 
 
-# Global input handler
 tui_input_handler = TUIInputHandler()

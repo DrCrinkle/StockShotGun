@@ -28,14 +28,9 @@ class ResponseBox(urwid.WidgetWrap):
         self.height = height
         self._loop = None
 
-        # Create the list walker and listbox
         self.walker = urwid.SimpleFocusListWalker([])
         self.listbox = urwid.ListBox(self.walker)
-
-        # Wrap in a LineBox for visual separation
         self.box = urwid.LineBox(self.listbox, title="Response Log")
-
-        # Set fixed height
         self.pile = urwid.BoxAdapter(self.box, height=self.height)
 
         super().__init__(self.pile)
@@ -77,7 +72,6 @@ class ResponseBox(urwid.WidgetWrap):
         if not style:
             style = self._detect_style(message)
 
-        # Build markup: dim timestamp + colored message
         if style:
             markup = [("log_timestamp", f"[{timestamp}] "), (style, message)]
         else:
@@ -85,20 +79,16 @@ class ResponseBox(urwid.WidgetWrap):
 
         text_widget = urwid.Text(markup)
 
-        # Add to walker
         self.walker.append(text_widget)
         self.responses.append(f"[{timestamp}] {message}")
 
-        # Keep only the last max_responses
         if len(self.walker) > self.max_responses:
             self.walker.pop(0)
             self.responses.pop(0)
 
-        # Auto-scroll to bottom
         if len(self.walker) > 0:
             self.listbox.set_focus(len(self.walker) - 1)
 
-        # Force screen redraw for real-time response display
         if force_redraw and self._loop:
             self._loop.draw_screen()
 
@@ -158,7 +148,6 @@ class ResponseBox(urwid.WidgetWrap):
             self._loop.screen.set_mouse_tracking(True)
         self._focus_mode = False
         self.box.set_title("Response Log")
-        # Re-scroll to bottom
         if self.walker:
             self.listbox.set_focus(len(self.walker) - 1)
         if self._loop:

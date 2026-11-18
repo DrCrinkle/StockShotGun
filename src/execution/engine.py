@@ -1,7 +1,7 @@
 """ExecutionEngine — the order-execution core every surface sits on (ADR 0006).
 
-Imports only `execution/`, `enforcement/`, `brokers/` and the stdlib (plus lazy
-in-method imports of the RSA modules) — never `agentic/`.
+Imports only `execution/`, `enforcement/`, `brokers/`, `settings` and the
+stdlib (plus lazy in-method imports of the RSA modules) — never `agentic/`.
 """
 
 from __future__ import annotations
@@ -115,8 +115,8 @@ def reject_untargetable_brokers(
     blind broker — it is a broker that does not exist here (a typo, or one
     excluded from `--broker`), and calling it "migration pending" would be a
     false explanation. Those pass through to `filter_accounts_by_selection`,
-    which reports them as unknown (final review I3). `None` means "treat every
-    named broker as known", the caller-less default the unit tests use.
+    which reports them as unknown. `None` means "treat every named broker as
+    known", the caller-less default the unit tests use.
     """
     if not selection:
         return
@@ -142,14 +142,14 @@ def load_all_broker_specs() -> dict[str, BrokerMCPSpec]:
 
     Building a spec resolves the broker's function refs (importing that broker
     module). It happens here, not at module-load, so a single broker SDK import
-    failure doesn't bring down the whole router — failing brokers are skipped
+    failure doesn't bring down the whole engine — failing brokers are skipped
     and simply don't appear in the fan-out / `list_brokers` health output.
     """
     specs: dict[str, BrokerMCPSpec] = {}
     for spec in registry.enabled_specs():
         try:
             specs[spec.name] = build_broker_mcp_spec(spec)
-        except Exception:  # noqa: BLE001 — keep the router functional on partial failures
+        except Exception:  # noqa: BLE001 — keep the engine functional on partial failures
             continue
     return specs
 
@@ -527,10 +527,8 @@ class ExecutionEngine:
         under_other_symbol = [c for c in arrived if c["symbol"] != ticker]
         sellable = [c for c in arrived if c["symbol"] == ticker]
 
-        # v0.4 — group arrived legs by their observed_qty. Each unique qty
-        # becomes its own fan-out proposal (single OrderIntent must have one
-        # qty across all targets). For the common case (all legs same qty)
-        # this yields one proposal; for heterogeneous arrivals it yields N.
+        # A single OrderIntent has one qty across all its targets, so each
+        # distinct observed_qty becomes its own fan-out proposal.
         qty_groups: dict[float, list[dict[str, Any]]] = {}
         for c in sellable:
             qty_groups.setdefault(float(c["observed_qty"]), []).append(c)
@@ -612,8 +610,7 @@ class ExecutionEngine:
                 for c in arrived
             ],
         }
-        # Only present when some arrival was held under another symbol, so the
-        # common case keeps the original response shape.
+        # Added only when non-empty, so the common-case response has no extra key.
         if under_other_symbol:
             result["not_proposed"] = [
                 {
@@ -669,8 +666,7 @@ class ExecutionEngine:
             "trade_id": recorded.trade_id,
             "position_count": recorded.position_count,
         }
-        # Only present when a blind leg was examined, so the common case
-        # keeps the original response shape.
+        # Added only when non-empty, so the common-case response has no extra key.
         if recorded.expansion_notes:
             result["account_expansion"] = recorded.expansion_notes
         return result
@@ -707,8 +703,8 @@ class ExecutionEngine:
             if isinstance(res, Exception):
                 per_broker.append({"broker": name, "ok": False, "error": str(res)})
             else:
-                # ISC-16: scrub credential-shaped keys from broker SDK payload
-                # before crossing the MCP boundary.
+                # ISC-16: scrub credential-shaped keys from the broker SDK
+                # payload before it leaves the process.
                 per_broker.append(
                     {"broker": name, "ok": True, "holdings": strip_credentials(res)}
                 )
@@ -731,8 +727,7 @@ class ExecutionEngine:
         against each broker's own validation function so bad legs are caught
         before a proposal is even minted, instead of surfacing mid-fan-out.
 
-        Semantics mirror the original `_validate_brokers` (retired in the F5
-        v0.4 migration to the Router):
+        Outcome per broker:
 
           - broker with no validate fn  -> validated (pass through)
           - validate fn -> (True, _)    -> validated
@@ -790,7 +785,8 @@ class ExecutionEngine:
     async def _discover_accounts(
         self, brokers: list[str]
     ) -> tuple[dict[str, list[str]], list[tuple[str, str]]]:
-        """Per-broker account_ids — one MCP call per broker, parallel.
+        """Per-broker account_ids — one `list_accounts_at_broker` call per
+        broker, in parallel.
 
         Returns `(accounts_by_broker, discovery_skips)`. A broker that raises
         `AccountDiscoveryError` is EXCLUDED from the fan-out and reported in
@@ -804,11 +800,10 @@ class ExecutionEngine:
         so the skip is per broker. It is surfaced rather than swallowed:
         `propose_order` merges `discovery_skips` into its `skipped_brokers`,
         which is what stops this being the silent degradation the guard exists
-        to prevent (ADR 0007; final review R22).
+        to prevent (ADR 0007).
 
-        Ordinary exceptions keep their pre-existing tolerance: the broker is
-        dropped and NOT reported. That silent drop is a known defect, tracked
-        separately — it is deliberately not widened here.
+        Any other exception drops the broker without reporting it. That silent
+        drop is a known defect, tracked separately.
         """
         async def _one(name: str) -> tuple[str, list[str]]:
             return name, await self.broker_servers[name].list_accounts_at_broker()
@@ -828,9 +823,9 @@ class ExecutionEngine:
             if isinstance(r, Exception):
                 continue
             name, accounts = r
-            # Order-preserving dedup (final-review I3): a broker session that
-            # reports the same account_id twice must not produce two legs —
-            # two legs = two orders on the same account.
+            # Order-preserving dedup: a broker session that reports the same
+            # account_id twice must not produce two legs, which would be two
+            # orders on the same account.
             deduped = list(dict.fromkeys(str(a) for a in accounts or []))
             out[name] = deduped if deduped else [DEFAULT_PLACEHOLDER_ACCOUNT_ID]
         return out, skips
@@ -871,15 +866,15 @@ class ExecutionEngine:
         dry_run: bool = True,
         accounts: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
-        """Mint a confirmation token bound to this intent.
+        """Mint a proposal for this order.
 
-        Discovers accounts per broker (multi-account fan-out), pre-fetches
-        observed_qty via the provider, then runs the full enforcement pipeline
-        (freeze list, per-order limit, daily limit, circuit breaker,
-        reconciliation, settled-cash filter, audit-log emission) and returns
-        the token + estimate. The returned `confirmation_token` binds to the
-        EXACT discovered targets — execute_order must call back with the same
-        broker list or the intent_hash diverges.
+        Discovers accounts per broker (multi-account fan-out), narrows them by
+        `accounts`, then runs the full enforcement pipeline (freeze list,
+        circuit breaker, settled-cash filter, reconciliation, per-order and
+        daily limits, audit-log emission) and returns the proposal id with its
+        estimate. Each leg carries its own confirmation token bound to its
+        EXACT (broker, account) target; `execute_order` looks the legs up by
+        `proposal_id`.
         """
         names = self._resolve_brokers(brokers)
         accounts_by_broker, discovery_skips = await self._discover_accounts(names)
@@ -919,7 +914,7 @@ class ExecutionEngine:
             "dry_run": intent.dry_run,
             # Two sources, one list the operator reads: the gate's own skips
             # (insufficient settled cash, breaker open, ...) and the brokers
-            # account discovery excluded (final review R22). Merged here rather
+            # account discovery excluded. Merged here rather
             # than pushed into `decision.skipped_brokers` — that dataclass
             # belongs to `enforcement`, and discovery is an engine concern.
             "skipped_brokers": [
@@ -946,7 +941,7 @@ class ExecutionEngine:
     ) -> dict[str, Any]:
         """Fan out the live order using a previously minted fan-out proposal.
 
-        v0.3 per-leg-token model:
+        Per-leg-token model:
           1. Look up the Proposal by `proposal_id` — pulls all N LegProposals.
           2. Dispatch each leg via `InProcessBroker.place_at_broker` with that
              leg's own token. The broker validates the leg token against its
@@ -986,7 +981,7 @@ class ExecutionEngine:
 
         # The Proposal is self-describing (ADR 0005): it carries the order
         # params it authorizes, so execute is sufficient from the durable store
-        # alone — no router-side intent cache, works across restarts and across
+        # alone — no engine-side intent cache, works across restarts and across
         # processes. The per-leg intent_hash remains the security authority.
         ticker = proposal.ticker
         qty = proposal.qty
@@ -1014,9 +1009,9 @@ class ExecutionEngine:
 
         async def _place_leg(leg: Any) -> Any:
             # A proposal can outlive the broker set that minted it (broker
-            # SDK import failure on restart, subprocess crash). A missing
+            # SDK import failure on restart). A missing
             # broker server is a per-leg failure, not a raw KeyError that
-            # aborts the whole fan-out (final-review M1).
+            # aborts the whole fan-out.
             server = self.broker_servers.get(leg.broker)
             if server is None:
                 return {
@@ -1048,9 +1043,9 @@ class ExecutionEngine:
         for leg_proposal, leg in zip(proposal.legs, legs):
             name = leg_proposal.broker
             if isinstance(leg, Exception):
-                # Exception legs keep the full leg shape (final-review M1):
-                # account_id + reason + detail, so renderers and completion
-                # tracking treat them like any other failed leg.
+                # Exception legs keep the full leg shape (account_id + reason
+                # + detail), so renderers and completion tracking treat them
+                # like any other failed leg.
                 results.append(
                     {
                         "broker": name,
@@ -1060,7 +1055,7 @@ class ExecutionEngine:
                         "idempotency_key": "",
                         "reason": "exception",
                         "detail": str(leg),
-                        "error": str(leg),  # back-compat key
+                        "error": str(leg),  # duplicate of `detail`, for clients that read `error`
                     }
                 )
                 failure_count += 1

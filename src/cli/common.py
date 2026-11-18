@@ -32,11 +32,10 @@ _engine_lock = asyncio.Lock()
 
 
 async def get_engine() -> Any:
-    """Lazy singleton ExecutionEngine for the CLI (ADR 0006).
+    """Lazy singleton ExecutionEngine for the CLI.
 
     Built on demand so import-time side effects stay zero — CLI importers
-    that never run a buy/sell don't pay the broker-discovery cost. Imported
-    from `execution`, not `agentic`, per the ADR's canonical home.
+    that never run a buy/sell don't pay the broker-discovery cost.
     """
     global _engine
     async with _engine_lock:

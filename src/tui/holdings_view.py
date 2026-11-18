@@ -49,7 +49,6 @@ class HoldingsView:
             text += "No positions\n"
         else:
             for position in positions:
-                # Handle None values for cost_basis and current_value
                 cost_basis = position.get("cost_basis")
                 if cost_basis is None:
                     cost_basis_display = "N/A"

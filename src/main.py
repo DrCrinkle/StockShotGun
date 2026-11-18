@@ -26,7 +26,6 @@ from cli.sweep import _run_sweep
 from cli.batch import _run_batch_from_file
 from cli.trade import run_trade
 
-# Suppress requests library warning about chardet version
 warnings.filterwarnings(
     "ignore",
     message="urllib3.*or chardet.*doesn't match a supported version",
@@ -182,7 +181,7 @@ def _emit_log_event(context, level, event, details=None):
 #: The commands whose handler reads `args.account`. This one table decides
 #: both which subparsers declare `--account` (`_build_parser`) and which
 #: paths `_reject_unhonored_account` lets it through on; every other command
-#: refuses it rather than accept and drop it (final review I4).
+#: refuses it rather than accept and drop it.
 _ACCOUNT_AWARE_ACTIONS = ("buy", "sell")
 
 
@@ -201,10 +200,6 @@ def _reject_unhonored_account(args) -> None:
     """
     if not getattr(args, "account", None):
         return
-    # `--from-file` outranks the action in `run_cli`'s dispatch, so
-    # `buy 1 KAPA --from-file orders.json` routes to `_run_batch_from_file`
-    # and never reaches `run_trade` — buy/sell are only account-aware when
-    # they actually execute as a trade.
     if args.action in _ACCOUNT_AWARE_ACTIONS and not args.from_file:
         return
     where = (
@@ -401,7 +396,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             _raise_parser_error(
                 parser, "--broker is required for holdings action", context
             )
-        broker = args.broker[0]  # For holdings, use the first specified broker
+        broker = args.broker[0]
         if broker not in registry.enabled_names():
             _raise_parser_error(
                 parser, "Invalid broker specified for holdings", context
@@ -420,7 +415,6 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             }
         else:
             try:
-                # Initialize only the selected broker
                 await session_manager.initialize_selected_sessions([broker])
                 holdings = await registry.resolve_holdings(broker)(args.ticker)
             except interaction.InteractionRequired:
@@ -752,8 +746,7 @@ def main():
             interaction.set_unattended(True)
 
         # Before the TUI branch: the TUI has no account selector either, and
-        # `run_cli` (which carries the same guard) is never reached on that
-        # path. Accepted-and-dropped is the failure I4 removes.
+        # `run_cli` is never reached on that path.
         _reject_unhonored_account(args)
 
         if not any([args.action, args.quantity, args.ticker, args.from_file]):
@@ -833,9 +826,9 @@ def main():
     finally:
         if context.non_interactive:
             interaction.set_unattended(False)
-        # The async shutdown (closing the shared HTTP client) runs inside the
-        # command's own event loop via _run_cli_and_shutdown / the TUI path.
-        # This is just a loop-free, idempotent safety net for early-exit paths.
+        # The async shutdown runs inside the command's own loop (see
+        # _run_cli_and_shutdown); this is the loop-free, idempotent net for
+        # early-exit paths.
         session_manager.cleanup()
 
 

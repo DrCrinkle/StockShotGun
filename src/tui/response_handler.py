@@ -12,7 +12,7 @@ class ResponseWriter:
         self.add_response = add_response_fn
         self.pending_redraw = False
         self.last_redraw_time = 0
-        self.redraw_debounce_ms = 100  # Debounce redraws by 100ms
+        self.redraw_debounce_ms = 100
         self.verbosity = "normal"
         self._lock = threading.RLock()
         self.set_verbosity(os.getenv("SSG_LOG_VERBOSITY", "normal"))
@@ -91,7 +91,7 @@ class ResponseWriter:
     def _should_redraw(self):
         """Check if enough time has passed to allow a redraw."""
         with self._lock:
-            current_time = time.time() * 1000  # Convert to milliseconds
+            current_time = time.time() * 1000
             if current_time - self.last_redraw_time > self.redraw_debounce_ms:
                 self.last_redraw_time = current_time
                 return True

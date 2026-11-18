@@ -67,8 +67,8 @@ class Skip:
 def leg_label(broker: str, account_id: str | None) -> str:
     """`Broker` for a broker's single placeholder account, else `Broker:account`.
 
-    Single-account output stays byte-identical to the pre-ADR-0006 shape,
-    while real multi-account fan-out (ADR 0001) shows each account.
+    The `primary` placeholder names no real account, so it is left out;
+    multi-account fan-out shows each account.
     """
     if not account_id or account_id == "primary":
         return broker
@@ -76,7 +76,7 @@ def leg_label(broker: str, account_id: str | None) -> str:
 
 
 def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
-    """Render one `ExecutionEngine.execute_order` result as the legacy
+    """Render one `ExecutionEngine.execute_order` result as the
     `{successful, failed, skipped, statuses}` dict that
     `cli_runtime.compute_trade_exit_code` and the printers read.
 
@@ -157,7 +157,8 @@ class OrderOutcome:
         return {str(leg.get("broker")) for leg in self.legs if leg.get("ok")}
 
     def rendered(self) -> dict[str, Any]:
-        """This executed order as a legacy results dict (skips excluded).
+        """This executed order as a `{successful, failed, skipped, statuses}`
+        dict (skips excluded).
 
         A rejected order carries no legs, yet nothing was placed at any broker
         it was proposed to, so it renders as failed at each of them.
@@ -184,7 +185,7 @@ class OrderOutcome:
 
 
 def tally(outcomes: Sequence[OrderOutcome]) -> dict[str, Any]:
-    """Legacy `{successful, failed, skipped, statuses}` over the executed
+    """`{successful, failed, skipped, statuses}` over the executed
     orders among `outcomes`. `skipped` is 0: how a skip shows in counts and
     statuses is each surface's rendering."""
     return aggregate_execution_results([o.rendered() for o in outcomes if o.executed])

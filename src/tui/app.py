@@ -172,7 +172,6 @@ def run_tui():
             }
         )
 
-        # Reset UI elements
         for widget in main.body:
             base = widget.base_widget
             if isinstance(base, urwid.CheckBox):
@@ -307,7 +306,7 @@ def run_tui():
             response_box.add_response("Please select a broker first!")
             return
 
-        broker = selected_brokers[0]  # Get the first selected broker
+        broker = selected_brokers[0]
 
         try:
             response_box.add_response(f"Fetching {broker} holdings...")
@@ -444,7 +443,7 @@ def run_tui():
                 case "esc" | "q" | "b":
                     show_main_screen()
                     return True
-                case "c":  # Clear all orders
+                case "c":
                     if orders:
                         orders.clear()
                         update_order_summary()
@@ -550,7 +549,6 @@ def run_tui():
         loop.unhandled_input = default_input_handler
         loop.draw_screen()
 
-    # Initialize the UI
     response_box = ResponseBox(max_responses=100, height=15)
     instruction_text = urwid.Text(
         "Add orders and submit them all at once! (V: log verbosity, L: focus log)"
@@ -574,7 +572,6 @@ def run_tui():
         ),
     )
 
-    # Redirect stdout/stderr to response box
     original_stdout = sys.stdout
     original_stderr = sys.stderr
     response_writer = ResponseWriter(response_box.add_response)
@@ -583,7 +580,6 @@ def run_tui():
     original_rh_output = get_robinhood_output()
     set_robinhood_output(response_writer)
 
-    # Create the main loop
     event_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(event_loop)
 
@@ -594,10 +590,8 @@ def run_tui():
         unhandled_input=default_input_handler,
     )
 
-    # Set loop on response_box for real-time response display
     response_box.set_loop(loop)
 
-    # Set up input handler for the TUI
     tui_input_handler.set_loop(loop)
     interaction.set_prompt_handler(tui_input_handler.async_prompt)
 
@@ -637,7 +631,6 @@ def run_tui():
     finally:
         interaction.set_prompt_handler(None)
 
-        # Restore original stdout/stderr
         sys.stdout = original_stdout
         sys.stderr = original_stderr
         set_robinhood_output(original_rh_output)
