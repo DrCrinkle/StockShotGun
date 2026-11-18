@@ -313,6 +313,7 @@ def test_only_the_submission_flow_proposes_or_executes_orders():
         *sorted((ROOT / "src" / "cli").glob("*.py")),
         *sorted((ROOT / "src" / "tui").glob("*.py")),
         *sorted((ROOT / "src" / "orders").glob("*.py")),
+        ROOT / "src" / "agentic" / "cli.py",
     ]
     flow = ROOT / "src" / "orders" / "submission.py"
     callers = [

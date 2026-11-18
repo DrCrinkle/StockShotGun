@@ -20,13 +20,15 @@ import pytest
 from execution.in_process import ResolvedBroker, InProcessBroker
 from agentic.cli import run as cli_run
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from cli_runtime import ExitCode
 from harness import fake_broker, make_core
+from rsa_domain.service import RsaService
 
 
-def _fake_spec(name: str, trade_log: list[Any]) -> ResolvedBroker:
+def _fake_spec(name: str, trade_log: list[Any], placed: bool = True) -> ResolvedBroker:
     async def fake_trade(side, qty, ticker, price):
         trade_log.append((name, side, qty, ticker, price))
-        return True
+        return placed
 
     async def fake_holdings(ticker=None):
         return {ticker or "ALL": 0.0}
@@ -50,7 +52,7 @@ def router(tmp_path: Path) -> tuple[ExecutionEngine, list[Any]]:
 def _capture(argv: list[str], r: ExecutionEngine) -> tuple[int, str]:
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = cli_run(argv, router=r)
+        rc = cli_run(argv, engine=r)
     return rc, buf.getvalue()
 
 
@@ -100,7 +102,7 @@ def test_cli_execute_unknown_proposal_id_fails(router):
     payload = json.loads(out)
     assert payload["rejected"] is True
     assert payload["reason"] == "proposal_not_found"
-    assert rc == 1  # ERR
+    assert rc == ExitCode.FULL_BROKER_FAILURE  # a rejection fails the command, like the operator CLI
 
 
 def test_cli_audit_verify_clean_log_returns_ok(router):
@@ -134,6 +136,94 @@ def test_cli_holdings_fans_out(router):
     payload = json.loads(out)
     assert payload["ticker"] == "TSLA"
     assert len(payload["brokers"]) == 2
+
+
+def _propose_live(r: ExecutionEngine, *extra: str) -> str:
+    rc, out = _capture(
+        ["--json", "propose", "buy", "2", "TSLA", "--price", "5.0", "--live", *extra], r
+    )
+    assert rc == 0, out
+    return json.loads(out)["proposal_id"]
+
+
+def test_a_live_buy_executed_here_is_written_to_the_rsa_ledger(router, tmp_path: Path):
+    # The agent CLI used to execute without ever recording the buy, so the
+    # sweep and sell_arrived could not see it.
+    r, _ = router
+    pid = _propose_live(r)
+    rc, out = _capture(["--json", "execute", pid, "--live", "--split-ratio", "1:10"], r)
+
+    assert rc == ExitCode.SUCCESS
+    (trade,) = RsaService(str(tmp_path / "automation.sqlite3")).status().trades
+    assert (trade.ticker, trade.split_ratio) == ("TSLA", "1:10")
+    assert sorted(p.broker for p in trade.positions) == ["FakeA", "FakeB"]
+    assert any("RSA ledger: trade #" in m for m in json.loads(out)["messages"])
+
+
+def test_a_live_buy_with_no_split_ratio_is_reported_not_recorded(router, tmp_path: Path):
+    r, _ = router
+    rc, out = _capture(["--json", "execute", _propose_live(r), "--live"], r)
+
+    assert rc == ExitCode.SUCCESS
+    assert RsaService(str(tmp_path / "automation.sqlite3")).status().trades == []
+    assert any("NOT recorded in the RSA ledger" in m for m in json.loads(out)["messages"])
+
+
+def test_a_partly_failed_execution_exits_partial_failure(tmp_path: Path):
+    log: list[Any] = []
+    core = make_core(tmp_path)
+    specs = [_fake_spec("FakeA", log), _fake_spec("FakeB", log, placed=False)]
+    r = ExecutionEngine(
+        broker_servers={s.name: InProcessBroker(s, core=core) for s in specs},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+    rc, out = _capture(["--json", "execute", _propose_live(r), "--live"], r)
+
+    assert rc == ExitCode.PARTIAL_BROKER_FAILURE  # was 0: any one leg placing read as success
+    assert json.loads(out)["success_count"] == 1
+
+
+def test_propose_runs_each_brokers_preflight_check(router):
+    r, _ = router
+
+    async def refuse(*a):
+        return (False, "Insufficient shares (0 available)")
+
+    r.validators = {"FakeB": refuse}
+    rc, out = _capture(["--json", "propose", "buy", "1", "TSLA", "--price", "5.0"], r)
+
+    payload = json.loads(out)
+    assert rc == ExitCode.SUCCESS
+    assert payload["brokers"] == ["FakeA"]
+    assert payload["validation_skipped"] == [
+        {"broker": "FakeB", "reason": "Insufficient shares (0 available)"}
+    ]
+
+
+def test_a_gate_refusal_is_a_refusal(router):
+    r, _ = router
+    rc, out = _capture(
+        ["--json", "propose", "buy", "1", "TSLA", "--brokers", "Nope", "--price", "5.0"], r
+    )
+    payload = json.loads(out)
+    assert rc == ExitCode.INVALID_ARGS
+    assert payload["ok"] is False and payload["reason"] != "internal_error"
+
+
+def test_an_unexpected_exception_is_an_error_not_a_refusal(router, monkeypatch):
+    r, _ = router
+
+    async def explode(**kwargs):
+        raise RuntimeError("engine bug")
+
+    monkeypatch.setattr(r, "propose_order", explode)
+    rc, out = _capture(["--json", "propose", "buy", "1", "TSLA", "--price", "5.0"], r)
+
+    assert rc == ExitCode.INTERNAL_ERROR
+    assert json.loads(out) == {
+        "ok": False, "reason": "internal_error", "error": "RuntimeError: engine bug"
+    }
 
 
 def test_static_no_direct_broker_sdk_calls_in_cli():

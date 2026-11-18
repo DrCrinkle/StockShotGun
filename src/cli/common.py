@@ -8,8 +8,8 @@ import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import registry, session_manager
-from orders.shared_engine import get_engine
+from brokers import registry
+from orders.shared_engine import get_engine, init_live_sessions
 from orders.submission import (
     Order,
     OrderOutcome,
@@ -36,12 +36,6 @@ class Brokerage:
     init_sessions: Callable[[list[str]], Awaitable[Any]]
 
 
-async def _init_live_sessions(brokers: list[str]) -> Any:
-    # Looked up per call, not bound once, so the session manager stays the
-    # single owner of that entry point.
-    return await session_manager.initialize_selected_sessions(brokers)
-
-
 async def _no_sessions(brokers: list[str]) -> None:
     return None
 
@@ -54,7 +48,7 @@ async def brokerage_for(context: Any) -> Brokerage:
         from cli.mock import MockEngine
 
         return Brokerage(engine=MockEngine(), init_sessions=_no_sessions)
-    return Brokerage(engine=await get_engine(), init_sessions=_init_live_sessions)
+    return Brokerage(engine=await get_engine(), init_sessions=init_live_sessions)
 
 
 def is_rehearsal(context: Any) -> bool:
