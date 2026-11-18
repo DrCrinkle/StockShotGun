@@ -10,7 +10,7 @@ from typing import Any
 
 import interaction
 from enforcement import GateError
-from brokers import session_manager
+from orders.shared_engine import shutdown_sessions
 
 from cli_runtime import (
     CliRuntimeError,
@@ -487,26 +487,11 @@ def build_parser():
 
 
 async def _run_cli_and_shutdown(args, parser, context):
-    """Run the CLI command and shut sessions down inside the SAME event loop.
-
-    The shared httpx client (``brokers.base.http_client``) binds its
-    connection pool to the event loop that first uses it. Closing it from a
-    second ``asyncio.run()`` (a different loop) is fragile and can raise
-    "Event loop is closed", leaking connections. Running the command and the
-    shutdown in one loop keeps the client's lifecycle on a single loop.
-    """
+    """Run the CLI command, then close its sessions in the same loop."""
     try:
         return await run_cli(args, parser, context)
     finally:
-        await session_manager.shutdown()
-
-
-def _shutdown_sessions_best_effort():
-    """Close sessions for paths that don't own a long-lived loop (TUI)."""
-    try:
-        asyncio.run(session_manager.shutdown())
-    except Exception:
-        session_manager.cleanup()
+        await shutdown_sessions()
 
 
 def main():
@@ -572,10 +557,8 @@ def main():
             # Imported here: the TUI pulls in urwid, which no CLI command needs.
             from tui.app import run_tui
 
-            try:
-                run_tui()
-            finally:
-                _shutdown_sessions_best_effort()
+            # It closes its sessions in its own loop before that loop ends.
+            run_tui()
             return int(ExitCode.SUCCESS)
         else:
             # In JSON mode, stdout must carry only the JSON envelope emitted
@@ -634,10 +617,6 @@ def main():
     finally:
         if context.non_interactive:
             interaction.set_unattended(False)
-        # The async shutdown runs inside the command's own loop (see
-        # _run_cli_and_shutdown); this is the loop-free, idempotent net for
-        # early-exit paths.
-        session_manager.cleanup()
 
 
 if __name__ == "__main__":

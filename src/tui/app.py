@@ -13,7 +13,7 @@ from collections.abc import Callable, Hashable
 import interaction
 import settings
 from brokers import registry, session_manager
-from orders.shared_engine import get_engine
+from orders.shared_engine import get_engine, init_live_sessions, shutdown_sessions
 from orders.submission import Order, OrderRefused, submit_orders
 from tui import broker_status
 from tui.config import PALETTE
@@ -262,7 +262,7 @@ def run_tui():
                     for order in orders
                 ],
                 engine=await get_engine(),
-                init_sessions=session_manager.initialize_selected_sessions,
+                init_sessions=init_live_sessions,
                 store_path=settings.store_path(),
                 dry_run=False,
                 emit=response_box.add_response,
@@ -640,4 +640,10 @@ def run_tui():
         sys.stderr = original_stderr
         for restore in restore_sdk_outputs:
             restore()
-        event_loop.close()
+        try:
+            # The sessions' browser clients and the shared HTTP client belong
+            # to this loop, so they close in it, before it closes.
+            event_loop.run_until_complete(shutdown_sessions())
+        finally:
+            event_loop.close()
+            asyncio.set_event_loop(None)
