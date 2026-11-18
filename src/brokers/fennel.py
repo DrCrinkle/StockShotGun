@@ -66,42 +66,12 @@ async def _fennel_submit_order(access_token, account_id, side, qty, ticker, pric
         return False
 
 
-async def fennelTrade(fennel_session, side, qty, ticker, price, account_id=None):
-    """Execute a trade on Fennel using official API.
-
-    Args:
-        account_id: when given (the engine's account-scoped dispatch, see
-            `BrokerSpec.account_scoped_trade`), places exactly ONE order for
-            that account. When omitted, fans out over every account_id cached
-            in the session.
-
-    Returns:
-        True: the order was placed (on the given account, or on at least one
-            account in the fan-out)
-        False: the order failed (on the given account, or on every account in
-            the fan-out)
-    """
-
-    access_token = fennel_session["access_token"]
-
-    if account_id is not None:
-        return await _fennel_submit_order(
-            access_token, account_id, side, qty, ticker, price
-        )
-
-    account_ids = fennel_session["account_ids"]
-
-    success_count = 0
-    failure_count = 0
-
-    for aid in account_ids:
-        ok = await _fennel_submit_order(access_token, aid, side, qty, ticker, price)
-        if ok:
-            success_count += 1
-        else:
-            failure_count += 1
-
-    return success_count > 0
+async def fennelTrade(fennel_session, side, qty, ticker, price, account_id):
+    """Place ONE order on `account_id` (Fennel is account-scoped: the engine
+    dispatches one leg per account). True when Fennel accepts it."""
+    return await _fennel_submit_order(
+        fennel_session["access_token"], account_id, side, qty, ticker, price
+    )
 
 
 async def fennelGetHoldings(fennel_session, ticker=None):

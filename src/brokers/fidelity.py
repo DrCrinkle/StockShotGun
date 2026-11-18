@@ -1668,18 +1668,6 @@ async def fidelityValidate(
         return (False, f"{type(exc).__name__}: {exc}".split("\n")[0][:100])
 
 
-async def fidelityGetOrderStatus(
-    session: dict[str, Any], account_num: str, order_id: str
-) -> Optional[dict[str, Any]]:
-    """Status of ONE Fidelity order by confirmation number.
-
-    Use this to check whether a sell is already working before placing another:
-    the post-split sweep reads an unsold position as work to redo, so an
-    in-flight order it cannot see is how a double-sell happens.
-    """
-    return await _client_from(session).get_order_status(account_num, order_id)
-
-
 async def get_fidelity_session() -> Optional[dict[str, Any]]:
     """The saved browser session (cookie jar + cached context).
 

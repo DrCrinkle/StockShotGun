@@ -508,30 +508,6 @@ class AutomationRecapStore:
             ).fetchall()
         )
 
-    def mark_research_promoted(self, signal_ids: list[int], now: datetime) -> None:
-        """Mark research signals as promoted (e.g., when they appear in
-        UPCOMING BUYS in a subsequent recap)."""
-        if not signal_ids:
-            return
-        placeholders = ",".join("?" * len(signal_ids))
-        self.conn.execute(
-            f"UPDATE research_signals SET status = 'promoted', "
-            f"promoted_at = ? WHERE id IN ({placeholders})",
-            (now.isoformat(), *signal_ids),
-        )
-        self.conn.commit()
-
-    def mark_tba_promoted(self, signal_ids: list[int], now: datetime) -> None:
-        if not signal_ids:
-            return
-        placeholders = ",".join("?" * len(signal_ids))
-        self.conn.execute(
-            f"UPDATE tba_candidates SET status = 'promoted', "
-            f"promoted_at = ? WHERE id IN ({placeholders})",
-            (now.isoformat(), *signal_ids),
-        )
-        self.conn.commit()
-
     def get_due_buy_signals(self, today: date) -> list[sqlite3.Row]:
         rows = self.conn.execute(
             "SELECT * FROM buy_signals WHERE status = 'pending' ORDER BY id ASC"
