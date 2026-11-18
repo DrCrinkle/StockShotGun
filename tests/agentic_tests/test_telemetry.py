@@ -10,7 +10,7 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pytest
 
@@ -36,7 +36,7 @@ def _fake_spec(name: str) -> BrokerMCPSpec:
 
 
 @pytest.fixture
-def telemetry_dir(tmp_path: Path) -> Path:
+def telemetry_dir(tmp_path: Path) -> Iterator[Path]:
     reset_telemetry_log()
     d = tmp_path / "telemetry_logs"
     configure_telemetry_log(d)
@@ -131,24 +131,25 @@ def test_log_redacts_tokens_to_prefix(telemetry_dir: Path, router: ExecutionEngi
     assert len(logged) <= 9  # 8 chars + ellipsis
 
 
-def test_log_omits_credential_keys_from_args(telemetry_dir: Path, router: ExecutionEngine):
-    """Credential-shaped keys in args (any depth) get dropped before logging."""
+def test_log_omits_credential_keys_from_args(telemetry_dir: Path):
+    """Credential-shaped keys in a logged tool's args (any depth) never reach
+    the log line; ordinary fields do."""
+    from execution.telemetry import logged_tool
 
-    async def _call():
-        # Simulate a future tool that took a payload with credential-shaped keys
-        # via the decorator on health_check — kwargs go through _redact.
-        from execution.telemetry import _redact
+    class Tool:
+        @logged_tool(tool="probe")
+        async def call(self, **kwargs: Any) -> bool:
+            return True
 
-        payload = {
-            "ok": True,
-            "broker": "FakeA",
-            "session_cookie": "leak",
-            "nested": {"password": "leak2", "qty": 10},
-        }
-        return _redact(payload)
-
-    cleaned = asyncio.run(_call())
-    blob = json.dumps(cleaned).lower()
+    asyncio.run(
+        Tool().call(
+            broker="FakeA",
+            session_cookie="leak",
+            nested={"password": "leak2", "qty": 10},
+        )
+    )
+    rec = next(r for r in _read_log(telemetry_dir) if r["tool"] == "probe")
+    blob = json.dumps(rec["args"]).lower()
     assert "session_cookie" not in blob
     assert "password" not in blob
     assert "leak" not in blob
@@ -162,15 +163,21 @@ def test_log_path_uses_daily_rotation_filename(telemetry_dir: Path, router: Exec
     assert expected.exists(), f"daily-rotated log file missing: {expected}"
 
 
-def test_log_writes_to_logs_directory_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """ISC-31 — default destination is `logs/` (overridable via env var)."""
-    reset_telemetry_log()
-    monkeypatch.setenv("SSG_MCP_LOG_DIR", str(tmp_path / "logs"))
+def test_log_writes_to_the_project_logs_directory_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """ISC-31 — default destination is the project's `logs/`, wherever the
+    process was started from."""
+    import settings
     from execution.telemetry import telemetry_log
 
-    log = telemetry_log()
-    assert str(log.dir).endswith("logs")
+    monkeypatch.delenv("SSG_MCP_LOG_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
     reset_telemetry_log()
+    try:
+        assert telemetry_log().dir == settings.PROJECT_ROOT / "logs"
+    finally:
+        reset_telemetry_log()
 
 
 def test_failed_call_records_error_reason(telemetry_dir: Path, router: ExecutionEngine):
