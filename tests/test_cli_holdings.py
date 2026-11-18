@@ -107,6 +107,22 @@ def test_a_read_that_needs_a_human_still_reaches_main_as_interaction_required(tm
         _run(_brokerage(tmp_path, holdings))
 
 
+def test_a_broker_name_that_is_not_enabled_is_refused_by_name(tmp_path):
+    """The same check, and message, as every other command's `--broker`."""
+    import argparse
+
+    args = SimpleNamespace(broker=["Public", "DSPAC"], ticker="KAPA")
+    context = ExecutionContext(command="holdings", output_format="json")
+    with pytest.raises(CliRuntimeError) as excinfo:
+        asyncio.run(
+            run_holdings(
+                args, argparse.ArgumentParser(prog="holdings"), context, _brokerage(tmp_path, _holding(1))
+            )
+        )
+    assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
+    assert excinfo.value.message == "holdings: error: Invalid broker specified: DSPAC"
+
+
 def test_a_failed_read_is_an_auth_session_failure(tmp_path):
     with pytest.raises(CliRuntimeError) as excinfo:
         _run(_brokerage(tmp_path, _unreadable))

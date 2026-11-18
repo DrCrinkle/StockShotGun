@@ -83,3 +83,25 @@ def test_state_and_log_dirs_anchor_relative_overrides(monkeypatch):
     monkeypatch.setenv("SSG_MCP_LOG_DIR", "var/mcp")
     assert settings.state_dir() == PROJECT_ROOT / "var" / "state"
     assert settings.mcp_log_dir() == PROJECT_ROOT / "var" / "mcp"
+
+
+def test_the_gate_and_the_backfill_script_read_one_audit_log_path(monkeypatch, tmp_path):
+    import importlib.util
+    import sys
+
+    from enforcement.gate import EnforcementCore
+
+    monkeypatch.setenv("SSG_STATE_DIR", str(tmp_path / "state"))
+    spec = importlib.util.spec_from_file_location(
+        "backfill_for_audit_path", PROJECT_ROOT / "scripts" / "backfill_rsa_ledger.py"
+    )
+    assert spec and spec.loader
+    backfill = importlib.util.module_from_spec(spec)
+    # Its dataclasses look their module up by name while it executes.
+    monkeypatch.setitem(sys.modules, spec.name, backfill)
+    spec.loader.exec_module(backfill)
+
+    assert settings.audit_log_path() == tmp_path / "state" / "audit.jsonl"
+    assert EnforcementCore.from_default_paths().audit.path == settings.audit_log_path()
+    parsed = backfill._parse_args(["--date", "2026-08-28"])
+    assert parsed.audit == str(settings.audit_log_path())

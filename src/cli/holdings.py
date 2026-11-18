@@ -3,9 +3,8 @@
 from typing import Any
 
 import interaction
-from brokers import registry
 from brokers.holdings import account_display, position_display
-from cli.common import Brokerage, raise_parser_error, brokerage_for
+from cli.common import Brokerage, brokerage_for, check_brokers, raise_parser_error
 from cli_runtime import CliRuntimeError, ExitCode
 
 
@@ -35,10 +34,7 @@ async def run_holdings(
     the error's details."""
     if not args.broker:
         raise_parser_error(parser, "--broker is required for holdings action", context)
-    enabled = registry.enabled_names()
-    if any(broker not in enabled for broker in args.broker):
-        raise_parser_error(parser, "Invalid broker specified for holdings", context)
-    brokers = list(dict.fromkeys(args.broker))
+    brokers = list(dict.fromkeys(check_brokers(args.broker, parser, context)))
 
     brokerage = brokerage or await brokerage_for(context)
     text = context.output_format != "json"

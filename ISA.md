@@ -320,6 +320,8 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 - **2026-11-18 — Untangle round 9 (after a ninth independent audit).** Fixes touching criteria here:
   - ISC-8 / "Fail loudly, individually": `sweep --from-trade` checks only `--broker` names the operator typed. The ledger's own broker names go to the engine's reader, so a position at a broker the registry no longer enables (DSPAC, removed with positions still recorded) is reported `broker_not_registered` and the rest sweep, as the router's `run_sweep` does; the whole sweep was refused (exit 2).
   - One decision for broker availability: the TUI's SDK-output redirect and `health`'s probe both go through `load_broker`. A module raising a non-`ImportError` at import crashed TUI start, and `health --mock-brokers` crashed on a health hook whose module failed to import. Correction to round 8: its note that `--mock-brokers` loaded nothing was false (the health hook was resolved).
+- **2026-11-18 — Untangle round 10 (after a tenth independent audit).** Fixes touching criteria here:
+  - ISC-40 across runs (round 5's promise): a source owed at a broker the registry no longer enables (DSPAC, removed 2026-11-15) is released with a message (`no longer registered`) and closes once the rest are done; it was reported "not selected this run" forever. `automate` no longer filters names from the store through the registry: a trigger's broker list keeps removed names, which are reported every run, and whether a broker can be used is decided only by `configured_brokers`, which counts only enabled brokers and never logs in to another name. A source that never needed any broker says every run what would close it (a configured broker, or for a sell a new stock-back line).
 
 ## Changelog
 
