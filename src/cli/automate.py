@@ -115,6 +115,13 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]
     states: list[TargetState] = []
     legs_by_broker: dict[str, list[Any]] = {}
     for leg in outcome.legs:
+        if _account_scoped(leg.broker) and is_blind(leg.account_id):
+            # Discovery never gives a scoped broker the blind placeholder
+            # (AccountDiscoveryError), so there is no account to record.
+            raise RuntimeError(
+                f"{leg.broker} is account-scoped but a leg came back for account "
+                f"{leg.account_id!r}; not recorded"
+            )
         legs_by_broker.setdefault(leg.broker, []).append(leg)
     for broker, legs in legs_by_broker.items():
         if broker not in run.sent:
@@ -125,11 +132,6 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome) -> list[TargetState]
             continue
         placed = run.placed_now.setdefault(broker, set())
         for leg in legs:
-            if is_blind(leg.account_id):
-                # Only a stand-in engine names no account at a scoped broker.
-                if leg.ok:
-                    placed.add("")
-                continue
             if leg.ok:
                 placed.add(leg.account_id)
             states.append((broker, leg.account_id, "placed" if leg.ok else "failed", None))

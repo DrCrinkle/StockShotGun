@@ -165,6 +165,18 @@ def test_a_buy_at_a_scoped_broker_is_retried_only_in_the_account_that_failed(tmp
     assert data["executed_buy_signals"] == [1]
 
 
+def test_a_leg_with_no_account_at_a_scoped_broker_fails_loudly(tmp_path):
+    """The engine never gives an account-scoped broker the blind placeholder,
+    so such a leg is a broken engine: refused, never read as a placement."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    engine = FakeEngine(executions=[_execution("p1", "buy", [("Robinhood", "primary", True)])])
+    with pytest.raises(RuntimeError, match="account-scoped"):
+        _run(tmp_path, db, engine, broker=("Robinhood",))
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _account_states(db, "buy") == {}
+
+
 def _real_estate(
     tmp_path,
     accounts,
