@@ -284,78 +284,18 @@ class FidelitySession:
         self,
         cookies_path: Path | str = COOKIES_PATH,
         ctx_path: Path | str = CTX_PATH,
-        context: Optional[dict[str, Any]] = None,
     ) -> None:
         self.cookies_path = Path(cookies_path)
         self.ctx_path = Path(ctx_path)
         # Serialises L1: concurrent holdings reads must not each open a browser.
         self._harvest_lock = asyncio.Lock()
-        # In-memory context, when a caller already holds one (a session dict
-        # seeded by `get_fidelity_session`, or the mapping an L1 harvest hands
-        # back). When set it takes precedence over the files, which is what
-        # lets the whole HTTP path run without disk I/O.
-        self._cookies_override: Optional[dict[str, str]] = None
-        self._ctx_override: Optional[dict[str, Any]] = None
-        if context:
-            self.install_context(context)
-
-    @classmethod
-    def from_session_dict(cls, session: dict[str, Any]) -> "FidelitySession":
-        """Adapt a ``session_manager`` entry into a live session object.
-
-        Accepts either shape: an entry holding a ready-made ``FidelitySession``
-        under ``"session"``, or one carrying the context inline
-        (``cookies`` / ``csrf_token`` / ``body_template`` / ``account_ids``).
-        """
-        existing = session.get("session")
-        if isinstance(existing, cls):
-            return existing
-        state = cls()
-        state.install_context(session)
-        return state
-
-    def install_context(self, context: dict[str, Any]) -> None:
-        """Adopt cookies and/or a CSRF context from an in-memory mapping.
-
-        Tolerates both key spellings in play: ``positions_body`` (the raw string
-        this module caches) and ``body_template`` (a dict, which is what the
-        page actually sent before it was serialised). Missing pieces leave the
-        corresponding override untouched, so a harvest that only refreshes the
-        token does not blank the cookies.
-        """
-        cookies = context.get("cookies")
-        if isinstance(cookies, dict) and cookies:
-            self._cookies_override = {str(k): str(v) for k, v in cookies.items()}
-
-        token = context.get("csrf_token")
-        body: Any = context.get("positions_body")
-        if body is None:
-            body = context.get("body_template")
-        if isinstance(body, (dict, list)):
-            body = json.dumps(body)
-        if isinstance(token, str) and token and isinstance(body, str) and body:
-            self._ctx_override = {
-                "csrf_token": token,
-                "positions_body": body,
-                "harvested_at": context.get("harvested_at", time.time()),
-            }
-
-        account_ids = context.get("account_ids")
-        if isinstance(account_ids, (list, tuple)) and account_ids:
-            self._account_ids_override: Optional[list[str]] = [
-                str(a) for a in account_ids
-            ]
 
     def account_ids(self) -> list[str]:
         """Account numbers known without a positions read.
 
         The positions request body already names every account (its ``accts``
-        key), so the cached context is itself an account list. Falls back to an
-        explicit ``account_ids`` override when one was supplied.
+        key), so the cached context is itself an account list.
         """
-        explicit = getattr(self, "_account_ids_override", None)
-        if explicit:
-            return list(explicit)
         ctx = self.load_ctx()
         if ctx is None:
             return []
@@ -381,8 +321,6 @@ class FidelitySession:
         are dropped, and expired ones are skipped. On a name collision the more
         specific domain wins, which is what a browser would send.
         """
-        if self._cookies_override is not None:
-            return dict(self._cookies_override)
         if not self.cookies_path.exists():
             return {}
         try:
@@ -436,18 +374,13 @@ class FidelitySession:
         The positions token and the trade token are harvested separately, so
         each save must keep what the other one wrote.
         """
-        if self._ctx_override is not None:
-            merged = dict(self._ctx_override)
-        else:
-            try:
-                merged = json.loads(self.ctx_path.read_text())
-            except (OSError, ValueError):
-                merged = {}
-            if not isinstance(merged, dict):
-                merged = {}
+        try:
+            merged = json.loads(self.ctx_path.read_text())
+        except (OSError, ValueError):
+            merged = {}
+        if not isinstance(merged, dict):
+            merged = {}
         merged.update(fields)
-        if self._ctx_override is not None:
-            self._ctx_override = merged
         _write_private_json(self.ctx_path, merged)
 
     def save_ctx(self, csrf_token: str, positions_body: str) -> None:
@@ -478,8 +411,6 @@ class FidelitySession:
 
     def load_ctx(self) -> Optional[dict[str, Any]]:
         """Read the cached context, or ``None`` when it is missing/unusable."""
-        if self._ctx_override is not None:
-            return dict(self._ctx_override)
         if not self.ctx_path.exists():
             return None
         try:
@@ -642,13 +573,8 @@ class FidelitySession:
                 logger=logger,
             )
 
-        harvested = await self.harvest()
-        if not harvested:
+        if not await self.harvest():
             raise FidelityAuthRequired(_L2_MESSAGE)
-        if isinstance(harvested, dict):
-            # A harvest may hand its result back directly instead of only
-            # persisting it; adopt it so the retry below uses the fresh token.
-            self.install_context(harvested)
 
         ctx = self.load_ctx()
         if ctx is None:
@@ -753,7 +679,7 @@ class FidelitySession:
             return False
         return int(getattr(response, "status_code", 0)) == 200
 
-    async def harvest(self, headless: bool = True) -> Any:
+    async def harvest(self, headless: bool = True) -> bool:
         """Re-harvest the CSRF token, body template, and cookie jar (L1).
 
         Opens ONE page against the positions URL and intercepts the outgoing
@@ -768,7 +694,7 @@ class FidelitySession:
         async with self._harvest_lock:
             return await self._harvest_locked(headless)
 
-    async def _harvest_locked(self, headless: bool) -> Any:
+    async def _harvest_locked(self, headless: bool) -> bool:
         if not self.load_cookies():
             broker_event(
                 "No Fidelity cookies available; a headless harvest has nothing "
@@ -1613,8 +1539,8 @@ class FidelityClient:
 
 
 def _client_from(session: dict[str, Any]) -> FidelityClient:
-    """Build a client from a ``session_manager`` entry, whatever shape it has."""
-    return FidelityClient(FidelitySession.from_session_dict(session))
+    """A client over the ``FidelitySession`` that ``get_fidelity_session`` stored."""
+    return FidelityClient(session["session"])
 
 
 async def fidelityGetHoldings(
@@ -1658,14 +1584,10 @@ async def fidelityValidate(
     """Pre-flight validation: the session is live and (if given) the ticker quotes.
 
     Returns ``(True, "")`` or ``(False, reason)``; without a ticker it is a
-    session-health check (``fidelityAuthenticate``).
+    session-health check (``fidelityAuthenticate``). Raises when the check
+    itself fails.
     """
-    try:
-        return await _client_from(session).validate(ticker)
-    except FidelityError as exc:
-        return (False, str(exc).split("\n")[0][:100])
-    except Exception as exc:
-        return (False, f"{type(exc).__name__}: {exc}".split("\n")[0][:100])
+    return await _client_from(session).validate(ticker)
 
 
 async def get_fidelity_session() -> Optional[dict[str, Any]]:

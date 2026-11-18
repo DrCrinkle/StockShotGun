@@ -2,7 +2,7 @@
 
 import os
 import traceback
-from brokers.base import http_client, retry_operation, format_qty
+from brokers.base import HttpStatusError, http_client, retry_operation, format_qty
 
 
 API_BASE = "https://api.fennel.com"
@@ -11,8 +11,7 @@ API_BASE = "https://api.fennel.com"
 async def _fennel_submit_order(access_token, account_id, side, qty, ticker, price):
     """POST one order to `/order/create` for exactly ONE Fennel account_id.
 
-    Shared by the account-scoped path and the fan-out loop in `fennelTrade`.
-    Never raises; returns True/False so callers can tally success.
+    Never raises: True when Fennel accepts the order, False otherwise.
     """
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -98,10 +97,10 @@ async def fennelGetHoldings(fennel_session, ticker=None):
             )
 
             if response.status_code != 200:
-                print(
-                    f"Failed to get holdings for Fennel account {account_id}: {response.text}"
+                raise RuntimeError(
+                    f"Fennel positions for account {account_id}: HTTP "
+                    f"{response.status_code}: {response.text[:200]}"
                 )
-                continue
 
             response_data = response.json()
             positions = response_data.get("positions", [])
@@ -149,7 +148,10 @@ async def get_fennel_session():
             },
         )
         if response.status_code != 200:
-            raise Exception(f"Failed to fetch accounts: {response.text or 'Unknown error'}")
+            raise HttpStatusError(
+                response.status_code,
+                f"Failed to fetch accounts: HTTP {response.status_code}: {response.text or 'no body'}",
+            )
         return [account["id"] for account in response.json().get("accounts", [])]
 
     account_ids = await retry_operation(_fetch_fennel_accounts)

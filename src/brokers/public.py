@@ -64,7 +64,7 @@ async def _generate_access_token(api_secret):
         access_token = data.get("accessToken")
 
         if not access_token:
-            raise Exception("No access token in response")
+            raise RuntimeError("No access token in response")
 
         return access_token
 
@@ -94,31 +94,38 @@ async def _refresh_token_if_needed(session):
     return cached_token
 
 
+async def _fresh_token(session):
+    """Mint a new access token after Public refused one, store it in the
+    session and the cache, and return it (None when minting failed).
+
+    It bypasses the token file on purpose: by our own clock the cached token
+    is still valid, and it is the one Public just refused.
+    """
+    token = await _generate_access_token(os.getenv("PUBLIC_API_SECRET"))
+    if token:
+        session["access_token"] = token
+    return token
+
+
+class _TokenRefused(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("Public refused the access token (HTTP 401)")
+
+
 async def _get_accounts(access_token):
-    """Fetch all account IDs for the authenticated user."""
+    """Every account id on the login. Raises `_TokenRefused` on a 401 and
+    any other failure as itself."""
     url = "https://api.public.com/userapigateway/trading/account"
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
     }
-
-    try:
-        response = await http_client.get(url, headers=headers)
-
-        if response.status_code == 401:
-            raise Exception("Token expired or invalid")
-
-        response.raise_for_status()
-        data = response.json()
-
-        # Response format: {"accounts": [{"accountId": "...", ...}, ...]}
-        accounts = data.get("accounts", [])
-        account_ids = [acc.get("accountId") for acc in accounts if acc.get("accountId")]
-
-        return account_ids
-    except Exception as e:
-        print(f"Error fetching Public accounts: {str(e)}")
-        return []
+    response = await http_client.get(url, headers=headers)
+    if response.status_code == 401:
+        raise _TokenRefused()
+    response.raise_for_status()
+    accounts = response.json().get("accounts", [])
+    return [acc.get("accountId") for acc in accounts if acc.get("accountId")]
 
 
 def _error_reason(response) -> str:
@@ -163,7 +170,6 @@ async def publicTrade(session, side, qty, ticker, price):
     order_side = "BUY" if side.lower() == "buy" else "SELL"
 
     success_count = 0
-    failure_count = 0
 
     for account_id in account_ids:
         # Generate unique orderId for each account to avoid deduplication conflicts
@@ -191,17 +197,16 @@ async def publicTrade(session, side, qty, ticker, price):
             response = await http_client.post(url, headers=headers, json=payload)
 
             if response.status_code == 401:
-                print(f"Token expired, refreshing and retrying order for {ticker}...")
-                new_token = await _refresh_token_if_needed(session)
+                # Refused at auth, so nothing was placed: one resend is safe.
+                print(f"Token refused, minting a new one and resending the {ticker} order once...")
+                new_token = await _fresh_token(session)
                 if new_token:
-                    session["access_token"] = new_token
                     headers["Authorization"] = f"Bearer {new_token}"
                     response = await http_client.post(
                         url, headers=headers, json=payload
                     )
                 else:
                     print(f"Failed to refresh token for {ticker} order")
-                    failure_count += 1
                     continue
 
             if response.status_code >= 400:
@@ -213,7 +218,6 @@ async def publicTrade(session, side, qty, ticker, price):
                     f"{account_id}: HTTP {response.status_code}: "
                     f"{_error_reason(response)}"
                 )
-                failure_count += 1
                 continue
 
             action_str = "Bought" if side.lower() == "buy" else "Sold"
@@ -223,7 +227,6 @@ async def publicTrade(session, side, qty, ticker, price):
             print(
                 f"Failed to place order for {ticker} on Public account {account_id}: {str(e)}"
             )
-            failure_count += 1
 
     return success_count > 0
 
@@ -254,15 +257,15 @@ async def publicGetHoldings(session, ticker=None):
             response = await http_client.get(url, headers=headers)
 
             if response.status_code == 401:
-                print("Token expired, refreshing and retrying holdings fetch...")
-                new_token = await _refresh_token_if_needed(session)
+                print("Token refused, minting a new one and reading holdings again...")
+                new_token = await _fresh_token(session)
                 if new_token:
-                    session["access_token"] = new_token
                     headers["Authorization"] = f"Bearer {new_token}"
                     response = await http_client.get(url, headers=headers)
                 else:
-                    print("Failed to refresh token for holdings fetch")
-                    continue
+                    raise RuntimeError(
+                        f"Public token refresh failed reading account {account_id}"
+                    )
 
             response.raise_for_status()
             data = response.json()
@@ -306,19 +309,24 @@ async def publicGetHoldings(session, ticker=None):
 
 
 async def get_public_session():
-    secret = os.getenv("PUBLIC_API_SECRET")
-    access_token = _load_cached_token() or await _generate_access_token(secret)
-    if not access_token:
-        raise Exception("Failed to obtain access token")
+    session = {
+        "access_token": _load_cached_token()
+        or await _generate_access_token(os.getenv("PUBLIC_API_SECRET"))
+    }
+    if not session["access_token"]:
+        raise RuntimeError("Failed to obtain a Public access token")
 
-    account_ids = await _get_accounts(access_token)
-    if not account_ids:
-        # The cached token may have expired between the check and the call.
-        access_token = _load_cached_token() or await _generate_access_token(secret)
-        if access_token:
-            account_ids = await _get_accounts(access_token)
+    try:
+        account_ids = await _get_accounts(session["access_token"])
+    except _TokenRefused:
+        if not await _fresh_token(session):
+            raise RuntimeError(
+                "Public refused the cached token and a new one could not be minted"
+            )
+        account_ids = await _get_accounts(session["access_token"])
     if not account_ids:
         print("⚠️  Public authenticated but no accounts found")
 
     print(f"✓ Public session initialized ({len(account_ids)} account(s) found)")
-    return {"access_token": access_token, "account_ids": account_ids}
+    session["account_ids"] = account_ids
+    return session

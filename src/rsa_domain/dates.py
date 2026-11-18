@@ -13,6 +13,7 @@ import re
 from datetime import date, timedelta
 
 _MMDD = re.compile(r"(\d{1,2})/(\d{1,2})")
+_CANONICAL_MMDD = re.compile(r"\d{2}/\d{2}")
 
 # How far back a year-less split date may lie and still mean this year: a
 # signal whose date passed a few months ago is late, not next year's.
@@ -28,6 +29,17 @@ def parse_mmdd(text: str) -> tuple[int, int]:
     month, day = int(match.group(1)), int(match.group(2))
     date(2000, month, day)  # a leap year, so this rejects only impossible days
     return month, day
+
+
+def is_mmdd(text: str) -> bool:
+    """Written as a stored MM/DD: two digits, a slash, two digits (the form
+    `to_mmdd` writes). Not a calendar check; `parse_mmdd` is."""
+    return _CANONICAL_MMDD.fullmatch(text) is not None
+
+
+def to_mmdd(day: date) -> str:
+    """A date as the year-less MM/DD that `buy_signals.target_date` stores."""
+    return day.strftime("%m/%d")
 
 
 def next_on_or_after(month: int, day: int, start: date) -> date:

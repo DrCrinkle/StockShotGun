@@ -3,20 +3,23 @@
 See ``docs/adr/0004-broker-registry-single-source.md``.
 
 This module is **pure data + a lazy resolver**. Importing it imports *zero*
-broker SDKs: trade/holdings/validate/session-getter references are stored as
-``"module:symbol"`` strings and resolved on demand via :func:`importlib`.
+broker SDKs: every function a spec names (trade, holdings, validate, session
+getter, authenticate, health, setup) is stored as a ``"module:symbol"`` string
+and resolved on demand via :func:`importlib`.
 
 Two properties fall out of that:
 
 * A single-broker process (the agentic generic entrypoint
   ``python -m agentic.broker <name>``) resolves only its own broker instead
   of importing all thirteen.
-* The registry never imports the broker modules at module load, so it can live
-  alongside ``BrokerConfig`` without a ``base.py`` <-> broker-module cycle.
+* ``base.py`` and the session manager can import the registry without an
+  import cycle through the broker modules.
 
-Every other broker enumeration in the codebase (``BrokerConfig``, the session
-manager, the TUI broker map, the agentic router's spec loader) derives from
-:data:`BROKERS` here.
+Every other broker enumeration in the codebase (the session manager, the
+rate limiter, setup, the CLI/TUI, the agentic router's spec loader) derives
+from :data:`BROKERS` here. A broker's trade/holdings/validate functions are
+called through the ``resolve_*`` wrappers, which add the session and the rate
+limit (see ``_broker_call``).
 """
 
 from __future__ import annotations
@@ -47,13 +50,16 @@ class BrokerSpec:
     """
 
     name: str
-    session_key: str
     credentials: tuple[Credential, ...]
     trade: str  # e.g. "brokers.robinhood:robinTrade"
     holdings: str  # e.g. "brokers.robinhood:robinGetHoldings"
     session_getter: str  # e.g. "brokers.robinhood:get_robinhood_session"
     rate_limit: float  # requests per second, shared by every call to this broker
     validate: Optional[str] = None  # None when the broker has no validate fn
+    # True when the broker module spends a rate-limit slot on every request it
+    # sends (one call can send several, e.g. an order per account), so the
+    # registry wrapper must not spend another one per call.
+    paces_own_requests: bool = False
     # Env-var sets that each satisfy the credential check on their own, in place
     # of the required credentials (Webull's multi-login WEBULL_PROFILES).
     credential_alternatives: tuple[tuple[str, ...], ...] = ()
@@ -64,6 +70,9 @@ class BrokerSpec:
     # Readiness beyond credentials, for `health`:
     # `async (mock: bool) -> (ready, details: dict, summary_lines: list[str])`.
     health: Optional[str] = None
+    # A guided credential flow `setup` runs in place of prompting for each
+    # credential: `() -> bool` (True once the credentials are in os.environ).
+    setup: Optional[str] = None
     requires_mfa: bool = False
     supports_fractional: bool = False
     # True only for brokers whose trade fn can place on one specific account
@@ -80,8 +89,15 @@ class BrokerSpec:
     # not a silent double-buy. A real (non-"primary") account-id leg on a spec
     # with this False fails loudly (`reason="account_scoped_dispatch_unsupported"`).
     account_scoped_trade: bool = False
+    # An operator switch to take a broker out of every default fan-out while
+    # keeping its code and credentials; no broker is switched off today.
     enabled: bool = True
     notes: str = ""
+
+    @property
+    def session_key(self) -> str:
+        """Where the session manager keeps this broker's session."""
+        return self.name.lower()
 
     @property
     def env_vars(self) -> tuple[str, ...]:
@@ -100,7 +116,6 @@ class BrokerSpec:
 _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Robinhood",
-        session_key="robinhood",
         credentials=(
             Credential("ROBINHOOD_USER", "Username"),
             Credential("ROBINHOOD_PASS", "Password"),
@@ -124,7 +139,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Tradier",
-        session_key="tradier",
         credentials=(
             Credential("TRADIER_ACCESS_TOKEN", "Access Token"),
         ),
@@ -137,7 +151,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="TastyTrade",
-        session_key="tastytrade",
         credentials=(
             Credential("TASTY_CLIENT_ID", "OAuth Client ID", required=False),
             Credential("TASTY_CLIENT_SECRET", "OAuth Client Secret"),
@@ -146,13 +159,13 @@ _SPECS: tuple[BrokerSpec, ...] = (
         trade="brokers.tastytrade:tastyTrade",
         holdings="brokers.tastytrade:tastyGetHoldings",
         validate="brokers.tastytrade:tastyValidate",
+        setup="brokers.tastytrade_setup:setup_tastytrade",
         session_getter="brokers.tastytrade:get_tastytrade_session",
         rate_limit=10,
         notes="Username/password",
     ),
     BrokerSpec(
         name="Public",
-        session_key="public",
         credentials=(
             Credential("PUBLIC_API_SECRET", "API Secret Key"),
         ),
@@ -164,7 +177,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Firstrade",
-        session_key="firstrade",
         credentials=(
             Credential("FIRSTRADE_USER", "Username"),
             Credential("FIRSTRADE_PASS", "Password"),
@@ -180,7 +192,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Fennel",
-        session_key="fennel",
         credentials=(
             Credential("FENNEL_ACCESS_TOKEN", "Personal Access Token (from Fennel Dashboard)"),
         ),
@@ -197,7 +208,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Schwab",
-        session_key="schwab",
         credentials=(
             Credential("SCHWAB_API_KEY", "API Key"),
             Credential("SCHWAB_API_SECRET", "API Secret"),
@@ -213,7 +223,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="BBAE",
-        session_key="bbae",
         credentials=(
             Credential("BBAE_USER", "Username"),
             Credential("BBAE_PASS", "Password"),
@@ -227,7 +236,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="SoFi",
-        session_key="sofi",
         credentials=(
             Credential("SOFI_USER", "Username"),
             Credential("SOFI_PASS", "Password"),
@@ -243,7 +251,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Webull",
-        session_key="webull",
         credentials=(
             Credential("WEBULL_APP_KEY", "App Key (from OpenAPI Management)"),
             Credential("WEBULL_APP_SECRET", "App Secret (from OpenAPI Management)"),
@@ -257,6 +264,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.webull:webullValidate",
         session_getter="brokers.webull:get_webull_session",
         rate_limit=1,  # official OpenAPI order limit is 1/s
+        paces_own_requests=True,  # webull._request, per signed request
         credential_alternatives=(("WEBULL_PROFILES",),),
         authenticate="brokers.webull:webullAuthenticate",
         health="brokers.webull:webullHealth",
@@ -264,7 +272,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="WellsFargo",
-        session_key="wellsfargo",
         credentials=(
             Credential("WELLSFARGO_USER", "Username"),
             Credential("WELLSFARGO_PASS", "Password"),
@@ -278,7 +285,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Chase",
-        session_key="chase",
         credentials=(
             Credential("CHASE_USER", "Username"),
             Credential("CHASE_PASS", "Password"),
@@ -292,7 +298,6 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Fidelity",
-        session_key="fidelity",
         credentials=(
             Credential("FIDELITY_USER", "Username (used by fidelity-login only)", required=False),
             Credential("FIDELITY_PASS", "Password (used by fidelity-login only)", required=False),
@@ -394,12 +399,15 @@ _call_cache: dict[tuple[str, str, str], Callable[..., Any]] = {}
 
 def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..., Any]:
     """A broker operation as callers see it: the broker's session, one
-    rate-limit slot, then the call.
+    rate-limit slot (unless the broker paces each request itself), then the
+    call.
 
     Broker functions take their session as the first argument. Every
     trade/holdings/validate call goes through here, whichever surface makes
-    it, so the limit is paid exactly once and a broker with no session is
-    skipped in one place (returning `skipped`) rather than in each function.
+    it, so the limit is paid exactly once and a broker that is not configured
+    is skipped in one place (returning `skipped`) rather than in each
+    function. A broker whose login failed raises `BrokerLoginFailed` from
+    here, so the caller records an error, never a skip.
     """
     key = (spec.name, ref, repr(skipped))
     cached = _call_cache.get(key)
@@ -416,7 +424,8 @@ def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..
         if session is None:
             print(f"No {spec.name} credentials supplied, skipping")
             return skipped
-        await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
+        if not spec.paces_own_requests:
+            await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
         return await fn(session, *args, **kwargs)
 
     wrapped.__signature__ = _without_first_param(fn)  # type: ignore[attr-defined]
@@ -463,4 +472,11 @@ def resolve_authenticate(name: str) -> Optional[Callable[..., Awaitable[tuple[bo
 def resolve_health(name: str) -> Optional[Callable[..., Awaitable[Any]]]:
     """Resolve a broker's readiness probe, or ``None`` if credentials suffice."""
     ref = _spec_or_raise(name).health
+    return _resolve(ref) if ref else None
+
+
+def resolve_setup(name: str) -> Optional[Callable[[], bool]]:
+    """Resolve a broker's guided credential flow, or ``None`` when setup just
+    prompts for each credential."""
+    ref = _spec_or_raise(name).setup
     return _resolve(ref) if ref else None

@@ -593,12 +593,7 @@ class ChaseClient(BrowserBrokerClient):
 
             if not api_response or "error" in api_response:
                 error_msg = api_response.get("error", "Unknown") if api_response else "No response"
-                broker_event(
-                    f"Positions API failed for {account_id}: {error_msg}",
-                    level="warning",
-                    logger=logger,
-                )
-                return holdings
+                raise RuntimeError(f"Positions API failed for {account_id}: {error_msg}")
 
             for pos in api_response.get("positions", []):
                 try:
@@ -648,13 +643,7 @@ class ChaseClient(BrowserBrokerClient):
                     continue
 
         except Exception as e:
-            broker_event(
-                f"Error fetching holdings for account {account_id}: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
+            raise RuntimeError(f"Error fetching holdings for account {account_id}: {e}") from e
 
         return holdings
 
@@ -761,15 +750,6 @@ class ChaseClient(BrowserBrokerClient):
             broker_event(f"Trading on: {account_name} ({account_id})", logger=logger)
 
             try:
-                dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
-                if dry_run:
-                    broker_event(
-                        f"[DRY RUN] Would {side} {format_qty(qty)} shares of {ticker} ({order_type}) on {account_name}",
-                        logger=logger,
-                    )
-                    success_count += 1
-                    continue
-
                 # ── Step 2a: Prerequisite calls (establish server-side session) ─
                 violations_url = f"{CASH_VIOLATIONS_URL}?digital-account-identifier={account_id}"
                 await self._call_chase_api(violations_url, method="GET")

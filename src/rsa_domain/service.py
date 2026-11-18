@@ -18,20 +18,19 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from brokers.accounts import is_blind
 from brokers import holdings as holdings_reader
 from rsa_domain.dates import split_date_iso
 from rsa_domain.ledger import LedgerTrade, RsaStore
 from rsa_domain.ratio import SplitRatio, parse_ratio
 from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_recap
 from rsa_domain.signals import edgar, finra, nasdaq
-from rsa_domain.signals.edgar import SplitFiling
-from rsa_domain.signals.nasdaq import CalendarSignal
+from rsa_domain.model import CalendarSignal, SplitFiling
 from rsa_domain.sweep import (
     BrokerNotRegistered,
     HoldingsReader,
     SweepResult,
     SweepStatus,
-    is_blind_account,
     read_brokers,
     result_for_position,
     results_by_account,
@@ -115,7 +114,7 @@ async def expand_blind_legs(
     notes: list[str] = []
     for leg in legs:
         broker = leg.get("broker", "")
-        if not is_blind_account(leg.get("account_id")):
+        if not is_blind(leg.get("account_id")):
             expanded.append(leg)
             continue
         try:
@@ -130,7 +129,7 @@ async def expand_blind_legs(
         accounts = sorted(
             account
             for account in holdings_reader.quantity_by_account(holdings, ticker)
-            if not is_blind_account(account)
+            if not is_blind(account)
         )
         if len(accounts) < 2:
             if not accounts:

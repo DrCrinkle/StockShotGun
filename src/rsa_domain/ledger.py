@@ -3,9 +3,9 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 
-from rsa_domain.sweep import SweepStatus
+from rsa_domain import db
+from rsa_domain.model import SweepStatus
 
 
 @dataclass(frozen=True)
@@ -16,7 +16,7 @@ class LedgerPosition:
     id: int
     trade_id: int
     broker: str
-    account_id: str  # "" or "primary" when the broker fans out internally
+    account_id: str  # blind (accounts.is_blind) when the broker fans out internally
     pre_split_qty: int
     created_at: str
     status: str | None
@@ -53,57 +53,7 @@ class LedgerTrade:
 
 class RsaStore:
     def __init__(self, db_path: str) -> None:
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db_path)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self._init_schema()
-
-    def _init_schema(self) -> None:
-        self.conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS rsa_trades (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                split_ratio TEXT NOT NULL,
-                expected_split_date TEXT,
-                signal_id INTEGER,
-                notes TEXT,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS rsa_positions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                trade_id INTEGER NOT NULL REFERENCES rsa_trades(id),
-                broker TEXT NOT NULL,
-                account_id TEXT NOT NULL DEFAULT '',
-                pre_split_qty INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(trade_id, broker, account_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS sweep_state (
-                position_id INTEGER PRIMARY KEY REFERENCES rsa_positions(id),
-                status TEXT NOT NULL,
-                observed_qty REAL,
-                expected_post_qty INTEGER,
-                first_checked TEXT NOT NULL,
-                last_checked TEXT NOT NULL,
-                sold_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS sweep_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                position_id INTEGER NOT NULL REFERENCES rsa_positions(id),
-                observed_at TEXT NOT NULL,
-                status TEXT NOT NULL,
-                observed_qty REAL,
-                expected_post_qty INTEGER,
-                details TEXT
-            );
-            """
-        )
-        self.conn.commit()
+        self.conn = db.open_ledger(db_path)
 
     def create_trade(
         self,

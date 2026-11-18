@@ -1,7 +1,7 @@
 """Tradier broker integration."""
 
 import os
-from .base import http_client, api_cache, retry_operation, normalize_qty
+from .base import HttpStatusError, http_client, retry_operation, normalize_qty
 
 
 async def tradierTrade(session, side, qty, ticker, price):
@@ -20,7 +20,6 @@ async def tradierTrade(session, side, qty, ticker, price):
         return False
 
     success_count = 0
-    failure_count = 0
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -48,7 +47,6 @@ async def tradierTrade(session, side, qty, ticker, price):
 
             if response.status_code != 200:
                 print(f"Error placing order on account {account_id}: {response.text}")
-                failure_count += 1
             else:
                 action_str = "Bought" if side == "buy" else "Sold"
                 print(f"{action_str} {ticker} on Tradier account {account_id}")
@@ -57,7 +55,6 @@ async def tradierTrade(session, side, qty, ticker, price):
             print(
                 f"Error placing order for {ticker} on Tradier account {account_id}: {str(e)}"
             )
-            failure_count += 1
 
     return success_count > 0
 
@@ -70,36 +67,33 @@ async def tradierValidate(session, side, qty, ticker, price):
         (False, reason): Ticker not found
     """
 
-    try:
-        token = session.get("token")
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json",
-        }
-        response = await http_client.get(
-            "https://api.tradier.com/v1/markets/quotes",
-            params={"symbols": ticker},
-            headers=headers,
-        )
-        if response.status_code != 200:
-            return (False, f"Quote lookup failed (HTTP {response.status_code})")
+    token = session.get("token")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    response = await http_client.get(
+        "https://api.tradier.com/v1/markets/quotes",
+        params={"symbols": ticker},
+        headers=headers,
+    )
+    if response.status_code != 200:
+        return (False, f"Quote lookup failed (HTTP {response.status_code})")
 
-        data = response.json()
-        if not isinstance(data, dict):
-            return (False, "Invalid quote response")
+    data = response.json()
+    if not isinstance(data, dict):
+        return (False, "Invalid quote response")
 
-        # Tradier returns unmatched_symbols for unknown tickers
-        unmatched = data.get("quotes", {}).get("unmatched_symbols")
-        if unmatched:
-            return (False, "Ticker not found")
+    # Tradier returns unmatched_symbols for unknown tickers
+    unmatched = data.get("quotes", {}).get("unmatched_symbols")
+    if unmatched:
+        return (False, "Ticker not found")
 
-        quote = data.get("quotes", {}).get("quote")
-        if not quote:
-            return (False, "Ticker not found")
+    quote = data.get("quotes", {}).get("quote")
+    if not quote:
+        return (False, "Ticker not found")
 
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    return (True, "")
 
 
 async def tradierGetHoldings(session, ticker=None):
@@ -125,25 +119,24 @@ async def tradierGetHoldings(session, ticker=None):
         )
 
         if response.status_code != 200:
-            print(f"Error getting positions for account {account_id}: {response.text}")
-            continue
-
-        # Parse JSON response - Tradier sometimes returns strings or non-dict responses
+            raise RuntimeError(
+                f"Tradier positions for account {account_id}: HTTP "
+                f"{response.status_code}: {response.text[:200]}"
+            )
         try:
             data = response.json()
-            if not isinstance(data, dict):
-                print(
-                    f"Unexpected response format from Tradier for account {account_id}: {data}"
-                )
-                continue
-            positions = data.get("positions", {}).get("position", [])
-        except (ValueError, AttributeError) as e:
-            print(
-                f"Error parsing Tradier response for account {account_id}: {e}. Response: {response.text[:200]}"
+        except ValueError as e:
+            raise RuntimeError(
+                f"Tradier positions for account {account_id} are not JSON: {response.text[:200]}"
+            ) from e
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Tradier positions for account {account_id} have an unexpected shape: {str(data)[:200]}"
             )
-            continue
+        # An account with no positions comes back as {"positions": "null"}.
+        wrapper = data.get("positions")
+        positions = wrapper.get("position", []) if isinstance(wrapper, dict) else []
 
-        # Handle case where positions is None (no positions)
         if not positions:
             holdings_data[account_id] = []
             continue
@@ -198,14 +191,8 @@ async def tradierGetHoldings(session, ticker=None):
 
 
 async def get_tradier_session():
-    """Fetch the account ids for the access token (cached per token)."""
+    """Fetch the account ids for the access token."""
     token = os.getenv("TRADIER_ACCESS_TOKEN")
-    cache_key = f"tradier_profile_{token[:10]}"
-    cached_profile = api_cache.get(cache_key)
-    if cached_profile:
-        count = len(cached_profile.get("account_ids", []))
-        print(f"✓ Tradier credentials available ({count} account{'s' if count != 1 else ''}) [cached]")
-        return cached_profile
 
     async def _fetch_tradier_profile():
         response = await http_client.get(
@@ -213,10 +200,12 @@ async def get_tradier_session():
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         )
         if response.status_code != 200:
-            raise Exception(f"Failed to fetch profile: HTTP {response.status_code}")
+            raise HttpStatusError(
+                response.status_code, f"Failed to fetch profile: HTTP {response.status_code}"
+            )
         profile_data = response.json()
         if not isinstance(profile_data, dict):
-            raise Exception(f"Unexpected profile response format: {profile_data}")
+            raise RuntimeError(f"Unexpected profile response format: {profile_data}")
         accounts = profile_data.get("profile", {}).get("account", [])
         return {
             "token": token,
@@ -224,7 +213,6 @@ async def get_tradier_session():
         }
 
     session_data = await retry_operation(_fetch_tradier_profile)
-    api_cache.set(cache_key, session_data)
     count = len(session_data.get("account_ids", []))
     print(f"✓ Tradier credentials available ({count} account{'s' if count != 1 else ''})")
     return session_data

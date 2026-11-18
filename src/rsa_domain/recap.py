@@ -6,10 +6,11 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
-from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
-from rsa_domain.dates import next_on_or_after, parse_mmdd
+from rsa_domain import db
+from rsa_domain.dates import is_mmdd, next_on_or_after, parse_mmdd, to_mmdd
+from rsa_domain.model import CalendarSignal, SplitFiling
 from rsa_domain.ratio import find_ratio, parse_ratio
 
 # Broker nicknames used in chat recaps -> registry names (a test holds the
@@ -136,7 +137,7 @@ def parse_chat_recap(text: str) -> RecapParseResult:
 
         if line.startswith("-") and line.endswith("-"):
             header = line.strip("-").strip().lower()
-            if re.fullmatch(r"\d{2}/\d{2}", header):
+            if is_mmdd(header):
                 active_date = header
             else:
                 section = header
@@ -241,143 +242,9 @@ def _extract_brokers(detail: str) -> list[str]:
     return found
 
 
-class EdgarFilingLike(Protocol):
-    """Structural type for `signals.edgar.SplitFiling` (kept as a Protocol so
-    this module doesn't import the network-facing adapter)."""
-
-    accession: str
-    cik: str
-    company: str
-    form: str
-    file_date: str
-    items: tuple[str, ...]
-    url: str
-    raw: dict[str, Any]
-
-    @property
-    def ticker(self) -> str | None: ...
-
-
-class CalendarSignalLike(Protocol):
-    """Structural contract for calendar-signal ingestion. Deliberately a
-    local Protocol rather than an import from `signals` — the store must
-    not depend on source-adapter packages."""
-
-    ticker: str
-    ratio: str
-    effective_date: str | None
-    raw: dict[str, Any]
-
-
 class AutomationRecapStore:
     def __init__(self, db_path: str):
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db_path)
-        self.conn.row_factory = sqlite3.Row
-        self._init_schema()
-
-    def _init_schema(self) -> None:
-        self.conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS recap_snapshots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                recap_hash TEXT NOT NULL,
-                raw_text TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS stock_back_state (
-                ticker TEXT PRIMARY KEY,
-                detail_hash TEXT NOT NULL,
-                detail_text TEXT NOT NULL,
-                brokers_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS pending_sell_triggers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                brokers_json TEXT NOT NULL,
-                source_hash TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                executed_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS buy_signals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                target_date TEXT,
-                ratio TEXT,
-                round_num INTEGER,
-                notes TEXT,
-                signal_key TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                executed_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS research_signals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                target_date TEXT,
-                notes TEXT,
-                signal_key TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                promoted_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS tba_candidates (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                ratio TEXT,
-                notes TEXT,
-                signal_key TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                promoted_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS calendar_signals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                ratio TEXT NOT NULL,
-                effective_date TEXT,
-                source TEXT NOT NULL,
-                raw_json TEXT NOT NULL,
-                signal_key TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL,
-                dismissed_reason TEXT,
-                promoted_buy_signal_id INTEGER REFERENCES buy_signals(id),
-                first_seen TEXT NOT NULL,
-                last_seen TEXT NOT NULL
-            );
-
-            -- SEC filings that mention a reverse split (ADR 0008). Kept out
-            -- of calendar_signals: a fresh filing often has no ratio yet,
-            -- and calendar_signals.ratio is NOT NULL and part of its key.
-            CREATE TABLE IF NOT EXISTS edgar_leads (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                accession TEXT NOT NULL UNIQUE,
-                ticker TEXT,
-                cik TEXT NOT NULL,
-                company TEXT NOT NULL,
-                form TEXT NOT NULL,
-                file_date TEXT NOT NULL,
-                items TEXT NOT NULL,
-                url TEXT NOT NULL,
-                raw_json TEXT NOT NULL,
-                status TEXT NOT NULL,
-                dismissed_reason TEXT,
-                first_seen TEXT NOT NULL,
-                last_seen TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_edgar_leads_ticker ON edgar_leads(ticker);
-            """
-        )
-        self.conn.commit()
+        self.conn = db.open_signals(db_path)
 
     def _insert_new(self, sql: str, params: tuple[Any, ...]) -> bool:
         """Run an `INSERT ... ON CONFLICT(<unique key>) DO NOTHING`; True when
@@ -577,7 +444,7 @@ class AutomationRecapStore:
 
     def upsert_calendar_signals(
         self,
-        signals: list[CalendarSignalLike],
+        signals: list[CalendarSignal],
         source: str,
         now: datetime,
     ) -> dict[str, int]:
@@ -689,8 +556,7 @@ class AutomationRecapStore:
 
             target_mmdd = None
             if row["effective_date"]:
-                iso = datetime.strptime(row["effective_date"], "%Y-%m-%d")
-                target_mmdd = iso.strftime("%m/%d")
+                target_mmdd = to_mmdd(date.fromisoformat(row["effective_date"]))
 
             key = _line_hash(f"calendar_promote|{row['signal_key']}")
             cursor = self.conn.execute(
@@ -719,7 +585,7 @@ class AutomationRecapStore:
         return buy_id
 
     def upsert_edgar_leads(
-        self, filings: list[EdgarFilingLike], now: datetime
+        self, filings: list[SplitFiling], now: datetime
     ) -> dict[str, int]:
         """Idempotent ingest of SEC split filings, keyed on accession. New
         rows get status 'new'; existing rows (any status) only bump last_seen,

@@ -921,15 +921,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     )
                     continue
 
-                dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
-                if dry_run:
-                    broker_event(
-                        f"[DRY RUN] Would {side} {format_qty(qty)} shares of {ticker} on {account_name}",
-                        logger=logger,
-                    )
-                    success_count += 1
-                    continue
-
                 logger.debug("Submitting order")
                 await confirm_button.click()
                 await wait_for_ready_state(self._page)

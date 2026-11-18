@@ -15,6 +15,24 @@ from tastytrade.order import (
 from .base import retry_operation
 
 
+async def _build_order(session, side, qty, ticker, price) -> NewOrder:
+    """The one order Trade places and Validate dry-runs."""
+    symbol = await Equity.get(session, ticker)
+    action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
+    leg = symbol.build_leg(Decimal(qty), action)
+    # TastyTrade signs a limit price by cash flow: negative to pay, positive
+    # to receive.
+    price_value = None
+    if price:
+        price_value = Decimal(f"-{price}") if side == "buy" else Decimal(f"{price}")
+    return NewOrder(
+        time_in_force=OrderTimeInForce.DAY,
+        order_type=OrderType.LIMIT if price else OrderType.MARKET,
+        legs=[leg],
+        price=price_value,
+    )
+
+
 async def tastyTrade(session, side, qty, ticker, price):
     """Execute a trade on TastyTrade.
 
@@ -24,28 +42,10 @@ async def tastyTrade(session, side, qty, ticker, price):
     """
 
     success_count = 0
-    failure_count = 0
 
     try:
         accounts = await Account.get(session)
-        symbol = await Equity.get(session, ticker)
-        action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
-
-        leg = symbol.build_leg(Decimal(qty), action)
-        order_type = OrderType.LIMIT if price else OrderType.MARKET
-        price_value = (
-            Decimal(f"-{price}")
-            if price and side == "buy"
-            else Decimal(f"{price}")
-            if price
-            else None
-        )
-        order = NewOrder(
-            time_in_force=OrderTimeInForce.DAY,
-            order_type=order_type,
-            legs=[leg],
-            price=price_value,
-        )
+        order = await _build_order(session, side, qty, ticker, price)
 
         for account in accounts:
             try:
@@ -64,12 +64,10 @@ async def tastyTrade(session, side, qty, ticker, price):
                     print(
                         f"Order for {ticker} on TastyTrade account {account.account_number} has status: {order_status}"
                     )
-                    failure_count += 1
             except Exception as e:
                 print(
                     f"Error placing order for {ticker} on TastyTrade account {account.account_number}: {str(e)}"
                 )
-                failure_count += 1
     except Exception as e:
         print(f"Error trading {ticker} on TastyTrade: {str(e)}")
         traceback.print_exc()
@@ -86,33 +84,13 @@ async def tastyValidate(session, side, qty, ticker, price):
         (False, reason): Order would fail
     """
 
-    try:
-        accounts = await Account.get(session)
-        if not accounts:
-            return (False, "No accounts found")
+    accounts = await Account.get(session)
+    if not accounts:
+        return (False, "No accounts found")
 
-        symbol = await Equity.get(session, ticker)
-        action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
-        leg = symbol.build_leg(Decimal(qty), action)
-        order_type = OrderType.LIMIT if price else OrderType.MARKET
-        price_value = (
-            Decimal(f"-{price}")
-            if price and side == "buy"
-            else Decimal(f"{price}")
-            if price
-            else None
-        )
-        order = NewOrder(
-            time_in_force=OrderTimeInForce.DAY,
-            order_type=order_type,
-            legs=[leg],
-            price=price_value,
-        )
-
-        await accounts[0].place_order(session, order, dry_run=True)
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    order = await _build_order(session, side, qty, ticker, price)
+    await accounts[0].place_order(session, order, dry_run=True)
+    return (True, "")
 
 
 async def tastyGetHoldings(session, ticker=None):

@@ -16,11 +16,12 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
 import httpx
+
+from rsa_domain.model import SplitFiling
 
 EDGAR_FTS_URL = "https://efts.sec.gov/LATEST/search-index"
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -55,24 +56,6 @@ USER_AGENT_ENV = "SEC_USER_AGENT"
 _DISPLAY_RE = re.compile(
     r"^(?P<company>.*?)\s*(?:\((?P<tickers>[^()]*)\)\s*)?\(CIK\s*(?P<cik>\d+)\)\s*$"
 )
-
-
-@dataclass(frozen=True)
-class SplitFiling:
-    accession: str  # e.g. "0001213900-26-105209"
-    cik: str  # 10-digit, zero-padded
-    company: str
-    tickers: tuple[str, ...]  # may be empty: not every filer has a symbol
-    form: str
-    file_date: str  # ISO YYYY-MM-DD
-    items: tuple[str, ...]  # 8-K item codes, e.g. ("3.03", "5.03")
-    url: str  # the first document of the filing seen in the results
-    raw: dict[str, Any] = field(compare=False)
-
-    @property
-    def ticker(self) -> str | None:
-        """Primary ticker: EDGAR lists the common stock first."""
-        return self.tickers[0] if self.tickers else None
 
 
 def user_agent() -> str:

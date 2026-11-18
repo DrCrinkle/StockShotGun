@@ -11,7 +11,10 @@ from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
 
+from brokers.accounts import is_blind
 from brokers import holdings as holdings_reader
+from brokers.errors import BrokerLoginFailed
+from rsa_domain.model import SweepStatus
 from rsa_domain.ratio import SplitRatio
 
 
@@ -20,16 +23,6 @@ class HoldingsOutcome(StrEnum):
     NO_CREDENTIALS = "no_creds"
     AUTH_FAILURE = "auth_fail"
     QUERY_ERROR = "query_error"
-
-
-class SweepStatus(StrEnum):
-    AWAITING_SPLIT = "awaiting_split"
-    PROCESSING = "processing"
-    FRACTIONAL_PENDING = "fractional_pending"
-    SHARE_ARRIVED = "share_arrived"
-    AMBIGUOUS = "ambiguous"
-    SKIPPED = "skipped"
-    ERROR = "error"
 
 
 @dataclass(frozen=True)
@@ -115,16 +108,6 @@ def profile_for(broker: str) -> BrokerSplitProfile:
     return BROKER_PROFILES.get(broker, UNKNOWN_PROFILE)
 
 
-# A position recorded under one of these ids belongs to a broker that fans an
-# order out across its accounts itself, so its holding is every account's.
-# "primary" is the execution layer's placeholder for "no account chosen".
-BLIND_ACCOUNT_IDS = frozenset({"", "primary"})
-
-
-def is_blind_account(account_id: str | None) -> bool:
-    return (account_id or "").strip().lower() in BLIND_ACCOUNT_IDS
-
-
 # Reads one broker's holdings of one symbol: `{account_id: [position, ...]}`,
 # None when the broker has no session (not configured), raising when the read
 # failed and `BrokerNotRegistered` when the surface runs no such broker. The
@@ -190,16 +173,9 @@ def classify_holding(
 
 
 def status_summary(results: list[SweepResult]) -> dict[str, int]:
-    summary = {
-        "total_brokers_checked": len({result.broker for result in results}),
-        "share_arrived": 0,
-        "processing": 0,
-        "fractional_pending": 0,
-        "awaiting_split": 0,
-        "ambiguous": 0,
-        "skipped": 0,
-        "error": 0,
-    }
+    """How many results landed in each status, plus how many brokers."""
+    summary = {"total_brokers_checked": len({result.broker for result in results})}
+    summary.update({status.value: 0 for status in SweepStatus})
     for result in results:
         summary[result.status.value] += 1
     return summary
@@ -281,6 +257,8 @@ async def _read_broker(
 
 
 def _failure_outcome(exc: Exception) -> HoldingsOutcome:
+    if isinstance(exc, BrokerLoginFailed):
+        return HoldingsOutcome.AUTH_FAILURE
     message = str(exc).lower()
     auth_markers = ("auth", "login", "credential", "unauthorized", "forbidden")
     if any(marker in message for marker in auth_markers):
@@ -322,7 +300,7 @@ def result_for_position(
     if reading.outcome == HoldingsOutcome.SUCCESS:
         observed = (
             sum(reading.held.values())
-            if is_blind_account(account_id)
+            if is_blind(account_id)
             else reading.held.get(account_id, 0.0)
         )
     return _result(

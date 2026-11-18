@@ -322,7 +322,8 @@ class BrowserBrokerClient:
     life of the logged-in browser and is dropped with it.
     """
 
-    # The whole order, including any login a human must complete first.
+    # The order itself. The login runs before the clock starts: it can wait
+    # minutes on a human (CAPTCHA, MFA), which says nothing about the order.
     TRADE_TIMEOUT_S = 120
 
     def __init__(self, username: str, password: str, headless: bool = True):
@@ -360,6 +361,7 @@ class BrowserBrokerClient:
         # One browser can drive one order at a time. The lock is taken outside
         # the timeout so queued orders do not time out while they wait.
         async with self._trade_lock:
+            await self._ensure_authenticated()
             return await asyncio.wait_for(
                 self._trade_impl(side, qty, ticker, price), timeout=self.TRADE_TIMEOUT_S
             )

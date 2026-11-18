@@ -7,10 +7,30 @@ from datetime import date, datetime
 
 import pytest
 
-from rsa_domain.dates import in_year, next_on_or_after, parse_mmdd, split_date_iso
+from rsa_domain.dates import (
+    in_year,
+    is_mmdd,
+    next_on_or_after,
+    parse_mmdd,
+    split_date_iso,
+    to_mmdd,
+)
 from rsa_domain.recap import AutomationRecapStore
 
 AUG_28 = date(2026, 8, 28)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [("08/28", True), ("12/31", True), ("8/5", False), ("2026-08-28", False), ("08/28 ", False)],
+)
+def test_is_mmdd_accepts_only_the_stored_two_digit_form(text, expected):
+    assert is_mmdd(text) is expected
+
+
+def test_to_mmdd_writes_what_is_mmdd_reads():
+    assert to_mmdd(date(2026, 1, 5)) == "01/05"
+    assert is_mmdd(to_mmdd(date(2026, 1, 5)))
 
 
 @pytest.mark.parametrize(
