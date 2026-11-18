@@ -13,6 +13,7 @@ from collections.abc import Callable, Hashable
 import interaction
 import settings
 from brokers import registry, session_manager
+from execution.in_process import BrokerUnavailable, load_broker
 from orders.shared_engine import get_engine, init_live_sessions, shutdown_sessions
 from orders.submission import Order, OrderRefused, submit_orders
 from tui import broker_status
@@ -25,14 +26,15 @@ from tui.widgets import EditWithCallback, ResponseBox
 
 def redirect_broker_sdk_outputs(stream) -> list[Callable[[], None]]:
     """Point every enabled broker SDK that prints to a stream of its own at
-    `stream`; returns the calls that put each one back. A broker whose SDK
-    is not installed is left out, as the engine leaves it out of orders."""
+    `stream`; returns the calls that put each one back. A broker that fails
+    to load, however its import fails, is left out: the engine decides that
+    through the same `load_broker`, holds it unavailable, and never runs its
+    SDK, so there is no output of its to redirect."""
     restores = []
-    for name in registry.enabled_names():
-        try:
-            redirect = registry.resolve_redirect_output(name)
-        except ImportError:
+    for spec in registry.enabled_specs():
+        if isinstance(load_broker(spec), BrokerUnavailable):
             continue
+        redirect = registry.resolve_redirect_output(spec.name)
         if redirect is not None:
             restores.append(redirect(stream))
     return restores
