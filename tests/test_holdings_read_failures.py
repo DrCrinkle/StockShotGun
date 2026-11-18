@@ -77,13 +77,15 @@ def test_public_raises_when_an_account_401s_and_no_fresh_token_is_had(monkeypatc
     async def fake_get(url, headers=None):
         return _Response(401, text="expired")
 
-    tokens = iter(["cached", None])
+    async def cached(session):
+        return "cached"
 
-    async def refresh(session):
-        return next(tokens)
+    async def no_fresh_token(session):
+        return None
 
     monkeypatch.setattr(public.http_client, "get", fake_get)
-    monkeypatch.setattr(public, "_refresh_token_if_needed", refresh)
+    monkeypatch.setattr(public, "_refresh_token_if_needed", cached)
+    monkeypatch.setattr(public, "_fresh_token", no_fresh_token)
     session = {"access_token": "cached", "account_ids": ["P1"]}
     with pytest.raises(RuntimeError, match="P1"):
         asyncio.run(public.publicGetHoldings(session))

@@ -473,6 +473,17 @@ async def _sofi_authenticate(session_info):
         await stop_browser(browser)
 
 
+# SoFi answers these when it no longer accepts the session cookies.
+_AUTH_REJECTED_STATUSES = (401, 403)
+
+
+def _forget_cookies_if_rejected(session_info, status_code):
+    """Drop the cached cookies after SoFi refuses them, so the next call logs
+    in again instead of reusing a dead session. Nothing is resent here."""
+    if status_code in _AUTH_REJECTED_STATUSES:
+        session_info.pop("_cached_cookies", None)
+
+
 async def _sofi_get_cookies(session_info):
     """Get SoFi cookies, authenticating if necessary. Caches in session."""
     cached = session_info.get("_cached_cookies")
@@ -509,7 +520,7 @@ async def _sofi_get_stock_price(symbol):
         return None
 
 
-async def _sofi_get_funded_accounts(cookies):
+async def _sofi_get_funded_accounts(session_info, cookies):
     """Get list of funded SoFi accounts."""
     try:
         url = (
@@ -526,6 +537,7 @@ async def _sofi_get_funded_accounts(cookies):
         if response.status_code == 200:
             return response.json()
 
+        _forget_cookies_if_rejected(session_info, response.status_code)
         print("Failed to fetch SoFi funded accounts")
         return None
     except Exception as e:
@@ -550,7 +562,7 @@ def _sofi_order_succeeded(result):
 
 
 async def _sofi_place_order(
-    symbol, quantity, limit_price, account_id, order_type, cookies, csrf_token
+    session_info, symbol, quantity, limit_price, account_id, order_type, cookies, csrf_token
 ):
     """Place a limit or market order on SoFi.
 
@@ -587,6 +599,7 @@ async def _sofi_place_order(
             if _sofi_order_succeeded(result):
                 return (True, None)
 
+        _forget_cookies_if_rejected(session_info, response.status_code)
         error_text = response.text
         print(f"Failed to place SoFi order for {symbol}: {error_text}")
         return (False, error_text)
@@ -642,7 +655,7 @@ async def sofiTrade(session, side, qty, ticker, price):
             else:
                 price = round(stock_price - 0.01, 2)
 
-        accounts = await _sofi_get_funded_accounts(cookies)
+        accounts = await _sofi_get_funded_accounts(session, cookies)
         if not accounts:
             print("No funded SoFi accounts found")
             return False
@@ -665,7 +678,7 @@ async def sofiTrade(session, side, qty, ticker, price):
                     continue
 
             ok, error_text = await _sofi_place_order(
-                ticker, qty, price, account_id, order_type, cookies, csrf_token
+                session, ticker, qty, price, account_id, order_type, cookies, csrf_token
             )
 
             if ok:
@@ -709,6 +722,7 @@ async def sofiGetHoldings(session, ticker=None):
         )
 
         if accounts_response.status_code != 200:
+            _forget_cookies_if_rejected(session, accounts_response.status_code)
             raise RuntimeError(f"Failed to fetch SoFi account information (status {accounts_response.status_code})")
 
         accounts_data = accounts_response.json()
@@ -728,6 +742,7 @@ async def sofiGetHoldings(session, ticker=None):
             )
 
             if holdings_response.status_code != 200:
+                _forget_cookies_if_rejected(session, holdings_response.status_code)
                 raise RuntimeError(
                     f"SoFi holdings for account {account_number}: HTTP "
                     f"{holdings_response.status_code}"
