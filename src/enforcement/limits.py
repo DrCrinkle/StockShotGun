@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import settings
 
 from enforcement.audit_log import AuditLog
 from enforcement.errors import DailyLimitExceeded, PerOrderLimitExceeded
@@ -10,22 +10,12 @@ DEFAULT_MAX_ORDER_USD = 500.0
 DEFAULT_MAX_DAILY_USD = 2000.0
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
 def per_order_limit() -> float:
-    return _env_float("SSG_MAX_ORDER_USD", DEFAULT_MAX_ORDER_USD)
+    return settings.env_number("SSG_MAX_ORDER_USD", DEFAULT_MAX_ORDER_USD)
 
 
 def per_day_limit() -> float:
-    return _env_float("SSG_MAX_DAILY_USD", DEFAULT_MAX_DAILY_USD)
+    return settings.env_number("SSG_MAX_DAILY_USD", DEFAULT_MAX_DAILY_USD)
 
 
 def leg_usd(qty: float, price: float | None, ref_price: float | None = None) -> float | None:

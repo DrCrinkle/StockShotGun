@@ -63,3 +63,15 @@ def state_dir() -> Path:
 def mcp_log_dir() -> Path:
     """Per-day structured tool-call logs (`SSG_MCP_LOG_DIR`)."""
     return _anchored(os.getenv("SSG_MCP_LOG_DIR", str(LOGS_DIR)))
+
+
+def env_number(name: str, default: float | int) -> float | int:
+    """A numeric setting: unset, blank or malformed falls back to `default`,
+    and the result has `default`'s type."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return type(default)(raw)
+    except ValueError:
+        return default

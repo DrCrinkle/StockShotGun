@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import settings
 import threading
 import time
 from dataclasses import dataclass
@@ -9,26 +9,6 @@ from enforcement.errors import CircuitOpen
 
 DEFAULT_CONSECUTIVE_ERROR_THRESHOLD = 3
 DEFAULT_COOLDOWN_SECONDS = 600.0
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
 
 
 @dataclass
@@ -41,8 +21,8 @@ class _BrokerState:
 class CircuitBreaker:
     """Per-broker consecutive-error counter with cooldown.
 
-    State is in-process. Each per-broker MCP owns its own instance; the
-    router never sees the underlying state. Globally an additional session
+    State is in-process and shared by every leg the engine dispatches; a
+    per-broker MCP process run on its own owns its own instance. A session
     drawdown gate (ISC-43) is enforced elsewhere — this class only handles
     per-broker error streaks.
     """
@@ -52,11 +32,15 @@ class CircuitBreaker:
         threshold: int | None = None,
         cooldown_seconds: float | None = None,
     ):
-        self.threshold = threshold or _env_int(
-            "SSG_CIRCUIT_THRESHOLD", DEFAULT_CONSECUTIVE_ERROR_THRESHOLD
+        self.threshold = (
+            threshold
+            if threshold is not None
+            else settings.env_number("SSG_CIRCUIT_THRESHOLD", DEFAULT_CONSECUTIVE_ERROR_THRESHOLD)
         )
-        self.cooldown = cooldown_seconds or _env_float(
-            "SSG_CIRCUIT_COOLDOWN_S", DEFAULT_COOLDOWN_SECONDS
+        self.cooldown = (
+            cooldown_seconds
+            if cooldown_seconds is not None
+            else settings.env_number("SSG_CIRCUIT_COOLDOWN_S", DEFAULT_COOLDOWN_SECONDS)
         )
         self._lock = threading.Lock()
         self._states: dict[str, _BrokerState] = {}
