@@ -26,10 +26,6 @@ from enforcement import GateError
 BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def _ctx(**over):
     base = dict(output_format="json", mock_brokers=False, dry_run=False)
     base.update(over)
@@ -44,7 +40,7 @@ def _batch(tmp_path, orders, engine, context=None, broker=None):
     path = tmp_path / "batch.json"
     path.write_text(json.dumps({"orders": orders}), encoding="utf-8")
     args = SimpleNamespace(action="buy", from_file=str(path), broker=broker)
-    return _run(
+    return asyncio.run(
         _run_batch_from_file(
             args,
             parser=None,

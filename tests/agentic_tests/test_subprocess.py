@@ -18,10 +18,6 @@ import os
 from agentic._subprocess import SubprocessBrokerProxy
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def test_subprocess_proxy_health_check():
     """`SubprocessBrokerProxy` spawns the broker MCP and returns its health dict."""
 
@@ -37,4 +33,4 @@ def test_subprocess_proxy_health_check():
             accounts = await proxy.list_accounts_at_broker()
             assert accounts == ["primary"]
 
-    _run(_check())
+    asyncio.run(_check())

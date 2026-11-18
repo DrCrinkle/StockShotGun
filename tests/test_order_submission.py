@@ -30,10 +30,6 @@ from execution.engine import ExecutionEngine
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def _order(ticker, brokers=("Public",), action="buy", **over):
     return Order(action=action, quantity=1, ticker=ticker, price=None, brokers=tuple(brokers), **over)
 
@@ -44,7 +40,7 @@ def _submit(orders, engine, *, messages=None, stop=True, dry_run=False, on_execu
         if initialized is not None:
             initialized.append((list(brokers), list(engine.call_order)))
 
-    return _run(
+    return asyncio.run(
         submit_orders(
             orders,
             engine=engine,

@@ -29,10 +29,6 @@ from rsa_domain.recap import AutomationRecapStore
 BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def _ctx(**over):
     base = dict(output_format="json", mock_brokers=False, dry_run=False)
     base.update(over)
@@ -95,7 +91,7 @@ def _automate(recap_file, db, engine, context=None, broker=("Public",), default_
         default_qty=default_qty,
         broker=list(broker) if broker else None,
     )
-    return _run(
+    return asyncio.run(
         _run_automate_from_recap(
             args,
             parser=None,

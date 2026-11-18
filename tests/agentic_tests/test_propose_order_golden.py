@@ -34,10 +34,6 @@ from enforcement import BrokerAccount
 from harness import make_core
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
     async def fake_trade(side, qty, ticker, price):
         return True
@@ -103,7 +99,7 @@ def capture_gate(monkeypatch, engine: ExecutionEngine):
 def test_propose_order_intent_uses_real_discovered_accounts(
     engine: ExecutionEngine, capture_gate: dict
 ):
-    out = _run(
+    out = asyncio.run(
         engine.propose_order(
             ticker="XYZ",
             qty=3,
@@ -133,7 +129,7 @@ def test_propose_order_intent_uses_real_discovered_accounts(
 
 
 def test_propose_order_binds_dry_run_from_caller(engine: ExecutionEngine, capture_gate: dict):
-    _run(
+    asyncio.run(
         engine.propose_order(
             ticker="XYZ",
             qty=1,
@@ -151,7 +147,7 @@ def test_propose_order_binds_dry_run_from_caller(engine: ExecutionEngine, captur
 def test_propose_order_ref_price_defaults_to_zero_for_market_orders(
     engine: ExecutionEngine, capture_gate: dict
 ):
-    _run(
+    asyncio.run(
         engine.propose_order(
             ticker="ABC",
             qty=1,

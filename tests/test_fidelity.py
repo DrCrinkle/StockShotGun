@@ -56,13 +56,6 @@ BOUNCE_URL = (
 POSITIONS_PAGE_URL = "https://digital.fidelity.com/ftgw/digital/portfolio/positions"
 
 
-def _run(coro: Any) -> Any:
-    """Drive a coroutine to completion."""
-    if asyncio.iscoroutine(coro):
-        return asyncio.run(coro)
-    return coro
-
-
 # --- Fake HTTP layer --------------------------------------------------------
 
 
@@ -407,7 +400,7 @@ class TestEscalationLadder:
         """The hot path every CLI, TUI and MCP call takes touches no browser."""
         http = fake_http(_ok_positions)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")())
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
 
         assert holdings, "L0 success must return holdings"
         assert no_browser.constructed == 0, "L0 is curl_cffi only"
@@ -417,7 +410,7 @@ class TestEscalationLadder:
         """The 10-key body is not derivable; it only ever comes from an L1 catch."""
         http = fake_http(_ok_positions)
 
-        _run(registry.resolve_holdings("Fidelity")())
+        asyncio.run(registry.resolve_holdings("Fidelity")())
 
         call = http.posts_to("positions")[0]
         assert call[2]["data"] == POSITIONS_BODY.encode("utf-8")
@@ -451,7 +444,7 @@ class TestEscalationLadder:
 
         monkeypatch.setattr(fidelity.FidelitySession, "harvest", fake_harvest)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")())
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
 
         assert len(harvests) == 1, "a 403 must trigger exactly one L1 re-harvest"
         assert harvests == [True], "L1 is headless; it uses no credentials"
@@ -483,7 +476,7 @@ class TestEscalationLadder:
         monkeypatch.setattr(fidelity.FidelitySession, "harvest", fake_harvest)
 
         with pytest.raises(fidelity.FidelityAuthRequired):
-            _run(registry.resolve_holdings("Fidelity")())
+            asyncio.run(registry.resolve_holdings("Fidelity")())
 
         assert len(harvests) == 1, "one harvest, not one per attempt"
         assert len(http.posts_to("positions")) == 2, "two attempts total, then stop"
@@ -508,7 +501,7 @@ class TestEscalationLadder:
         fake_http(handler)
 
         with pytest.raises(fidelity.FidelityAuthRequired) as excinfo:
-            _run(registry.resolve_holdings("Fidelity")())
+            asyncio.run(registry.resolve_holdings("Fidelity")())
 
         message = str(excinfo.value)
         assert "fidelity-login" in message, (
@@ -535,7 +528,7 @@ class TestEscalationLadder:
         fake_http(handler)
 
         with pytest.raises(fidelity.FidelityAuthRequired):
-            _run(registry.resolve_holdings("Fidelity")())
+            asyncio.run(registry.resolve_holdings("Fidelity")())
 
         assert no_browser.constructed == 1, (
             f"{no_browser.constructed} browser launches on a dead jar — the L1 "
@@ -560,7 +553,7 @@ class TestEscalationLadder:
         fake_http(handler)
 
         with pytest.raises(fidelity.FidelityAuthRequired):
-            _run(registry.resolve_holdings("Fidelity")())
+            asyncio.run(registry.resolve_holdings("Fidelity")())
         assert no_browser.constructed == 1, "the bounce bought one L1 re-harvest"
 
     def test_holdings_raise_rather_than_return_empty_when_the_session_is_dead(
@@ -576,7 +569,7 @@ class TestEscalationLadder:
         fake_http(handler)
 
         with pytest.raises(fidelity.FidelityError):
-            result = _run(registry.resolve_holdings("Fidelity")())
+            result = asyncio.run(registry.resolve_holdings("Fidelity")())
             pytest.fail(
                 f"expected a raise; got {result!r}, which the sweep would read "
                 "as 'the shares are gone'"
@@ -597,7 +590,7 @@ class TestPlaceOrderBody:
     ):
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")(side, 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")(side, 1, "AAPL", None))
 
         details = _place_order_details(http)
         assert details, f"a {side} must issue a placeOrder"
@@ -611,7 +604,7 @@ class TestPlaceOrderBody:
     def test_market_order_leaves_limit_price_null(self, fake_http, seeded_session):
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         leg = _place_order_details(http)[0]
         assert leg["priceTypeCode"] == "M"
@@ -625,7 +618,7 @@ class TestPlaceOrderBody:
     ):
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", 12.34))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", 12.34))
 
         leg = _place_order_details(http)[0]
         assert leg["priceTypeCode"] == "L", "a priced order is not a market order"
@@ -637,7 +630,7 @@ class TestPlaceOrderBody:
     ):
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         leg = _place_order_details(http)[0]
         assert leg["qtyTypeCode"] == "S", "quantity is in shares"
@@ -661,7 +654,7 @@ class TestPlaceOrderBody:
         """
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")("buy", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("buy", 1, "AAPL", None))
 
         accounts = [leg["acctNum"] for leg in _place_order_details(http)]
         assert len(accounts) == 1, (
@@ -676,7 +669,7 @@ class TestPlaceOrderBody:
         """AAPL sits in one account only; selling into the other is a rejection."""
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         accounts = [leg["acctNum"] for leg in _place_order_details(http)]
         assert accounts == ["X11111111"], (
@@ -697,7 +690,7 @@ class TestConfNumDiscipline:
     ):
         http = fake_http(_trade_handler())
 
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         conf = _place_order_details(http)[0]["confNum"]
         assert isinstance(conf, str)
@@ -725,7 +718,7 @@ class TestConfNumDiscipline:
             return _trade_handler()(method, url, kwargs)
 
         http = fake_http(handler)
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         legs = _place_order_details(http)
         assert len(legs) == 1
@@ -746,7 +739,7 @@ class TestConfNumDiscipline:
             return _trade_handler()(method, url, kwargs)
 
         http = fake_http(handler)
-        ok = _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        ok = asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
         assert ok is False
         assert not http.posts_to("placeOrder"), (
             "a rejected preview must not be followed by a live placeOrder"
@@ -791,7 +784,7 @@ class TestConfNumDiscipline:
 
         http = fake_http(handler)
 
-        _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         legs = _place_order_details(http)
         assert len(legs) == 1, (
@@ -825,7 +818,7 @@ class TestConfNumDiscipline:
 
         # Selling AAPL targets exactly one account, so one leg == one POST.
         with pytest.raises(fidelity.FidelityOrderAmbiguous) as excinfo:
-            _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+            asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         assert len(attempts) == 1, (
             f"placeOrder was attempted {len(attempts)} times after a timeout — "
@@ -854,7 +847,7 @@ class TestConfNumDiscipline:
         fake_http(handler)
 
         with pytest.raises(fidelity.FidelityOrderAmbiguous) as excinfo:
-            _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+            asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         assert sent, "the order was actually sent"
         assert sent[0]["confNum"] in str(excinfo.value), (
@@ -878,7 +871,7 @@ class TestConfNumDiscipline:
 
         fake_http(handler)
 
-        result = _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        result = asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
         assert len(attempts) == 1, "a rejection is not a reason to resend"
         assert result is False, "no leg confirmed, and the outcome is known"
@@ -899,7 +892,7 @@ class TestHoldingsParsing:
     def test_only_position_rows_are_returned(self, fake_http, seeded_session):
         fake_http(_ok_positions)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")())
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
         symbols = {row["symbol"] for row in _all_positions(holdings)}
 
         assert symbols == {"AAPL", "TSLA"}, (
@@ -912,7 +905,7 @@ class TestHoldingsParsing:
         """Called out on its own because selling it is a real, harmful action."""
         fake_http(_ok_positions)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")())
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
 
         assert "SPAXX" not in {row["symbol"] for row in _all_positions(holdings)}
 
@@ -921,7 +914,7 @@ class TestHoldingsParsing:
     ):
         fake_http(_ok_positions)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")())
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
 
         assert sorted(holdings) == sorted(ACCOUNTS)
         assert [r["symbol"] for r in holdings["X11111111"]] == ["AAPL"]
@@ -934,7 +927,7 @@ class TestHoldingsParsing:
         top-level keys on a POSITION row, and each maps to one normalised field."""
         fake_http(_ok_positions)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")())
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
         aapl = holdings["X11111111"][0]  # actNum -> key
 
         assert aapl["symbol"] == "AAPL"  # sym
@@ -966,14 +959,14 @@ class TestHoldingsParsing:
 
         fake_http(handler)
 
-        rows = _all_positions(_run(registry.resolve_holdings("Fidelity")()))
+        rows = _all_positions(asyncio.run(registry.resolve_holdings("Fidelity")()))
         assert [r["symbol"] for r in rows] == ["AAPL"]
         assert rows[0]["quantity"] == pytest.approx(3.0)
 
     def test_ticker_filter_narrows_to_one_symbol(self, fake_http, seeded_session):
         fake_http(_ok_positions)
 
-        holdings = _run(registry.resolve_holdings("Fidelity")("AAPL"))
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")("AAPL"))
         symbols = {row["symbol"] for row in _all_positions(holdings)}
 
         assert symbols == {"AAPL"}
@@ -994,7 +987,7 @@ class TestHoldingsParsing:
         fake_http(handler)
 
         with pytest.raises(fidelity.FidelityError):
-            _run(registry.resolve_holdings("Fidelity")())
+            asyncio.run(registry.resolve_holdings("Fidelity")())
 
 
 class TestLiveWireFormat:
@@ -1022,7 +1015,7 @@ class TestLiveWireFormat:
 
     def _holdings(self, fake_http, seeded_session, row):
         fake_http(lambda method, url, kwargs: FakeResponse(200, self._payload(row)))
-        return _run(registry.resolve_holdings("Fidelity")())["X1"][0]
+        return asyncio.run(registry.resolve_holdings("Fidelity")())["X1"][0]
 
     def test_symbol_is_read_from_the_sym_dict_not_stringified(
         self, fake_http, seeded_session
@@ -1105,7 +1098,7 @@ class TestRealRejectionContract:
 
     def _sell(self, fake_http, place_response):
         http = fake_http(_trade_handler(place_response))
-        return http, _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        return http, asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
     def test_a_200_rejection_is_reported_as_failure_not_success(
         self, fake_http, seeded_session
@@ -1159,7 +1152,7 @@ class TestOrderStatusConfirmation:
 
     def test_a_placed_order_is_confirmed_by_conf_num(self, fake_http, seeded_session):
         http = fake_http(self._handler(self.STATUS_OK))
-        ok = _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+        ok = asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
         assert ok is True
         assert http.posts_to("orderStatus"), (
             "a success claim must be re-read against Fidelity, not inferred from HTTP 200"
@@ -1168,7 +1161,7 @@ class TestOrderStatusConfirmation:
     def test_an_unfindable_order_is_ambiguous_not_success(self, fake_http, seeded_session):
         fake_http(self._handler(self.STATUS_MISSING))
         with pytest.raises(fidelity.FidelityOrderAmbiguous):
-            _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+            asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
 
     def test_a_status_read_failure_does_not_invent_an_order_failure(
         self, fake_http, seeded_session
@@ -1179,7 +1172,7 @@ class TestOrderStatusConfirmation:
                 raise TimeoutError("status read died")
             return _trade_handler()(method, url, kwargs)
         fake_http(handler)
-        assert _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None)) is True
+        assert asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None)) is True
 
 
 def test_a_positions_reharvest_keeps_the_trade_token(tmp_path):

@@ -33,13 +33,9 @@ def engine(tmp_path: Path) -> ExecutionEngine:
     )
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def test_no_validate_fn_passes_through(engine: ExecutionEngine):
     engine.validators = {}
-    validated, skipped = _run(
+    validated, skipped = asyncio.run(
         engine.validate_targets(
             selected_brokers=["Alpha", "Beta"],
             action="buy",
@@ -64,7 +60,7 @@ def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
 
     engine.validators = {"Good": ok, "NoCreds": no_creds, "Bad": reject}
 
-    validated, skipped = _run(
+    validated, skipped = asyncio.run(
         engine.validate_targets(
             selected_brokers=["Good", "NoCreds", "Bad"],
             action="buy",
@@ -83,7 +79,7 @@ def test_exception_is_skipped_with_message(engine: ExecutionEngine):
 
     engine.validators = {"Boom": boom}
 
-    validated, skipped = _run(
+    validated, skipped = asyncio.run(
         engine.validate_targets(
             selected_brokers=["Boom"],
             action="buy",
@@ -108,7 +104,7 @@ def test_timeout_is_skipped(engine: ExecutionEngine):
 
     engine.validators = {"Slow": slow}
 
-    validated, skipped = _run(
+    validated, skipped = asyncio.run(
         engine.validate_targets(
             selected_brokers=["Slow"],
             action="buy",
@@ -146,7 +142,7 @@ def test_validations_run_concurrently(engine: ExecutionEngine):
             price=None,
         )
 
-    validated, skipped = _run(build_and_run())
+    validated, skipped = asyncio.run(build_and_run())
     assert set(validated) == {"A", "B"}
     assert skipped == []
 

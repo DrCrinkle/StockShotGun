@@ -27,10 +27,6 @@ from execution.engine import AccountTargetError
 from harness import make_core
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
 def _ctx(**over):
     base = dict(output_format="json", mock_brokers=False, dry_run=False)
     base.update(over)
@@ -52,7 +48,7 @@ def _brokerage(engine: FakeEngine, initialized: list | None = None) -> Brokerage
 
 
 def _trade(args, context, engine: FakeEngine):
-    return _run(run_trade(args, parser=None, context=context, brokerage=_brokerage(engine)))
+    return asyncio.run(run_trade(args, parser=None, context=context, brokerage=_brokerage(engine)))
 
 
 # --------------------------------------------------------------------------
@@ -60,7 +56,7 @@ def _trade(args, context, engine: FakeEngine):
 # --------------------------------------------------------------------------
 def test_mock_buy_envelope_is_pinned():
     args = _args(quantity=10, ticker="TSLA", broker=["Public", "Robinhood"])
-    exit_code, data = _run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
+    exit_code, data = asyncio.run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
 
     assert exit_code == ExitCode.SUCCESS
     assert data == {
@@ -86,7 +82,7 @@ def test_mock_buy_envelope_is_pinned():
 
 def test_mock_sell_with_limit_price_is_pinned():
     args = _args(action="sell", quantity=5, ticker="AAPL", price=175.5, broker=["Public"])
-    exit_code, data = _run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
+    exit_code, data = asyncio.run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
 
     assert exit_code == ExitCode.SUCCESS
     assert data["order"] == {
@@ -199,7 +195,7 @@ def test_sessions_are_initialized_for_the_selected_brokers_before_any_engine_cal
         initialized.append((list(brokers), list(engine.call_order)))
 
     brokerage = Brokerage(engine=engine, init_sessions=init_sessions)
-    _run(run_trade(_args(broker=["Public", "Robinhood"]), None, _ctx(), brokerage))
+    asyncio.run(run_trade(_args(broker=["Public", "Robinhood"]), None, _ctx(), brokerage))
 
     assert initialized == [(["Public", "Robinhood"], [])]
 
@@ -384,7 +380,7 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
         return None
 
     with pytest.raises(CliRuntimeError) as excinfo:
-        _run(
+        asyncio.run(
             run_trade(
                 _args(ticker="KAPA", broker=["Public", "Robinhood"]),
                 None,

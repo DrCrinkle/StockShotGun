@@ -15,6 +15,7 @@ shape `RsaStore.create_trade`/`add_position` define and
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +82,7 @@ def test_happy_path_creates_trade_and_positions(router_and_db):
         qty=1,
     )
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB",
         split_ratio="1:25",
         expected_split_date="2026-05-15",
@@ -115,7 +116,7 @@ def test_dry_run_execution_is_refused_and_writes_nothing(router_and_db):
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")], dry_run=True)
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
 
@@ -136,7 +137,7 @@ def test_zero_ok_legs_is_refused_and_writes_nothing(router_and_db):
         ]
     )
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
 
@@ -159,7 +160,7 @@ def test_failed_legs_excluded_from_positions(router_and_db):
         ]
     )
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
 
@@ -177,7 +178,7 @@ def test_signal_id_optional_and_recorded_when_given(router_and_db):
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")])
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution, signal_id=42
     ))
 
@@ -197,12 +198,12 @@ def test_duplicate_call_with_same_execution_is_rejected(router_and_db):
         [_leg("Fennel", "acct1"), _leg("Public", "primary")]
     )
 
-    first = _run(router.record_rsa_trade(
+    first = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert first["ok"] is True
 
-    second = _run(router.record_rsa_trade(
+    second = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert second["ok"] is False
@@ -224,7 +225,7 @@ def test_second_buy_after_first_trade_fully_sold_is_not_a_duplicate(
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")])
 
-    first = _run(router.record_rsa_trade(
+    first = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert first["ok"] is True
@@ -244,7 +245,7 @@ def test_second_buy_after_first_trade_fully_sold_is_not_a_duplicate(
     store.mark_sold(positions[0]["id"], sold_at="2026-06-01T00:00:00")
     store.close()
 
-    second = _run(router.record_rsa_trade(
+    second = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert second["ok"] is True
@@ -260,7 +261,7 @@ def test_bad_expected_split_date_is_refused_and_writes_nothing(router_and_db):
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")])
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB",
         split_ratio="1:25",
         expected_split_date="05/15/2026",
@@ -280,7 +281,7 @@ def test_good_iso_expected_split_date_still_lands(router_and_db):
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")])
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB",
         split_ratio="1:25",
         expected_split_date="2026-05-15",
@@ -298,7 +299,7 @@ def test_fractional_qty_is_refused_and_writes_nothing(router_and_db):
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")], qty=1.5)
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
 
@@ -314,7 +315,7 @@ def test_whole_number_float_qty_is_accepted(router_and_db):
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")], qty=2.0)
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
 
@@ -334,7 +335,7 @@ def test_partially_sold_same_key_trade_is_still_a_duplicate(router_and_db):
         [_leg("Fennel", "acct1"), _leg("Public", "primary")]
     )
 
-    first = _run(router.record_rsa_trade(
+    first = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert first["ok"] is True
@@ -353,7 +354,7 @@ def test_partially_sold_same_key_trade_is_still_a_duplicate(router_and_db):
     store.mark_sold(positions[0]["id"], sold_at="2026-06-01T00:00:00")
     store.close()
 
-    second = _run(router.record_rsa_trade(
+    second = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert second["ok"] is False
@@ -372,7 +373,7 @@ def test_ticker_mismatch_between_argument_and_execution_is_refused(
     router, db_path = router_and_db
     execution = _execution([_leg("Fennel", "acct1")], ticker="AREB")
 
-    out = _run(router.record_rsa_trade(
+    out = asyncio.run(router.record_rsa_trade(
         ticker="OTHER", split_ratio="1:25", execution=execution
     ))
 
@@ -395,12 +396,12 @@ def test_ticker_is_normalized_to_upper_for_dedup_and_storage(router_and_db):
         [_leg("Fennel", "acct1"), _leg("Public", "primary")], ticker="AREB"
     )
 
-    first = _run(router.record_rsa_trade(
+    first = asyncio.run(router.record_rsa_trade(
         ticker="areb", split_ratio="1:25", execution=execution
     ))
     assert first["ok"] is True
 
-    second = _run(router.record_rsa_trade(
+    second = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
     assert second["ok"] is False
@@ -415,7 +416,3 @@ def test_ticker_is_normalized_to_upper_for_dedup_and_storage(router_and_db):
     assert trade_row["ticker"] == "AREB"
 
 
-def _run(coro):
-    import asyncio
-
-    return asyncio.run(coro)
