@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
 
+from brokers.accounts import is_blind
 from brokers import holdings as holdings_reader
 from brokers.errors import BrokerLoginFailed
 from rsa_domain.model import SweepStatus
@@ -105,16 +106,6 @@ BROKER_PROFILES: dict[str, BrokerSplitProfile] = {
 
 def profile_for(broker: str) -> BrokerSplitProfile:
     return BROKER_PROFILES.get(broker, UNKNOWN_PROFILE)
-
-
-# A position recorded under one of these ids belongs to a broker that fans an
-# order out across its accounts itself, so its holding is every account's.
-# "primary" is the execution layer's placeholder for "no account chosen".
-BLIND_ACCOUNT_IDS = frozenset({"", "primary"})
-
-
-def is_blind_account(account_id: str | None) -> bool:
-    return (account_id or "").strip().lower() in BLIND_ACCOUNT_IDS
 
 
 # Reads one broker's holdings of one symbol: `{account_id: [position, ...]}`,
@@ -309,7 +300,7 @@ def result_for_position(
     if reading.outcome == HoldingsOutcome.SUCCESS:
         observed = (
             sum(reading.held.values())
-            if is_blind_account(account_id)
+            if is_blind(account_id)
             else reading.held.get(account_id, 0.0)
         )
     return _result(

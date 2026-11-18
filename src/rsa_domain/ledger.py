@@ -16,7 +16,7 @@ class LedgerPosition:
     id: int
     trade_id: int
     broker: str
-    account_id: str  # "" or "primary" when the broker fans out internally
+    account_id: str  # blind (accounts.is_blind) when the broker fans out internally
     pre_split_qty: int
     created_at: str
     status: str | None
