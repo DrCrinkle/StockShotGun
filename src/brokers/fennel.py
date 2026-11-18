@@ -2,7 +2,7 @@
 
 import os
 import traceback
-from brokers.base import http_client, retry_operation, format_qty
+from brokers.base import HttpStatusError, http_client, retry_operation, format_qty
 
 
 API_BASE = "https://api.fennel.com"
@@ -149,7 +149,10 @@ async def get_fennel_session():
             },
         )
         if response.status_code != 200:
-            raise Exception(f"Failed to fetch accounts: {response.text or 'Unknown error'}")
+            raise HttpStatusError(
+                response.status_code,
+                f"Failed to fetch accounts: HTTP {response.status_code}: {response.text or 'no body'}",
+            )
         return [account["id"] for account in response.json().get("accounts", [])]
 
     account_ids = await retry_operation(_fetch_fennel_accounts)

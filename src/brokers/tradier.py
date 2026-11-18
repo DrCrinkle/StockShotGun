@@ -1,7 +1,7 @@
 """Tradier broker integration."""
 
 import os
-from .base import http_client, retry_operation, normalize_qty
+from .base import HttpStatusError, http_client, retry_operation, normalize_qty
 
 
 async def tradierTrade(session, side, qty, ticker, price):
@@ -203,10 +203,12 @@ async def get_tradier_session():
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         )
         if response.status_code != 200:
-            raise Exception(f"Failed to fetch profile: HTTP {response.status_code}")
+            raise HttpStatusError(
+                response.status_code, f"Failed to fetch profile: HTTP {response.status_code}"
+            )
         profile_data = response.json()
         if not isinstance(profile_data, dict):
-            raise Exception(f"Unexpected profile response format: {profile_data}")
+            raise RuntimeError(f"Unexpected profile response format: {profile_data}")
         accounts = profile_data.get("profile", {}).get("account", [])
         return {
             "token": token,

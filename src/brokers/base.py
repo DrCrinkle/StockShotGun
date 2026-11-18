@@ -124,23 +124,44 @@ class APICache:
 api_cache = APICache()
 
 
-async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DELAY):
-    """Retry an operation with exponential backoff."""
-    last_exception = None
+class HttpStatusError(RuntimeError):
+    """A broker answered with an HTTP status the caller cannot use."""
 
-    for attempt in range(max_attempts):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Worth trying again: the request never got an answer (a network error
+    or timeout) or the broker was overloaded (HTTP 5xx or 429). A refused
+    login or a bad request fails the same way every time.
+
+    An HTTP status is read from ``httpx.HTTPStatusError`` or from any error
+    carrying ``status_code`` (``HttpStatusError``, the SDKs' request errors).
+    """
+    status: object = (
+        exc.response.status_code
+        if isinstance(exc, httpx.HTTPStatusError)
+        else getattr(exc, "status_code", None)
+    )
+    if isinstance(status, int):
+        return status >= 500 or status == 429
+    return isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
+
+
+async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DELAY):
+    """Run ``operation``, retrying a transient failure with exponential
+    backoff; any other failure, or the last attempt's, is raised as is."""
+    attempt = 1
+    while True:
         try:
             return await operation()
-        except Exception as e:
-            last_exception = e
-            if attempt < max_attempts - 1:
-                await asyncio.sleep(delay * (2**attempt))
-            continue
-
-    if last_exception:
-        raise last_exception
-    else:
-        raise Exception("Retry operation failed")
+        except Exception as exc:
+            if attempt >= max_attempts or not is_transient(exc):
+                raise
+        await asyncio.sleep(delay * 2 ** (attempt - 1))
+        attempt += 1
 
 
 def normalize_qty(qty):

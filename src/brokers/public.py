@@ -64,7 +64,7 @@ async def _generate_access_token(api_secret):
         access_token = data.get("accessToken")
 
         if not access_token:
-            raise Exception("No access token in response")
+            raise RuntimeError("No access token in response")
 
         return access_token
 
