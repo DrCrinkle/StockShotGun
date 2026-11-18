@@ -15,9 +15,11 @@ from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
 from brokers.registry import ValidateFn
 from execution.in_process import (
     AccountDiscoveryError,
+    BrokerUnavailable,
     InProcessBroker,
     ResolvedBroker,
-    resolve_broker,
+    UnavailableBroker,
+    load_broker,
 )
 from execution.ports import BrokerPort, ExecutionResult, PlaceResult
 from execution.telemetry import logged_tool
@@ -44,8 +46,11 @@ def preflight_reason(raw: Any) -> str:
 
 
 class UnknownBroker(LookupError):
-    """The engine runs no broker by that name (not registered, or its module
-    failed to load): nothing was tried."""
+    """The engine holds no broker by that name, so nothing was tried. An
+    engine built from the registry holds every enabled broker, one that
+    failed to load included (`UnavailableBroker`), so this is a name the
+    registry does not enable."""
+
 
 class PermissiveAccountStatusProvider:
     """No broker reports settled cash, day-trade counts or a reconciliation
@@ -180,26 +185,21 @@ def reject_untargetable_brokers(
 
 
 
-def resolve_enabled_brokers() -> dict[str, ResolvedBroker]:
-    """Resolve every enabled broker in the registry.
+def resolve_enabled_brokers() -> dict[str, ResolvedBroker | BrokerUnavailable]:
+    """Every enabled broker in the registry, resolved, or the reason it could
+    not be (`load_broker`).
 
     Resolving imports that broker's module. It happens here, not at
-    module-load, so a single broker SDK import failure doesn't bring down the
-    whole engine — failing brokers are skipped and simply don't appear in the
-    fan-out / `list_brokers` health output.
+    module-load, so one broker SDK's import failure leaves the others
+    working; the failed broker is kept with its reason, never dropped.
     """
-    brokers: dict[str, ResolvedBroker] = {}
-    for spec in registry.enabled_specs():
-        try:
-            brokers[spec.name] = resolve_broker(spec)
-        except Exception:  # noqa: BLE001 — keep the engine functional on partial failures
-            continue
-    return brokers
+    return {spec.name: load_broker(spec) for spec in registry.enabled_specs()}
 
 
 @dataclass
 class ExecutionEngine:
-    """In-process engine holding one `InProcessBroker` per enabled broker."""
+    """In-process engine holding one port per enabled broker: an
+    `InProcessBroker`, or an `UnavailableBroker` for one that failed to load."""
 
     broker_servers: dict[str, BrokerPort]
     core: EnforcementCore
@@ -214,18 +214,37 @@ class ExecutionEngine:
         core: EnforcementCore | None = None,
         provider: AccountStatusProvider | None = None,
     ) -> "ExecutionEngine":
-        brokers = resolve_enabled_brokers()
+        return cls.from_brokers(resolve_enabled_brokers(), core=core, provider=provider)
+
+    @classmethod
+    def from_brokers(
+        cls,
+        brokers: dict[str, ResolvedBroker | BrokerUnavailable],
+        core: EnforcementCore | None = None,
+        provider: AccountStatusProvider | None = None,
+    ) -> "ExecutionEngine":
+        """An engine over `brokers`, as `resolve_enabled_brokers` returns
+        them. A broker that failed to load is held as an `UnavailableBroker`
+        (no validate fn: pre-flight passes it, and account discovery skips it
+        with its reason)."""
         c = core or EnforcementCore.from_default_paths()
-        servers = {name: InProcessBroker(b, core=c) for name, b in brokers.items()}
+        servers: dict[str, BrokerPort] = {}
+        validators: dict[str, ValidateFn] = {}
+        for name, broker in brokers.items():
+            if isinstance(broker, BrokerUnavailable):
+                spec = registry.get(name)
+                if spec is None:
+                    raise ValueError(f"{name!r} is not a registered broker")
+                servers[name] = UnavailableBroker(spec, broker)
+                continue
+            servers[name] = InProcessBroker(broker, core=c)
+            if broker.validate_fn is not None:
+                validators[name] = broker.validate_fn
         return cls(
             broker_servers=servers,
             core=c,
             provider=provider or PermissiveAccountStatusProvider(),
-            validators={
-                name: b.validate_fn
-                for name, b in brokers.items()
-                if b.validate_fn is not None
-            },
+            validators=validators,
         )
 
     def _resolve_brokers(self, brokers: list[str] | str | None) -> list[str]:
@@ -376,7 +395,9 @@ class ExecutionEngine:
         token is enough to cause. Raising here would turn one broker's dead
         token into an estate-wide abort mid-buy-window, so the skip is per
         broker. It is surfaced rather than swallowed: `propose_order` merges
-        `discovery_skips` into its `skipped_brokers` (ADR 0007).
+        `discovery_skips` into its `skipped_brokers` (ADR 0007). A broker
+        that failed to load (`BrokerUnavailable`) sits the order out here
+        the same way, with its load failure as the detail.
         """
         async def _one(name: str) -> tuple[str, list[str]]:
             return name, await self.broker_servers[name].list_accounts_at_broker()
@@ -390,7 +411,7 @@ class ExecutionEngine:
         # — the only way to name the broker behind a raised exception, which
         # carries no attribute for it.
         for broker_name, r in zip(brokers, results):
-            if isinstance(r, AccountDiscoveryError):
+            if isinstance(r, (AccountDiscoveryError, BrokerUnavailable)):
                 skips.append((broker_name, str(r)))
                 continue
             if isinstance(r, Exception):
@@ -614,13 +635,14 @@ class ExecutionEngine:
             )
 
         async def place(leg: LegProposal) -> PlaceResult:
-            # A proposal can outlive the broker set that minted it (broker SDK
-            # import failure on restart): a per-leg failure, not a KeyError
-            # that aborts the whole fan-out.
+            # A proposal can outlive the broker set that minted it (executed
+            # in another process, or after a restart in which the broker
+            # failed to load): a per-leg failure, not an error that aborts
+            # the whole fan-out.
             server = self.broker_servers.get(leg.broker)
             if server is None:
                 return failed(
-                    leg, "broker_unavailable", f"no broker server registered for {leg.broker!r}"
+                    leg, BrokerUnavailable.reason, f"no broker server registered for {leg.broker!r}"
                 )
             try:
                 return await server.place_at_broker(
@@ -632,6 +654,8 @@ class ExecutionEngine:
                     dry_run=dry_run,
                     confirmation_token=leg.token,
                 )
+            except BrokerUnavailable as unavailable:
+                return failed(leg, BrokerUnavailable.reason, str(unavailable))
             except Exception as exc:  # noqa: BLE001 — one leg's failure must not sink its siblings
                 return failed(leg, "exception", str(exc))
 
@@ -687,6 +711,7 @@ class ExecutionEngine:
 
 
 __all__ = [
+    "BrokerUnavailable",
     "PermissiveAccountStatusProvider",
     "resolve_enabled_brokers",
     "ExecutionEngine",
