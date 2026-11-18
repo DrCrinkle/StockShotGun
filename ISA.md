@@ -301,6 +301,11 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
   - "Fail loudly": a Chase or Wells Fargo position whose dollar field fails to parse is kept (the field reads None) instead of vanishing; an unreadable quantity raises.
   - ISC-18 surfaces: CLI and TUI `holdings` read every selected broker instead of silently only the first. With one `--broker` the JSON `data` is unchanged; with several it carries `brokers` and `holdings` keyed by broker.
   - Broker sessions close inside the event loop that opened them on every surface, the TUI included, through `orders.shared_engine`.
+- **2026-11-18 — Untangle round 5 (after a fifth independent audit).** Fixes touching criteria here:
+  - ISC-40, extended across runs: ISC-40 stops a retried `execute_order` with the same token from double-filling, but each `automate` run mints new tokens, so nothing stopped run N+1 from re-placing what run N placed. `automate` now keeps, per source (buy signal or sell trigger), what it needs and what placed in the RSA store (`automation_targets`, through `RsaService`): a broker, or an account at an account-scoped broker, that placed is never sent that source's order again; a broker the run could not reach (pre-flight, discovery, unreadable holdings, shares under no account) stays owed and is the only one retried; a source is executed only once nothing it needs is owed. A broker that is not configured is never needed, and one that stops being configured is released with a message, so no source waits on it silently. Known limit (open for Taylor): a leg that failed after the broker took the order is retried like any failed leg.
+  - Safety: a ticker has at most one pending sell trigger. A changed stock-back line supersedes the pending one (kept, `superseded`) and inherits what it sold; existing stores are collapsed on open and a unique index holds the rule. Two pending triggers had each sold the full holdings.
+  - ISC-15 spirit: `automate --dry-run` / `--mock-brokers` run against a throwaway copy of the store, so a rehearsal no longer ingests the recap into the real one or marks anything.
+  - `health` JSON entries lose `session_initialized` (it was False on every live run and forced True under `--mock-brokers`).
 
 ## Changelog
 
