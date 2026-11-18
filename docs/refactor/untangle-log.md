@@ -210,3 +210,5 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
   - Parity: mock sweep now gives every broker 1 share (old hand-kept mock table gone); automate ingestion reports new_research/new_tba.
   - OPEN (agent): sell_arrived proposes only legs held under the trade ticker; D-symbol arrivals listed under not_proposed (selling as {ticker}D would bypass a freeze on {ticker}). Taylor's call.
   - Left: failed D query reads as success with a note; run_sweep does a 2nd holdings call per zero-share broker (browser brokers launch twice); auth failure still detected by substring.
+- P10 (part) ✅ comments pass (Sonnet): brokers/, enforcement/, execution/ (except engine.py), agentic/, rsa_domain/, settings, interaction, setup. ~280 restating comments removed; stale docstrings fixed (no-credentials None lines, account-scoped history, gate_order callers, Robinhood session shape). Verified diff is comment/docstring only; 768 passed. Remaining for comments: engine.py, cli/, tui/, main.py after P8b.
+  - Also ambiguous-as-not-placed: bbaeTrade catches every exception and returns False (joins SoFi/Chase OPEN/WF no-confirmation).
