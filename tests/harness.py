@@ -159,6 +159,75 @@ def pre_round5_store(path: str | Path, triggers: list[tuple[str, str, str]]) -> 
         conn.close()
 
 
+# The buy-signal side of a store as round 5 left it: buy signals keyed on the
+# raw recap line (no `superseded_by`, no one-pending-per-terms index), the
+# automation targets, and sell triggers already migrated by round 5. Frozen
+# here, never read from `rsa_domain.db`.
+_PRE_ROUND6_SIGNALS = """
+CREATE TABLE buy_signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    target_date TEXT,
+    ratio TEXT,
+    round_num INTEGER,
+    notes TEXT,
+    signal_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    executed_at TEXT
+);
+CREATE TABLE automation_targets (
+    kind TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    broker TEXT NOT NULL,
+    account_id TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    note TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (kind, source_id, broker, account_id)
+);
+CREATE TABLE pending_sell_triggers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    brokers_json TEXT NOT NULL,
+    source_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    executed_at TEXT,
+    superseded_by INTEGER
+);
+CREATE UNIQUE INDEX ux_pending_sell_triggers_one_per_ticker
+    ON pending_sell_triggers(ticker) WHERE status = 'pending';
+"""
+
+
+def pre_round6_store(
+    path: str | Path,
+    buys: list[tuple[str, str | None, str | None, int | None, str, str]],
+    targets: tuple[tuple[int, str, str, str], ...] = (),
+) -> None:
+    """A store file as round 5 left it, holding `buys` `(ticker, target_date,
+    ratio, round_num, notes, status)`, ids from 1 in order, each under its own
+    raw-line key, and buy `targets` `(signal id, broker, account_id, state)`."""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(_PRE_ROUND6_SIGNALS)
+        conn.executemany(
+            "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes, signal_key,"
+            " status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, '2026-11-01T09:00:00')",
+            [(*buy[:5], f"line-{n}", buy[5]) for n, buy in enumerate(buys, start=1)],
+        )
+        conn.executemany(
+            "INSERT INTO automation_targets(kind, source_id, broker, account_id, state,"
+            " updated_at) VALUES ('buy', ?, ?, ?, ?, '2026-11-01T09:00:00')",
+            targets,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
     """Raw rows from the store, for a test that must see exactly what was
     written. Production code reads through the stores, never this."""

@@ -165,6 +165,25 @@ def test_a_buy_at_a_scoped_broker_is_retried_only_in_the_account_that_failed(tmp
     assert data["executed_buy_signals"] == [1]
 
 
+def test_a_recap_that_edits_only_a_buy_lines_notes_buys_once(tmp_path):
+    db = str(tmp_path / "s.sqlite3")
+    first = FakeEngine()
+    _run(tmp_path, db, first, broker=("Public",), recap="-UPCOMING BUYS-\nKAPA - 1:10 - round 1\n")
+    second = FakeEngine()
+    _, data = _run(
+        tmp_path,
+        db,
+        second,
+        broker=("Public",),
+        recap="-UPCOMING BUYS-\nKAPA - 1:10 - round 1 - confirmed in 8-K\n",
+    )
+
+    assert _proposed(first) == [("buy", 1, ["Public"], None)]
+    assert _proposed(second) == []
+    assert data["ingestion"]["new_buy_signals"] == 0
+    assert _statuses(db, "buy_signals") == {1: "executed"}
+
+
 def test_a_leg_with_no_account_at_a_scoped_broker_fails_loudly(tmp_path):
     """The engine never gives an account-scoped broker the blind placeholder,
     so such a leg is a broken engine: refused, never read as a placement."""

@@ -98,6 +98,16 @@ def _line_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _buy_signal_key(
+    ticker: str, target_date: str | None, ratio: str | None, round_num: int | None
+) -> str:
+    """A buy signal's key: its terms, never its notes. Signals written before
+    round 6 keep the raw-line key they were given; identity is the terms
+    (`_buy_signal_with_terms`), the key only has to be unique."""
+    fields = (ticker.upper(), target_date or "", ratio or "", "" if round_num is None else str(round_num))
+    return _line_hash("buy|" + "|".join(fields))
+
+
 def _is_due_buy_signal(created_at: str, target_mmdd: str | None, today: date) -> bool:
     """A buy with no date is due now; a dated one is due from the first
     occurrence of its MM/DD on or after the day it was recorded. A date that
@@ -277,26 +287,24 @@ class AutomationRecapStore:
             )
 
             for signal in result.upcoming:
-                key = _line_hash(
-                    f"{signal.ticker}|{signal.date_mmdd}|{signal.ratio}|{signal.round_num}|{signal.raw_line}"
-                )
-                counts["new_buy_signals"] += self._insert_new(
-                    """
-                    INSERT INTO buy_signals(
-                        ticker, target_date, ratio, round_num, notes, signal_key, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-                    ON CONFLICT(signal_key) DO NOTHING
-                    """,
-                    (
-                        signal.ticker,
-                        signal.date_mmdd,
-                        signal.ratio,
-                        signal.round_num,
-                        signal.notes,
-                        key,
-                        now_iso,
-                    ),
-                )
+                terms = (signal.ticker, signal.date_mmdd, signal.ratio, signal.round_num)
+                existing = self._buy_signal_with_terms(*terms)
+                if existing is None:
+                    counts["new_buy_signals"] += self._insert_new(
+                        """
+                        INSERT INTO buy_signals(
+                            ticker, target_date, ratio, round_num, notes, signal_key,
+                            status, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+                        ON CONFLICT(signal_key) DO NOTHING
+                        """,
+                        (*terms, signal.notes, _buy_signal_key(*terms), now_iso),
+                    )
+                elif existing["status"] == "pending" and existing["notes"] != signal.notes:
+                    self.conn.execute(
+                        "UPDATE buy_signals SET notes = ? WHERE id = ?",
+                        (signal.notes, existing["id"]),
+                    )
 
             for item in result.stock_back:
                 detail_hash = _line_hash(item.detail)
@@ -353,6 +361,18 @@ class AutomationRecapStore:
                     (candidate.ticker, candidate.ratio, candidate.notes, key, now_iso),
                 )
         return counts
+
+    def _buy_signal_with_terms(
+        self, ticker: str, target_date: str | None, ratio: str | None, round_num: int | None
+    ) -> sqlite3.Row | None:
+        """The buy signal with these terms, whatever wrote it and whatever its
+        status: the pending one if there is one, else the oldest."""
+        return self.conn.execute(
+            "SELECT id, status, notes FROM buy_signals WHERE UPPER(ticker) = UPPER(?) "
+            "AND target_date IS ? AND ratio IS ? AND round_num IS ? "
+            "ORDER BY status = 'pending' DESC, id ASC LIMIT 1",
+            (ticker, target_date, ratio, round_num),
+        ).fetchone()
 
     def _supersede_pending_sell(
         self, item: StockBackItem, reason: str, source_hash: str, now_iso: str
@@ -606,7 +626,10 @@ class AutomationRecapStore:
         mis-scheduling a real buy ~1 year out. With this guard in place, the
         MM/DD `target_date` produced below always resolves to the correct
         next occurrence. NULL effective_date stays allowed — that's the
-        documented immediately-due behavior above."""
+        documented immediately-due behavior above.
+
+        Also refuses when a buy signal with the same terms (ticker, date,
+        ratio, no round) already exists, pending or executed."""
         with self.conn:
             row = self.conn.execute(
                 "SELECT * FROM calendar_signals WHERE id = ?", (signal_id,)
@@ -631,7 +654,15 @@ class AutomationRecapStore:
             if row["effective_date"]:
                 target_mmdd = to_mmdd(date.fromisoformat(row["effective_date"]))
 
-            key = _line_hash(f"calendar_promote|{row['signal_key']}")
+            terms = (row["ticker"], target_mmdd, row["ratio"], None)
+            existing = self._buy_signal_with_terms(*terms)
+            if existing is not None:
+                # One buy signal per set of terms: a second would buy again.
+                raise ValueError(
+                    f"buy signal #{existing['id']} ({existing['status']}) already has "
+                    f"these terms; dismiss calendar signal {signal_id} instead"
+                )
+            key = _buy_signal_key(*terms)
             cursor = self.conn.execute(
                 """
                 INSERT INTO buy_signals(

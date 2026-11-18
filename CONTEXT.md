@@ -149,9 +149,13 @@ sections parsed by `src/automation_recap.py`:
 | **Notices** | No | Forum housekeeping |
 
 ### Buy Signal
-A pending buy action derived from an Upcoming Buys entry. Fields: `ticker`,
-`target_date` (null for TBA), `ratio`, `notes` (includes round number, prior
-outcomes, research notes). Status: `watchlist` → `pending` → `executed` | `cancelled`.
+A pending buy action derived from an Upcoming Buys entry (or a promoted Calendar
+Signal). Its terms are `ticker`, `target_date` (MM/DD, null when undated), `ratio`
+and `round_num`; `notes` is the rest of the line (prior outcomes, research notes).
+One signal per set of terms: a recap that edits only a line's notes updates the
+pending signal's notes and never adds a second signal, and terms that already
+executed add nothing. Status: `pending` → `executed`, or `superseded` (pointing at
+the signal with the same terms that was kept, when an older store held duplicates).
 
 Due signals (those with `target_date` matching today or earlier) are presented for
 user confirmation before execution. A `--yes` flag bypasses confirmation once the
