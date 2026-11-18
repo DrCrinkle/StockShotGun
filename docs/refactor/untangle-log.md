@@ -192,3 +192,5 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
 - P6 ✅ R1 holdings: brokers/holdings.py reader; _coerce_qty bug fixed (MCP run_sweep/sell_arrived now see real shares); holdings {} vs raise contract across 13 brokers; Chase/WF swallowed errors now raise.
   - OPEN (Taylor): reconciliation gate has no stored-qty source; prefetch removed (outcome unchanged: never fires). Wire ledger qty or delete gate. ISA ISC-41 claims functional.
   - Remaining: ambiguous trade outcomes (Chase/WF post-submit timeout → False) — only Fidelity raises; sweep.py/cli/sweep helpers still own parsers (R7).
+- P6b ✅ Chase/WF trade wrappers no longer turn exceptions (incl. post-submit timeout) into False.
+  - Not changed (live-only verifiable): Chase client returns False for an order left OPEN; WF returns False on "no clear success confirmation"; SoFi returns False on an exception mid-POST. Each is an ambiguous outcome reported as not-placed.
