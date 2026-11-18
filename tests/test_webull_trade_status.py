@@ -37,7 +37,8 @@ class WebullSignatureTest(unittest.TestCase):
         with mock.patch.dict("os.environ", _ENV, clear=False), mock.patch.object(
             webull, "_nonce", lambda: "fixed-nonce"
         ), mock.patch.object(webull, "datetime", _FixedClock):
-            return webull._sign(uri, **kwargs)
+            [profile] = webull.load_profiles()
+            return webull._sign(uri, profile=profile, **kwargs)
 
     def test_signature_uses_sha256_not_the_documented_sha1(self):
         headers, raw_body = self._sign("/openapi/account/list", query={})
@@ -63,17 +64,26 @@ class WebullSignatureTest(unittest.TestCase):
             headers["x-signature"], "8QQ0RDkR9uhD4+q0LIYxR58KiyO4RwU213jSk4s98fI="
         )
 
-    def test_missing_credentials_raise_rather_than_sign_blank(self):
+    def test_missing_credentials_fail_the_login_rather_than_sign_blank(self):
         with mock.patch.dict(
-            "os.environ", {"WEBULL_APP_KEY": "", "WEBULL_APP_SECRET": ""}, clear=False
+            "os.environ",
+            {"WEBULL_APP_KEY": "", "WEBULL_APP_SECRET": "", "WEBULL_PROFILES": ""},
+            clear=False,
         ):
             with self.assertRaises(RuntimeError):
-                webull._sign("/openapi/account/list", query={})
+                asyncio.run(webull.get_webull_session())
+
+
+def _profile(**env):
+    """The one profile `load_profiles` builds from the flat key pair."""
+    with mock.patch.dict("os.environ", _clean_env(**_ENV, **env), clear=True):
+        [profile] = webull.load_profiles()
+    return profile
 
 
 class WebullOrderPayloadTest(unittest.TestCase):
     def test_market_order_omits_limit_price(self):
-        order = webull._build_order("buy", 1, "tsla", None)
+        order = webull._build_order("buy", 1, "tsla", None, _profile())
         self.assertEqual(order["order_type"], "MARKET")
         self.assertNotIn("limit_price", order)
         self.assertEqual(order["symbol"], "TSLA")
@@ -81,19 +91,17 @@ class WebullOrderPayloadTest(unittest.TestCase):
         self.assertEqual(order["quantity"], "1")
 
     def test_limit_order_carries_price(self):
-        order = webull._build_order("sell", 2, "AAPL", 175.5)
+        order = webull._build_order("sell", 2, "AAPL", 175.5, _profile())
         self.assertEqual(order["order_type"], "LIMIT")
         self.assertEqual(order["limit_price"], "175.5")
         self.assertEqual(order["side"], "SELL")
 
     def test_whole_share_quantity_has_no_trailing_decimal(self):
-        self.assertEqual(webull._build_order("buy", 1.0, "X", None)["quantity"], "1")
+        order = webull._build_order("buy", 1.0, "X", None, _profile())
+        self.assertEqual(order["quantity"], "1")
 
     def test_limit_order_defaults_to_extended_hours(self):
-        env = dict(os.environ)
-        env.pop("WEBULL_TRADING_SESSION", None)
-        with mock.patch.dict("os.environ", env, clear=True):
-            order = webull._build_order("sell", 1, "X", 0.01)
+        order = webull._build_order("sell", 1, "X", 0.01, _profile())
         self.assertEqual(order["support_trading_session"], "ALL")
 
     def test_market_order_is_pinned_to_core(self):
@@ -102,24 +110,17 @@ class WebullOrderPayloadTest(unittest.TestCase):
         Sending one anyway would guarantee a 417, so a market order falls back
         to CORE rather than being shaped into a certain rejection.
         """
-        env = dict(os.environ)
-        env.pop("WEBULL_TRADING_SESSION", None)
-        with mock.patch.dict("os.environ", env, clear=True):
-            order = webull._build_order("sell", 1, "X", None)
+        order = webull._build_order("sell", 1, "X", None, _profile())
         self.assertEqual(order["support_trading_session"], "CORE")
 
     def test_session_is_configurable(self):
-        with mock.patch.dict(
-            "os.environ", {"WEBULL_TRADING_SESSION": "core"}, clear=False
-        ):
-            order = webull._build_order("sell", 1, "X", 0.01)
+        profile = _profile(WEBULL_TRADING_SESSION="core")
+        order = webull._build_order("sell", 1, "X", 0.01, profile)
         self.assertEqual(order["support_trading_session"], "CORE")
 
     def test_unknown_session_falls_back_to_all(self):
-        with mock.patch.dict(
-            "os.environ", {"WEBULL_TRADING_SESSION": "WEEKENDS"}, clear=False
-        ):
-            order = webull._build_order("sell", 1, "X", 0.01)
+        profile = _profile(WEBULL_TRADING_SESSION="WEEKENDS")
+        order = webull._build_order("sell", 1, "X", 0.01, profile)
         self.assertEqual(order["support_trading_session"], "ALL")
 
 
@@ -247,7 +248,11 @@ class WebullTradeStatusTest(unittest.IsolatedAsyncioTestCase):
     """
 
     async def _trade_with(self, response):
-        session = {"token": "tok", "account_ids": ["A1"]}
+        session = {
+            "profiles": [
+                {"name": "default", "token": "tok", "account_ids": ["A1"], "profile": {}}
+            ]
+        }
         with mock.patch.object(webull, "_request", return_value=response):
             return await webull.webullTrade(session, "buy", 1, "TSLA", None)
 

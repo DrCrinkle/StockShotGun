@@ -199,12 +199,7 @@ def load_profiles():
     ]
 
 
-def _first_profile():
-    profiles = load_profiles()
-    return profiles[0] if profiles else None
-
-
-def _trading_session(is_limit_order, profile=None):
+def _trading_session(is_limit_order, profile):
     """Which sessions an order may route into.
 
     ``CORE`` is regular hours only, ``ALL`` includes extended hours, ``NIGHT``
@@ -218,10 +213,7 @@ def _trading_session(is_limit_order, profile=None):
     in a shape the server is guaranteed to refuse. Pass a limit price to
     actually reach extended hours.
     """
-    if profile is not None:
-        value = _normalize_session(profile.get("trading_session"))
-    else:
-        value = _normalize_session(os.getenv("WEBULL_TRADING_SESSION"))
+    value = _normalize_session(profile.get("trading_session"))
     if not is_limit_order and value != "CORE":
         return "CORE"
     return value
@@ -232,17 +224,12 @@ def _nonce():
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
 
-def _sign(uri, query=None, body=None, access_token=None, profile=None):
+def _sign(uri, *, profile, query=None, body=None, access_token=None):
     """Build signed headers (and the exact body string that was signed).
 
     The body must be transmitted byte-for-byte as signed, so the serialized
     string is returned alongside the headers rather than re-serialized later.
     """
-    if profile is None:
-        profile = _first_profile()
-    if not profile:
-        raise RuntimeError("No Webull credentials are configured")
-
     app_key = profile["app_key"]
     app_secret = profile["app_secret"]
 
@@ -291,15 +278,14 @@ def _sign(uri, query=None, body=None, access_token=None, profile=None):
 async def _request(
     method,
     uri,
+    *,
+    profile,
     query=None,
     body=None,
     access_token=None,
     extra_headers=None,
-    profile=None,
 ):
     """Signed request against the trading host. Returns the httpx response."""
-    if profile is None:
-        profile = _first_profile()
     await rate_limiter.wait_if_needed(BROKER_NAME)
     headers, raw_body = _sign(
         uri, query=query, body=body, access_token=access_token, profile=profile
@@ -307,7 +293,7 @@ async def _request(
     if extra_headers:
         headers.update(extra_headers)
 
-    host = _host_for(profile.get("region") if profile else None)
+    host = _host_for(profile.get("region"))
     url = f"https://{host}{uri}"
     if method == "GET":
         return await http_client.get(url, params=query or None, headers=headers)
@@ -478,7 +464,7 @@ async def _check_token(profile, token):
         return None
 
 
-async def ensure_token(profile=None, interactive=True):
+async def ensure_token(profile, interactive=True):
     """Return a verified trade token for one profile, minting one if needed.
 
     A cached NORMAL token is returned as-is. Otherwise a new token is created,
@@ -486,11 +472,6 @@ async def ensure_token(profile=None, interactive=True):
     it in the app under Menu -> Messages -> OpenAPI Notifications. Polls until
     verified or the 5-minute server-side window expires.
     """
-    if profile is None:
-        profile = _first_profile()
-    if not profile:
-        return None
-
     cached = _load_token(profile)
     if cached and cached.get("status") == "NORMAL":
         # Renew before the 15-day expiry rather than after, so a lapse never
@@ -647,24 +628,6 @@ async def get_webull_session():
     }
 
 
-def _session_profiles(session):
-    """Normalize a session into a list of profile entries."""
-    if not session:
-        return []
-    profiles = session.get("profiles")
-    if profiles:
-        return profiles
-    # Defensive: a hand-built single-profile session payload.
-    return [
-        {
-            "name": "default",
-            "token": session.get("token"),
-            "account_ids": session.get("account_ids", []),
-            "profile": _first_profile(),
-        }
-    ]
-
-
 def _holdings_key(entry, account_id, multi_profile):
     """Key holdings by account, disambiguated by profile when there are many.
 
@@ -719,7 +682,7 @@ async def webullGetHoldings(session, ticker=None):
             "Webull logins could not be read: "
             + "; ".join(f"{name}: {why}" for name, why in failed.items())
         )
-    entries = _session_profiles(session)
+    entries = session["profiles"]
     if not entries:
         raise RuntimeError("No Webull accounts found.")
     multi_profile = len(entries) > 1
@@ -732,7 +695,7 @@ async def webullGetHoldings(session, ticker=None):
                 "/openapi/assets/positions",
                 query={"account_id": account_id},
                 access_token=entry["token"],
-                profile=entry.get("profile"),
+                profile=entry["profile"],
             )
             if response.status_code != 200:
                 raise RuntimeError(
@@ -759,7 +722,7 @@ async def webullGetHoldings(session, ticker=None):
     return holdings_data
 
 
-def _build_order(side, qty, ticker, price, profile=None):
+def _build_order(side, qty, ticker, price, profile):
     """Build one ``new_orders`` entry for a simple US equity order."""
     order = {
         "client_order_id": uuid.uuid4().hex,
@@ -782,13 +745,13 @@ def _build_order(side, qty, ticker, price, profile=None):
 async def webullValidate(session, side, qty, ticker, price):
     """Pre-flight a ticker via the order preview endpoint on the first login."""
 
-    entries = _session_profiles(session)
+    entries = session["profiles"]
     entry = next((e for e in entries if e.get("account_ids")), None)
     if not entry:
         return (None, "")
 
     try:
-        profile = entry.get("profile")
+        profile = entry["profile"]
         body = {
             "account_id": entry["account_ids"][0],
             "new_orders": [_build_order(side, qty, ticker, price, profile)],
@@ -815,7 +778,7 @@ async def webullValidate(session, side, qty, ticker, price):
 async def webullTrade(session, side, qty, ticker, price):
     """Execute a trade on every account of every configured Webull login."""
 
-    entries = _session_profiles(session)
+    entries = session["profiles"]
     if not any(entry.get("account_ids") for entry in entries):
         print("No Webull accounts found.")
         return False
@@ -823,7 +786,7 @@ async def webullTrade(session, side, qty, ticker, price):
     multi_profile = len(entries) > 1
     success_count = 0
     for entry in entries:
-        profile = entry.get("profile")
+        profile = entry["profile"]
         label = f"{entry['name']}:" if multi_profile else ""
         for account_id in entry.get("account_ids", []):
             try:
