@@ -201,6 +201,58 @@ def test_propose_runs_each_brokers_preflight_check(router):
     ]
 
 
+def _refuse_everywhere(r: ExecutionEngine) -> None:
+    async def refuse(*a):
+        return (False, "no buying power")
+
+    r.validators = {"FakeA": refuse, "FakeB": refuse}
+
+
+def test_propose_with_every_broker_failing_preflight_proposes_nothing(router):
+    r, _ = router
+    _refuse_everywhere(r)
+    rc, out = _capture(["--json", "propose", "buy", "1", "TSLA", "--price", "5.0"], r)
+
+    payload = json.loads(out)
+    assert rc == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert payload["reason"] == "preflight_failed"
+    assert [s["broker"] for s in payload["validation_skipped"]] == ["FakeA", "FakeB"]
+
+
+def test_dry_run_with_every_broker_failing_preflight_executes_nothing(router):
+    r, log = router
+    _refuse_everywhere(r)
+    rc, out = _capture(["--json", "dry-run", "buy", "1", "TSLA", "--price", "5.0"], r)
+
+    payload = json.loads(out)
+    assert rc == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert payload["proposal"] is None and payload["execution"] is None
+    assert log == []
+
+
+def test_a_live_sell_is_never_written_to_the_ledger(router, tmp_path: Path):
+    r, _ = router
+    rc, out = _capture(
+        ["--json", "propose", "sell", "1", "TSLA", "--price", "5.0", "--live"], r
+    )
+    pid = json.loads(out)["proposal_id"]
+    rc, out = _capture(["--json", "execute", pid, "--live", "--split-ratio", "1:10"], r)
+
+    assert rc == ExitCode.SUCCESS
+    assert RsaService(str(tmp_path / "automation.sqlite3")).status().trades == []
+    assert not any("RSA ledger" in m for m in json.loads(out)["messages"])
+
+
+def test_a_dry_run_execute_is_never_written_to_the_ledger(router, tmp_path: Path):
+    r, _ = router
+    rc, out = _capture(["--json", "propose", "buy", "1", "TSLA", "--price", "5.0"], r)
+    pid = json.loads(out)["proposal_id"]
+    rc, _ = _capture(["--json", "execute", pid, "--split-ratio", "1:10"], r)
+
+    assert rc == ExitCode.SUCCESS
+    assert RsaService(str(tmp_path / "automation.sqlite3")).status().trades == []
+
+
 def test_a_gate_refusal_is_a_refusal(router):
     r, _ = router
     rc, out = _capture(
