@@ -206,3 +206,7 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
 1. Reconciliation gate: no caller supplies a stored ledger quantity, so it can never fire (prefetch removed, outcome unchanged). Wire RSA ledger qty into it, or delete the gate and ISC-41?
 2. Market orders are valued at a $0 reference price, so they never count toward SSG_MAX_ORDER_USD / SSG_MAX_DAILY_USD. Require a quote for market orders (would reject when no quote)?
 3. RsaStore.mark_sold is never called by the sell path, so every RSA trade stays open and an identical re-buy after a completed sell is refused as a duplicate. Mark sold on a filled sell_arrived execution?
+- P7b ✅ merged (12 agent commits + merge): rsa_domain/service.py (RsaService) owns sweep (ledger + ad hoc), signal scan, recap ingest, trade recording, status, split terms; ratio.py + dates.py single parsers; store owns split-terms SQL; automate ingests all 4 tiers; one sweep core (sweep_persistence.py deleted); record_trade transactional. 768 tests.
+  - Parity: mock sweep now gives every broker 1 share (old hand-kept mock table gone); automate ingestion reports new_research/new_tba.
+  - OPEN (agent): sell_arrived proposes only legs held under the trade ticker; D-symbol arrivals listed under not_proposed (selling as {ticker}D would bypass a freeze on {ticker}). Taylor's call.
+  - Left: failed D query reads as success with a note; run_sweep does a 2nd holdings call per zero-share broker (browser brokers launch twice); auth failure still detected by substring.
