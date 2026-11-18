@@ -66,7 +66,8 @@ def test_holdings_json_has_credential_keys_stripped(tmp_path):
     exit_code, data = _run(_brokerage(tmp_path, holdings))
 
     assert exit_code == ExitCode.SUCCESS
-    assert data["holdings"] == {"Public": {"A1": [{"symbol": "KAPA", "quantity": 2}]}}
+    assert data["broker"] == "Public"
+    assert data["holdings"] == {"A1": [{"symbol": "KAPA", "quantity": 2}]}
 
 
 def test_every_named_broker_is_read(tmp_path, capsys):

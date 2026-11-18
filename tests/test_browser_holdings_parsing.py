@@ -4,6 +4,8 @@ dropped row reads as nothing held and the sweep acts on that."""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from brokers.chase import parse_position
@@ -47,6 +49,19 @@ def test_chase_row_without_quantity_raises():
     del row["tradedUnitQuantity"]
     with pytest.raises(RuntimeError, match="KAPA"):
         parse_position(row)
+
+
+def test_chase_positions_call_keeps_a_row_with_a_bad_dollar_field(monkeypatch):
+    from brokers import chase
+
+    client = chase.ChaseClient(username="u", password="p")
+
+    async def positions(url, **kwargs):
+        return {"positions": [_chase_row(marketValue={"baseValueAmount": "n/a"})]}
+
+    monkeypatch.setattr(client, "_call_chase_api", positions)
+    (position,) = asyncio.run(client._fetch_holdings_json("9001"))
+    assert (position["symbol"], position["quantity"]) == ("KAPA", 3.0)
 
 
 def test_chase_rows_naming_nothing_or_holding_nothing_are_not_positions():

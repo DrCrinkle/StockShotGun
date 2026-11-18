@@ -299,7 +299,7 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 - **2026-11-18 — Untangle round 4 (after a fourth independent audit).** Fixes touching criteria here:
   - Safety: `automate` no longer oversells at an account-scoped broker (Robinhood, Fennel). A stock-back sell was sized to the broker total and fanned out to every account with that total on each leg, accounts holding none included; each account now sells its own whole shares (`execution.sell_plan.scoped_sell_legs`, shared with `sell_arrived`), and a trigger is marked executed only once every named account placed. Account-blind brokers still sell one blind order of their total (open decision for Taylor; `sell_arrived` refuses unequal accounts there).
   - "Fail loudly": a Chase or Wells Fargo position whose dollar field fails to parse is kept (the field reads None) instead of vanishing; an unreadable quantity raises.
-  - ISC-18 surfaces: CLI and TUI `holdings` read every selected broker instead of silently only the first. CLI JSON `data` now carries `brokers` and `holdings` keyed by broker (contract change from `broker` + one broker's holdings).
+  - ISC-18 surfaces: CLI and TUI `holdings` read every selected broker instead of silently only the first. With one `--broker` the JSON `data` is unchanged; with several it carries `brokers` and `holdings` keyed by broker.
   - Broker sessions close inside the event loop that opened them on every surface, the TUI included, through `orders.shared_engine`.
 
 ## Changelog

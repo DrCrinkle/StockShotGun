@@ -68,6 +68,15 @@ async def run_holdings(
             details=details,
         )
 
+    if len(brokers) == 1:
+        # The one-broker envelope stays as it always was.
+        (broker,) = brokers
+        return ExitCode.SUCCESS, {
+            "mock": context.mock_brokers,
+            "broker": broker,
+            "ticker": args.ticker,
+            "holdings": holdings[broker],
+        }
     return ExitCode.SUCCESS, {
         "mock": context.mock_brokers,
         "brokers": brokers,
