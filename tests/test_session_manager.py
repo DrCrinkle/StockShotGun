@@ -48,7 +48,6 @@ def test_concurrent_callers_initialize_once(fake_broker):
     first, second = asyncio.run(both())
     assert first == second == {"account_ids": ["a1"]}
     assert len(calls) == 1
-    assert manager.sessions["fake"] == {"account_ids": ["a1"]}
 
 
 def test_missing_credentials_never_call_the_getter(fake_broker, monkeypatch):
@@ -73,4 +72,6 @@ def test_a_login_needing_a_human_propagates_and_is_not_cached(fake_broker):
     manager = BrokerSessionManager()
     with pytest.raises(interaction.InteractionRequired):
         asyncio.run(manager.get_session("Fake"))
-    assert "fake" not in manager._initialized
+    behaviour["result"] = {"account_ids": ["a1"]}
+    assert asyncio.run(manager.get_session("Fake")) == {"account_ids": ["a1"]}
+    assert len(calls) == 2

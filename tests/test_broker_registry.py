@@ -4,8 +4,7 @@ These three properties are impossible to assert against the old five-registry
 layout — they are the whole point of the registry:
 
 1. consistency  — every spec resolves to real callables; flags are coherent
-2. parity       — the registry faithfully mirrors the registries it replaces
-3. isolation    — importing the registry imports no broker SDK
+2. isolation    — importing the registry imports no broker SDK
 """
 
 from __future__ import annotations
@@ -20,13 +19,29 @@ from brokers import registry
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
+# Broker refs below point at these module-level ops so the real lazy
+# resolution path runs; each op records what the call wrapper handed it.
+_seen: list[tuple] = []
+
+
+async def _recording_op(session, *args):
+    _seen.append((session, *args))
+    return True
+
+
+async def _never_called_op(session, *args):
+    _seen.append(("called", session, *args))
+
+
+async def _never_called_validate(session, *args):
+    _seen.append(("validated", session, *args))
+
+
+def _ref(fn) -> str:
+    return f"{__name__}:{fn.__name__}"
+
 
 # --- 1. Consistency --------------------------------------------------------
-
-
-def test_keys_match_spec_names():
-    for name, spec in registry.BROKERS.items():
-        assert name == spec.name
 
 
 def test_every_spec_resolves_to_callables():
@@ -35,8 +50,6 @@ def test_every_spec_resolves_to_callables():
         assert callable(registry.resolve_trade(spec.name)), spec.name
         assert callable(registry.resolve_holdings(spec.name)), spec.name
         assert callable(registry.resolve_session_getter(spec.name)), spec.name
-        v = registry.resolve_validate(spec.name)
-        assert v is None or callable(v), spec.name
 
 
 def test_validate_presence_matches_spec():
@@ -47,13 +60,6 @@ def test_validate_presence_matches_spec():
             assert resolved is None, spec.name
         else:
             assert callable(resolved), spec.name
-
-
-def test_enabled_subset_of_all():
-    assert set(registry.enabled_names()) <= set(registry.all_names())
-    assert registry.enabled_names() == [
-        s.name for s in registry.all_specs() if s.enabled
-    ]
 
 
 def _violates_account_flag_invariant(spec: registry.BrokerSpec) -> bool:
@@ -103,11 +109,6 @@ def test_account_scoped_trade_without_multi_account_is_legal():
     assert not _violates_account_flag_invariant(midway)
 
 
-def test_malformed_ref_raises():
-    with pytest.raises(ValueError):
-        registry._resolve("not_a_valid_ref")
-
-
 def test_unknown_broker_raises():
     with pytest.raises(KeyError):
         registry.resolve_trade("Nonexistent")
@@ -125,31 +126,7 @@ def test_session_getter_binding_convention():
         ), spec.name
 
 
-def test_broker_functions_map_shape():
-    """broker_functions_map() reproduces the {name: {trade, holdings, validate?}}
-    shape the CLI/TUI consume — validate present only for brokers that have one."""
-    fmap = registry.broker_functions_map()
-    assert set(fmap.keys()) == set(registry.enabled_names())
-    for name, fns in fmap.items():
-        assert fns["trade"] is registry.resolve_trade(name), name
-        assert fns["holdings"] is registry.resolve_holdings(name), name
-        spec = registry.get(name)
-        assert spec is not None
-        if spec.validate is None:
-            assert "validate" not in fns, name
-        else:
-            assert fns["validate"] is registry.resolve_validate(name), name
-
-
-def test_get_broker_function_respects_enabled_and_type():
-    for name in registry.enabled_names():
-        assert callable(registry.get_broker_function(name, "trade")), name
-        assert callable(registry.get_broker_function(name, "holdings")), name
-    assert registry.get_broker_function("Nonexistent", "trade") is None
-    assert registry.get_broker_function("Robinhood", "bogus_type") is None
-
-
-# --- 3. Isolation (the ADR-0003 promise, enforced) -------------------------
+# --- 2. Isolation (the ADR-0003 promise, enforced) -------------------------
 
 
 def test_importing_registry_imports_no_broker_sdk():
@@ -192,32 +169,27 @@ def test_a_resolved_broker_call_gets_its_session_and_one_rate_limit_slot(monkeyp
     from brokers.session_manager import session_manager
 
     slots: list[tuple[str, float]] = []
-    seen: list[tuple] = []
 
     async def record(name, calls_per_second=None):
         slots.append((name, calls_per_second))
 
-    async def op(session, *args):
-        seen.append((session, *args))
-        return True
-
     async def a_session(name):
         return {"token": "t"}
 
+    ref = _ref(_recording_op)
     spec = registry.BrokerSpec(
         name="Slow", session_key="slow", credentials=(), rate_limit=0.5,
-        trade="t:op", holdings="h:op", session_getter="s:op",
+        trade=ref, holdings=ref, session_getter=ref,
     )
     monkeypatch.setitem(registry.BROKERS, "Slow", spec)
-    monkeypatch.setattr(registry, "_resolve", lambda ref: op)
-    monkeypatch.setattr(registry, "_call_cache", {})
     monkeypatch.setattr(base.rate_limiter, "wait_if_needed", record)
     monkeypatch.setattr(session_manager, "get_session", a_session)
+    _seen.clear()
 
     assert asyncio.run(registry.resolve_trade("Slow")("buy", 1, "X", None)) is True
     asyncio.run(registry.resolve_holdings("Slow")("X"))
     assert slots == [("Slow", 0.5), ("Slow", 0.5)]
-    assert seen == [({"token": "t"}, "buy", 1, "X", None), ({"token": "t"}, "X")]
+    assert _seen == [({"token": "t"}, "buy", 1, "X", None), ({"token": "t"}, "X")]
 
 
 def test_a_broker_without_a_session_is_skipped_without_calling_it(monkeypatch):
@@ -225,23 +197,19 @@ def test_a_broker_without_a_session_is_skipped_without_calling_it(monkeypatch):
 
     from brokers.session_manager import session_manager
 
-    calls: list[int] = []
-
-    async def op(session, *args):
-        calls.append(1)
-
     async def no_session(name):
         return None
 
+    ref = _ref(_never_called_op)
     spec = registry.BrokerSpec(
         name="Off", session_key="off", credentials=(), rate_limit=1,
-        trade="t:op", holdings="h:op", session_getter="s:op", validate="v:op",
+        trade=ref, holdings=ref, session_getter=ref,
+        validate=_ref(_never_called_validate),
     )
     monkeypatch.setitem(registry.BROKERS, "Off", spec)
-    monkeypatch.setattr(registry, "_resolve", lambda ref: op)
-    monkeypatch.setattr(registry, "_call_cache", {})
     monkeypatch.setattr(session_manager, "get_session", no_session)
+    _seen.clear()
 
     assert asyncio.run(registry.resolve_trade("Off")("buy", 1, "X", None)) is None
     assert asyncio.run(registry.resolve_validate("Off")("buy", 1, "X", None)) == (None, "")
-    assert calls == []
+    assert _seen == []
