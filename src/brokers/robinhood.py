@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
 import robin_stocks.robinhood as rh
+from robin_stocks.robinhood import urls as rh_urls
+from robin_stocks.robinhood.globals import SESSION as RH_SESSION
 from brokers.base import api_cache, normalize_qty
 
 # Device-approval poll resilience. robin_stocks polls the push-approval
@@ -131,16 +133,32 @@ async def _submit_order_for_account(
         return False
 
 
+def _open_positions(account_number: str) -> List[dict]:
+    """Every open stock position on one account; raises when any page fails.
+
+    Not `rh.get_open_stock_positions`: robin_stocks turns a failed request
+    into `[None]`, which `filter_data` returns as `[]` (and a failed later page
+    into the pages read so far), so an unreadable account would look empty.
+    """
+    url: Optional[str] = rh_urls.positions_url(account_number=account_number)
+    params: Optional[Dict[str, str]] = {"nonzero": "true"}
+    positions: List[dict] = []
+    while url:
+        response = RH_SESSION.get(url, params=params)
+        response.raise_for_status()
+        page = response.json()
+        positions.extend(page["results"])
+        url, params = page.get("next"), None
+    return positions
+
+
 async def _collect_account_holdings(
     account: dict,
     ticker_filter: Optional[str],
 ) -> Tuple[str, Optional[List[dict]]]:
     """Retrieve and format holdings for a single account."""
     account_number = account["account_number"]
-    positions = await asyncio.to_thread(
-        rh.get_open_stock_positions,
-        account_number=account_number,
-    )
+    positions = await asyncio.to_thread(_open_positions, account_number)
 
     if not positions:
         return account_number, None

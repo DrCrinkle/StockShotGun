@@ -13,8 +13,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import requests
 
-from brokers import chase, fennel, public, robinhood, schwab, sofi, tradier, webull
+from brokers import chase, fennel, firstrade, public, robinhood, schwab, sofi, tradier, webull
 
 
 class _Response:
@@ -129,6 +130,64 @@ def test_robinhood_raises_when_one_account_cannot_be_read(monkeypatch):
     monkeypatch.setattr(robinhood, "_collect_account_holdings", collect)
     with pytest.raises(RuntimeError, match="R2"):
         asyncio.run(robinhood.robinGetHoldings({"account_ids": ["R1", "R2"]}))
+
+
+class _RobinhoodPage:
+    def __init__(self, status_code: int, payload: Any = None) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Server Error")
+
+    def json(self) -> Any:
+        return self._payload
+
+
+def _robinhood_pages(monkeypatch, *pages: _RobinhoodPage) -> None:
+    """One account, R1, whose positions endpoint answers with `pages`."""
+    replies = iter(pages)
+
+    async def accounts():
+        return [{"account_number": "R1"}]
+
+    monkeypatch.setattr(robinhood, "_get_robinhood_accounts", accounts)
+    monkeypatch.setattr(robinhood.RH_SESSION, "get", lambda url, params=None: next(replies))
+
+
+def test_robinhood_raises_when_the_positions_request_fails(monkeypatch):
+    """robin_stocks' own get_open_stock_positions returns [] here."""
+    _robinhood_pages(monkeypatch, _RobinhoodPage(500))
+    with pytest.raises(RuntimeError, match="R1"):
+        asyncio.run(robinhood.robinGetHoldings({"account_ids": ["R1"]}))
+
+
+def test_robinhood_raises_when_a_later_positions_page_fails(monkeypatch):
+    """robin_stocks returns the pages it read so far here."""
+    first = _RobinhoodPage(200, {"results": [], "next": "https://api.robinhood.com/positions/?cursor=2"})
+    _robinhood_pages(monkeypatch, first, _RobinhoodPage(503))
+    with pytest.raises(RuntimeError, match="R1"):
+        asyncio.run(robinhood.robinGetHoldings({"account_ids": ["R1"]}))
+
+
+def test_robinhood_account_with_no_positions_reads_as_empty(monkeypatch):
+    _robinhood_pages(monkeypatch, _RobinhoodPage(200, {"results": [], "next": None}))
+    assert asyncio.run(robinhood.robinGetHoldings({"account_ids": ["R1"]})) == {}
+
+
+def test_firstrade_raises_on_an_error_reply_to_the_positions_read(monkeypatch):
+    """The SDK hands back the reply body whatever the HTTP status."""
+
+    class _Accounts:
+        account_numbers = ["F1"]
+
+        def get_positions(self, account):
+            return {"error": "Session expired", "items": []}
+
+    monkeypatch.setattr(firstrade.ft_account, "FTAccountData", lambda session: _Accounts())
+    with pytest.raises(RuntimeError, match="Session expired"):
+        asyncio.run(firstrade.firstradeGetHoldings(object()))
 
 
 def test_sofi_raises_when_one_account_cannot_be_read(monkeypatch):

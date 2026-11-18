@@ -158,8 +158,13 @@ async def firstradeGetHoldings(ft_ss, ticker=None):
             positions = await asyncio.to_thread(
                 ft_accounts.get_positions, account_number
             )
-            if not positions:
-                continue
+            # The SDK returns the reply body whatever the HTTP status; every
+            # reply carries "error", empty on success.
+            if not isinstance(positions, dict) or positions.get("error"):
+                reason = positions.get("error") if isinstance(positions, dict) else positions
+                raise RuntimeError(
+                    f"Firstrade positions for account {account_number}: {reason}"
+                )
 
             formatted_positions = []
             for position in positions.get("items", []):
