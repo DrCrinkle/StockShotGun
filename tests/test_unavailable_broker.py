@@ -91,3 +91,23 @@ def test_a_proposal_executed_after_its_broker_failed_to_load_fails_that_leg(tmp_
     (leg,) = executed.legs
     assert (leg.ok, leg.reason) == (False, "broker_unavailable")
     assert leg.detail == "Public is unavailable: its broker module could not be loaded (ImportError: no SDK)"
+
+
+def test_a_sweep_reads_a_broker_that_failed_to_load_as_an_error_with_its_reason(tmp_path):
+    """Its position is an error naming the load failure, not
+    `broker_not_registered` (the engine holds it), and the sweep goes on."""
+    from agentic.router.rsa_tools import RsaTools
+    from harness import seed_trade
+
+    db = tmp_path / "automation.sqlite3"
+    trade_id, _ = seed_trade(db, "KAPA", "1:10", [("Public", "a1", 50)])
+    engine = ExecutionEngine.from_brokers(
+        {"Public": BrokerUnavailable("Public", "ImportError: no SDK")}, core=make_core(tmp_path)
+    )
+    out = asyncio.run(RsaTools(engine, store_path=str(db)).run_sweep(trade_id))
+
+    assert out["ok"]
+    (position,) = out["classifications"]
+    assert position["broker"] == "Public"
+    assert position["resolved_status"] == "error"
+    assert "Public is unavailable" in position["error"] and "ImportError: no SDK" in position["error"]

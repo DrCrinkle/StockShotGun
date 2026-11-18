@@ -795,6 +795,13 @@ def test_a_broker_that_failed_to_load_stays_owed_and_never_blocks_the_others(tmp
     assert _statuses(db, "buy_signals") == {1: "pending"}
     assert _broker_states(db, "buy") == {"Public": "owed", "Robinhood": "done"}
 
+    # Public loads again: it alone is sent the buy, and the signal closes.
+    engine, placed = _real_estate(tmp_path / "e3", ["R1", "R2"], public=True)
+    _, data = _run(tmp_path, db, engine, broker=("Robinhood", "Public"))
+    assert placed == [("Public", None)]
+    assert data["executed_buy_signals"] == [1]
+    assert _broker_states(db, "buy") == {"Public": "done", "Robinhood": "done"}
+
 
 def test_a_sell_owed_at_a_broker_that_failed_to_load_sells_everywhere_else(tmp_path):
     """The sell half: the holdings read of a broker the engine did not hold
