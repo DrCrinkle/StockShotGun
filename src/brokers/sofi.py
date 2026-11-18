@@ -8,6 +8,7 @@ import asyncio
 import pyotp
 import traceback
 from .browser_utils import (
+    save_cookie_jar,
     create_browser,
     describe_click_blocker,
     dismiss_consent_banner,
@@ -465,7 +466,7 @@ async def _sofi_authenticate(session_info):
         # Persist the jar so the device-trust cookies (did/kdt/auth0-mf) survive to
         # the next run instead of forcing a fresh MFA challenge every time.
         try:
-            await browser.cookies.save(session_info["cookies_path"])
+            await save_cookie_jar(browser, session_info["cookies_path"])
         except Exception as exc:  # non-fatal: auth succeeded either way
             print(f"Warning: could not save SoFi cookies: {exc}")
 

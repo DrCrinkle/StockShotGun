@@ -676,6 +676,7 @@ class FidelitySession:
         import zendriver.cdp.network as cdp_network
 
         from .browser_utils import (
+            save_cookie_jar,
             create_browser,
             fill_field,
             navigate_and_wait,
@@ -708,7 +709,7 @@ class FidelitySession:
                     break
             # The jar is re-saved from the same session that minted the token,
             # because the token is only valid alongside these cookies.
-            await browser.cookies.save(str(self.cookies_path))
+            await save_cookie_jar(browser, self.cookies_path)
         finally:
             await stop_browser(browser)
 
@@ -782,6 +783,7 @@ class FidelitySession:
         import zendriver.cdp.network as cdp_network  # noqa: PLC0415
 
         from .browser_utils import (  # noqa: PLC0415
+            save_cookie_jar,
             create_browser,
             get_page_url,
             navigate_and_wait,
@@ -858,10 +860,7 @@ class FidelitySession:
 
             # Refresh the jar too: the page load rotates short-lived cookies.
             try:
-                await asyncio.wait_for(
-                    browser.cookies.save(str(self.cookies_path)), timeout=15
-                )
-                os.chmod(self.cookies_path, 0o600)
+                await save_cookie_jar(browser, self.cookies_path)
             except Exception as exc:  # non-fatal — the token is what we came for
                 broker_event(
                     f"Harvested the Fidelity token but could not re-save the "
@@ -1727,6 +1726,7 @@ async def fidelity_interactive_login(headless: bool = False) -> bool:
     Returns True when the jar and the session context were both saved.
     """
     from .browser_utils import (  # noqa: PLC0415
+        save_cookie_jar,
         create_browser,
         get_page_url,
         navigate_and_wait,
@@ -1767,10 +1767,7 @@ async def fidelity_interactive_login(headless: bool = False) -> bool:
             return False
 
         try:
-            await asyncio.wait_for(
-                browser.cookies.save(str(state.cookies_path)), timeout=15
-            )
-            os.chmod(state.cookies_path, 0o600)
+            await save_cookie_jar(browser, state.cookies_path)
         except Exception as exc:
             broker_event(
                 f"Fidelity login succeeded but the cookie jar could not be saved: "

@@ -10,6 +10,7 @@ from typing import cast
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from .browser_utils import (
+    save_cookie_jar,
     BrowserBrokerClient,
     headless_from_env,
     create_browser,
@@ -141,9 +142,7 @@ class WellsFargoClient(BrowserBrokerClient):
         """Save current browser cookies for future sessions (best-effort)."""
         assert self._browser is not None
         try:
-            await asyncio.wait_for(
-                self._browser.cookies.save(self.COOKIES_PATH), timeout=5
-            )
+            await save_cookie_jar(self._browser, self.COOKIES_PATH, timeout=5)
             logger.debug("Saved Wells Fargo cookies")
         except Exception as e:
             logger.debug("Could not save cookies: %s", e)

@@ -8,6 +8,13 @@ import logging
 from zendriver import Browser
 
 logger = logging.getLogger(__name__)
+async def save_cookie_jar(browser, path, timeout: float = 15) -> None:
+    """Persist a browser's cookies, readable by the owner only: the jar is a
+    logged-in session."""
+    await asyncio.wait_for(browser.cookies.save(str(path)), timeout=timeout)
+    os.chmod(path, 0o600)
+
+
 
 def headless_from_env(default: bool) -> bool:
     """HEADLESS=true/false; unset uses the broker's default (headed where CAPTCHAs are common)."""
