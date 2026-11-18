@@ -226,6 +226,50 @@ def pre_round6_store(
         conn.close()
 
 
+# The buy-signal side of a store as round 6 left it: `superseded_by`, the
+# one-pending-per-terms index over the terms as written (so "1:20" and
+# "1 : 20" are two sets of terms), no canonical-terms marker. Frozen here,
+# never read from `rsa_domain.db`.
+_POST_ROUND6_SIGNALS = (
+    _PRE_ROUND6_SIGNALS.replace(
+        "    executed_at TEXT\n);\nCREATE TABLE automation_targets",
+        "    executed_at TEXT,\n    superseded_by INTEGER\n);\nCREATE TABLE automation_targets",
+    )
+    + """
+CREATE UNIQUE INDEX ux_buy_signals_one_pending_per_terms ON buy_signals(
+    UPPER(ticker), IFNULL(target_date, ''), IFNULL(ratio, ''), IFNULL(round_num, '')
+) WHERE status = 'pending';
+"""
+)
+
+
+def post_round6_store(
+    path: str | Path,
+    buys: list[tuple[str, str | None, str | None, int | None, str, int | None]],
+    targets: tuple[tuple[int, str, str, str], ...] = (),
+) -> None:
+    """A store file as round 6 left it, holding `buys` `(ticker, target_date,
+    ratio, round_num, status, superseded_by)`, ids from 1 in order, and buy
+    `targets` `(signal id, broker, account_id, state)`."""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(_POST_ROUND6_SIGNALS)
+        conn.executemany(
+            "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes, signal_key,"
+            " status, superseded_by, created_at)"
+            " VALUES (?, ?, ?, ?, '', ?, ?, ?, '2026-11-01T09:00:00')",
+            [(*buy[:4], f"key-{n}", *buy[4:]) for n, buy in enumerate(buys, start=1)],
+        )
+        conn.executemany(
+            "INSERT INTO automation_targets(kind, source_id, broker, account_id, state,"
+            " updated_at) VALUES ('buy', ?, ?, ?, ?, '2026-11-01T09:00:00')",
+            targets,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
     """Raw rows from the store, for a test that must see exactly what was
     written. Production code reads through the stores, never this."""

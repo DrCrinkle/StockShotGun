@@ -287,7 +287,9 @@ class AutomationRecapStore:
             )
 
             for signal in result.upcoming:
-                terms = (signal.ticker, signal.date_mmdd, signal.ratio, signal.round_num)
+                terms = db.buy_terms(
+                    signal.ticker, signal.date_mmdd, signal.ratio, signal.round_num
+                )
                 existing = self._buy_signal_with_terms(*terms)
                 if existing is None:
                     counts["new_buy_signals"] += self._insert_new(
@@ -365,8 +367,9 @@ class AutomationRecapStore:
     def _buy_signal_with_terms(
         self, ticker: str, target_date: str | None, ratio: str | None, round_num: int | None
     ) -> sqlite3.Row | None:
-        """The buy signal with these terms, whatever wrote it and whatever its
-        status: the pending one if there is one, else the oldest."""
+        """The buy signal with these terms (in `db.buy_terms` form, as every
+        writer stores them), whatever wrote it and whatever its status: the
+        pending one if there is one, else the oldest."""
         return self.conn.execute(
             "SELECT id, status, notes FROM buy_signals WHERE UPPER(ticker) = UPPER(?) "
             "AND target_date IS ? AND ratio IS ? AND round_num IS ? "
@@ -654,7 +657,7 @@ class AutomationRecapStore:
             if row["effective_date"]:
                 target_mmdd = to_mmdd(date.fromisoformat(row["effective_date"]))
 
-            terms = (row["ticker"], target_mmdd, row["ratio"], None)
+            terms = db.buy_terms(row["ticker"], target_mmdd, row["ratio"], None)
             existing = self._buy_signal_with_terms(*terms)
             if existing is not None:
                 # One buy signal per set of terms: a second would buy again.
@@ -668,12 +671,10 @@ class AutomationRecapStore:
                 INSERT INTO buy_signals(
                     ticker, target_date, ratio, round_num, notes,
                     signal_key, status, created_at
-                ) VALUES (?, ?, ?, NULL, ?, ?, 'pending', ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
                 """,
                 (
-                    row["ticker"],
-                    target_mmdd,
-                    row["ratio"],
+                    *terms,
                     f"promoted from calendar_signals #{signal_id} ({row['source']})",
                     key,
                     now.isoformat(),

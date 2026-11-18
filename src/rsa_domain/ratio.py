@@ -50,6 +50,21 @@ def parse_ratio(text: str) -> SplitRatio:
     return _from_terms(match.group(1), match.group(2))
 
 
+def canonical_ratio(text: str | None) -> str | None:
+    """A ratio as the store keeps it, so two spellings of one split compare
+    equal: its lowest whole terms ("1 : 20", "2:40" and "1:20" are all
+    "1:20", the same split by `parse_ratio`'s reading). None for no ratio
+    (None or blank). Text that is not a ratio (only an old row could hold
+    one) comes back stripped, so it still equals itself and the store that
+    holds it still opens."""
+    if text is None or not str(text).strip():
+        return None
+    try:
+        return str(parse_ratio(str(text)))
+    except ValueError:
+        return str(text).strip()
+
+
 def find_ratio(text: str) -> tuple[SplitRatio, str] | None:
     """The first ratio written inside free text, with the text it was written
     as, or None. A match with a zero term is not a ratio and is passed over."""
