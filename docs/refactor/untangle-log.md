@@ -197,3 +197,12 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
 - P7a ✅ RSA modules moved into src/rsa_domain/ (ledger, sweep, sweep_persistence, recap, signals); docs paths updated. Name avoids PyPI `rsa`.
 - P9 (part) ✅ WF "\\n" split bug; WF login predicates one marker set; BrowserBrokerClient base (Chase/WF); WF account cache cleared with browser; phone_suffix dead param gone; Fidelity ctx writers merge (trade token no longer dropped); one HEADLESS reader; jars chmod 600 everywhere.
   - Left (live-only): SoFi hardcoded Windows UA on curl_cffi impersonate; Fidelity two harvesters / trade_token validation 3x per order; Chase/WF fixed sleeps; sofi 37 prints.
+- P8a ✅ launcher passes exit codes; --from-file checked first and allowed only with buy/sell (fidelity-login/webull-token --from-file ran a batch); parse-error envelope derives action names from the parser.
+- P8 misc ✅ enforcement.limits.leg_usd (6 copies); execution/redaction.py (2 copies of credential stems); settings.env_number (3 copies; breaker `threshold or env` zero bug); PlaceResult moved to ports.py.
+- P7b ⏳ delegated (Opus, isolated worktree): one rsa_domain service for sweep/scan/recap/ledger/status; engine + CLI become adapters.
+- P8b ⏳ after P7b: one order-submission flow for trade/batch/automate/TUI (5 copies), TUI status set from results (retire never-set authing/timed-out states, spinner loop, retry-timed-out button), --account policy table, shared flags accepted-and-dropped (argv contract: flags before subcommand must keep parsing).
+
+## OPEN for Taylor
+1. Reconciliation gate: no caller supplies a stored ledger quantity, so it can never fire (prefetch removed, outcome unchanged). Wire RSA ledger qty into it, or delete the gate and ISC-41?
+2. Market orders are valued at a $0 reference price, so they never count toward SSG_MAX_ORDER_USD / SSG_MAX_DAILY_USD. Require a quote for market orders (would reject when no quote)?
+3. RsaStore.mark_sold is never called by the sell path, so every RSA trade stays open and an identical re-buy after a completed sell is refused as a duplicate. Mark sold on a filled sell_arrived execution?
