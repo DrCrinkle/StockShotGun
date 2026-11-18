@@ -18,7 +18,7 @@ from execution.in_process import InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-from harness import holdings_spec, make_core
+from harness import holdings_spec, make_core, rsa_router
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngi
         holdings_spec("FakeB", {"TSLA": 100.0}),
     ]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    return ExecutionEngine(
+    return rsa_router(
         broker_servers=servers,
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -136,7 +136,7 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
 
     core = make_core(tmp_path)
     spec = holdings_spec("FakeA", {"AMB": 10.0})
-    r = ExecutionEngine(
+    r = rsa_router(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -175,7 +175,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
     store.close()
 
     core = make_core(tmp_path)
-    router = ExecutionEngine(
+    router = rsa_router(
         broker_servers={},  # NO brokers registered
         core=core,
         provider=PermissiveAccountStatusProvider(),

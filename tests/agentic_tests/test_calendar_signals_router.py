@@ -18,13 +18,13 @@ from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from rsa_domain.service import SignalSource  # type: ignore[import-untyped]
 from rsa_domain.signals.nasdaq import CalendarSignal
-from harness import make_core
+from harness import make_core, rsa_router
 
 
 @pytest.fixture
 def engine(tmp_path: Path) -> ExecutionEngine:
     core = make_core(tmp_path)
-    return ExecutionEngine(
+    return rsa_router(
         broker_servers={},
         core=core,
         provider=PermissiveAccountStatusProvider(),

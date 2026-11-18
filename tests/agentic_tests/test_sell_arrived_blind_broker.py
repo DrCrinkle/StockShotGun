@@ -17,7 +17,7 @@ from typing import Any
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from harness import make_core
+from harness import make_core, rsa_router
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
 
 
@@ -55,7 +55,7 @@ def _blind_engine(
 
     core = make_core(tmp_path)
     spec = BrokerMCPSpec(name="Blind", trade_fn=trade, holdings_fn=holdings)
-    engine = ExecutionEngine(
+    engine = rsa_router(
         broker_servers={"Blind": InProcessBroker(spec, core=core)},
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -78,7 +78,7 @@ def test_expanded_positions_sell_as_one_blind_leg(tmp_path: Path):
     assert "not_proposed" not in out
 
     result = asyncio.run(
-        engine.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
+        engine.engine.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
     ).as_dict()
     assert (result["success_count"], result["failure_count"]) == (1, 0)
     # One order, no account named: the broker sells 4 in each account itself.

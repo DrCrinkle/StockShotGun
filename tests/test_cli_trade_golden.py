@@ -380,7 +380,6 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
         broker_servers={"Public": _NoAccounts(), "Robinhood": _NoAccounts()},
         core=make_core(tmp_path),
         provider=PermissiveAccountStatusProvider(),
-        store_path=str(tmp_path / "automation.sqlite3"),
     )
 
     async def init_sessions(brokers):

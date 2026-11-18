@@ -36,46 +36,31 @@ def test_whitespace_is_stripped(monkeypatch, tmp_path):
     assert resolve_store_path() == str(target)
 
 
-def test_engine_fields_resolve_from_env(monkeypatch, tmp_path):
-    """The dataclass defaults must be resolved per-instantiation, not frozen
-    at import time — the router process reads the env var the plugin sets."""
-    from execution.engine import ExecutionEngine
+def test_rsa_tools_store_resolves_from_env(monkeypatch, tmp_path):
+    """The default must be resolved per instance, not frozen at import time:
+    the router process reads the env var the plugin sets."""
+    from agentic.router.rsa_tools import RsaTools
 
     target = tmp_path / "automation.sqlite3"
     monkeypatch.setenv("SSG_DB_PATH", str(target))
-    engine = ExecutionEngine(
-        broker_servers={},
-        core=object(),  # type: ignore[arg-type]
-        provider=object(),  # type: ignore[arg-type]
-    )
-    assert engine.store_path == str(target)
+    assert RsaTools(engine=object()).store_path == str(target)  # type: ignore[arg-type]
 
 
-def test_engine_fields_keep_default_when_unset(monkeypatch):
-    from execution.engine import ExecutionEngine
+def test_rsa_tools_store_keeps_default_when_unset(monkeypatch):
+    from agentic.router.rsa_tools import RsaTools
 
     monkeypatch.delenv("SSG_DB_PATH", raising=False)
-    engine = ExecutionEngine(
-        broker_servers={},
-        core=object(),  # type: ignore[arg-type]
-        provider=object(),  # type: ignore[arg-type]
-    )
-    assert engine.store_path == str(DEFAULT_STORE_PATH)
+    assert RsaTools(engine=object()).store_path == str(DEFAULT_STORE_PATH)  # type: ignore[arg-type]
 
 
 def test_explicit_argument_still_wins(monkeypatch, tmp_path):
-    """An explicit path (CLI `--db-path`, tests pointing at a copy) must not
-    be overridden by the env var."""
-    from execution.engine import ExecutionEngine
+    """An explicit path (tests pointing at a copy) must not be overridden by
+    the env var."""
+    from agentic.router.rsa_tools import RsaTools
 
     monkeypatch.setenv("SSG_DB_PATH", str(tmp_path / "env.sqlite3"))
-    engine = ExecutionEngine(
-        broker_servers={},
-        core=object(),  # type: ignore[arg-type]
-        provider=object(),  # type: ignore[arg-type]
-        store_path="/tmp/explicit.sqlite3",
-    )
-    assert engine.store_path == "/tmp/explicit.sqlite3"
+    tools = RsaTools(engine=object(), store_path="/tmp/explicit.sqlite3")  # type: ignore[arg-type]
+    assert tools.store_path == "/tmp/explicit.sqlite3"
 
 
 def test_unexpanded_placeholder_is_reported_as_such(monkeypatch):

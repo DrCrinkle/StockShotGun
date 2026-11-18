@@ -1,6 +1,6 @@
 """`sweep` command handler — post-reverse-split share detection across brokers.
 
-Two forms, both over `rsa_domain` (the same sweep the engine's `run_sweep`
+Two forms, both over `rsa_domain` (the same sweep the router's `run_sweep`
 MCP tool runs): `sweep TICKER --ratio N:D --pre-qty N` reads every account at
 the chosen brokers; `sweep --from-trade ID` classifies a ledger trade's
 positions and records what it saw.
@@ -34,6 +34,7 @@ from cli.common import (
     selected_brokers,
     store_path,
 )
+from orders.rsa_reader import ledger_reader
 
 
 def _sweep_result_to_dict(result: SweepResult) -> dict[str, Any]:
@@ -100,7 +101,7 @@ async def _holdings_reader(
         return live
     brokerage = await brokerage_for(context)
     await brokerage.init_sessions(brokers)
-    return brokerage.engine.read_holdings
+    return ledger_reader(brokerage.engine)
 
 
 async def _sweep_trade(args, parser, context, live: HoldingsReader | None) -> dict[str, Any]:

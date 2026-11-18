@@ -29,7 +29,6 @@ def engine(tmp_path: Path) -> ExecutionEngine:
         broker_servers={},
         core=core,
         provider=PermissiveAccountStatusProvider(),
-        store_path=str(tmp_path / "automation.sqlite3"),
     )
 
 

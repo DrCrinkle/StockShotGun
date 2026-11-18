@@ -7,9 +7,12 @@ them too.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+from agentic.router.rsa_tools import RsaTools
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
+from execution.engine import ExecutionEngine
 from execution.in_process import BrokerMCPSpec
 
 
@@ -27,6 +30,23 @@ def make_core(
         audit=AuditLog(directory / "audit.jsonl"),
         breaker=CircuitBreaker(threshold=threshold, cooldown_seconds=cooldown_seconds),
         proposal_ttl_seconds=proposal_ttl_seconds,
+    )
+
+
+def rsa_router(
+    *,
+    store_path: str | None = None,
+    signal_sources: Any = None,
+    edgar_fetcher: Any = None,
+    **engine_fields: Any,
+) -> RsaTools:
+    """The router's RSA tools over an `ExecutionEngine(**engine_fields)`; the
+    engine itself is `.engine`."""
+    return RsaTools(
+        ExecutionEngine(**engine_fields),
+        **({"store_path": store_path} if store_path is not None else {}),
+        signal_sources=signal_sources,
+        edgar_fetcher=edgar_fetcher,
     )
 
 

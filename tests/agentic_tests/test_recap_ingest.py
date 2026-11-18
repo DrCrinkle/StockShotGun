@@ -15,7 +15,7 @@ from rsa_domain.recap import (  # type: ignore[import-untyped]
     AutomationRecapStore,
     parse_chat_recap,
 )
-from harness import make_core
+from harness import make_core, rsa_router
 
 
 SAMPLE_RECAP = """ -Stocks Back and Latest-
@@ -159,7 +159,7 @@ def test_record_recap_deduplicates_on_replay(tmp_path: Path):
 @pytest.fixture
 def router(tmp_path: Path) -> ExecutionEngine:
     core = make_core(tmp_path)
-    return ExecutionEngine(
+    return rsa_router(
         broker_servers={},
         core=core,
         provider=PermissiveAccountStatusProvider(),

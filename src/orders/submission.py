@@ -18,6 +18,7 @@ from typing import Any
 from brokers.accounts import is_blind
 from enforcement import GateError
 from execution.engine import AccountTargetError
+from orders.rsa_reader import ledger_reader
 from rsa_domain.service import RsaService, TradeRefused  # type: ignore[import-untyped]
 
 DRY_RUN_BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
@@ -368,7 +369,7 @@ async def record_buy(
             ticker=order.ticker,
             split_ratio=ratio,
             execution=execution,
-            read_holdings=engine.read_holdings,
+            read_holdings=ledger_reader(engine),
             expected_split_date=terms.split_date,
             signal_id=terms.signal_id,
         )
