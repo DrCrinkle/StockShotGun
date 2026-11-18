@@ -110,8 +110,9 @@ def profile_for(broker: str) -> BrokerSplitProfile:
 
 # Reads one broker's holdings of one symbol: `{account_id: [position, ...]}`,
 # None when the broker has no session (not configured), raising when the read
-# failed and `BrokerNotRegistered` when the surface runs no such broker. The
-# CLI passes the registry's holdings functions, the engine its broker servers.
+# failed and `BrokerNotRegistered` when the surface runs no such broker. Every
+# caller (the CLI sweep, the router's RSA tools, the order-submission flow's
+# ledger write) passes `orders.rsa_reader.ledger_reader(engine)`.
 HoldingsReader = Callable[[str, str], Awaitable[Any]]
 
 

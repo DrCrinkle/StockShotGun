@@ -287,3 +287,41 @@ def test_mock_sweep_reads_no_broker(tmp_path, monkeypatch):
     assert exit_code == ExitCode.SUCCESS
     assert data["mock"] is True
     assert {r["broker"] for r in data["results"]} == {"Fennel", "Public"}
+
+
+def test_from_trade_sweeps_the_rest_when_a_position_is_at_a_broker_no_longer_enabled(tmp_path):
+    """The ninth audit's probe, live in the real ledger (DSPAC was removed
+    2026-11-15 with positions still recorded): with no `--broker`, the
+    ledger's broker names were checked against the enabled brokers and one
+    removed broker refused the whole sweep (exit 2). The ledger's names now
+    go to the reader unchecked, so that position is reported on its own, as
+    the router's `run_sweep` reports it, and the rest sweep. Exit policy is
+    unchanged: non-zero only when nothing at all was read."""
+    db_path = tmp_path / "db.sqlite3"
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("Fennel", "primary", 3), ("DSPAC", "primary", 3)])
+    engine = _engine(Fennel=ARRIVED, DSPAC=UnknownBroker("DSPAC"))
+
+    exit_code, data = _sweep(
+        _args(db_path, ticker=None, ratio=None, broker=None, from_trade=trade_id), engine=engine
+    )
+
+    assert exit_code == ExitCode.SUCCESS
+    assert data["selected_brokers"] == ["DSPAC", "Fennel"]
+    by_broker = {r["broker"]: r for r in data["results"]}
+    assert by_broker["Fennel"]["status"] == "share_arrived"
+    assert by_broker["DSPAC"]["status"] == "error"
+    assert "broker_not_registered" in by_broker["DSPAC"]["details"]
+
+
+def test_from_trade_still_refuses_a_broker_name_the_operator_mistyped(tmp_path):
+    db_path = tmp_path / "db.sqlite3"
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("Fennel", "primary", 3)])
+
+    with pytest.raises(CliRuntimeError) as refused:
+        _sweep(
+            _args(db_path, ticker=None, ratio=None, broker=["Fenel"], from_trade=trade_id),
+            engine=_engine(Fennel=ARRIVED),
+        )
+
+    assert refused.value.exit_code == ExitCode.INVALID_ARGS
+    assert "Invalid broker specified: Fenel" in str(refused.value)
