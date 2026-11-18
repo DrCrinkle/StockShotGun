@@ -6,7 +6,7 @@ It used to set every broker to "queued" on submit and leave it there: the
 
 from __future__ import annotations
 
-from cli.submission import Order, OrderOutcome, Skip
+from orders.submission import Order, OrderOutcome, Skip
 from tui.broker_status import FAILED, PLACED, QUEUED, SKIPPED, advance, queued, settle
 
 

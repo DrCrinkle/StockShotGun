@@ -5,7 +5,7 @@ Kept apart from urwid so it can be tested without a screen.
 
 from collections.abc import Iterable, Mapping
 
-from cli.submission import OrderOutcome
+from orders.submission import OrderOutcome
 
 QUEUED = "queued"
 PLACED = "placed"

@@ -1,6 +1,6 @@
 """Main TUI application with run_tui() function.
 
-Orders go through the same submission flow as the CLI (`cli.submission`);
+Orders go through the same submission flow as the CLI (`orders.submission`);
 this module only collects them and renders what became of them.
 """
 
@@ -13,8 +13,8 @@ from collections.abc import Hashable
 import interaction
 import settings
 from brokers import registry, session_manager
-from cli.common import get_engine
-from cli.submission import Order, OrderRefused, submit_orders
+from orders.shared_engine import get_engine
+from orders.submission import Order, OrderRefused, submit_orders
 from tui import broker_status
 from tui.config import PALETTE
 from tui.holdings_view import HoldingsView

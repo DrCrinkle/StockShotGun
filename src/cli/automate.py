@@ -1,6 +1,6 @@
 """`automate`: ingest a chat recap, turn due buy signals and pending sell
 triggers into orders, run them through the shared submission flow
-(`cli.submission`), and mark each signal executed once its orders placed."""
+(`orders.submission`), and mark each signal executed once its orders placed."""
 
 import json
 from collections import defaultdict
@@ -22,7 +22,7 @@ from cli.common import (
     store_path,
     submit,
 )
-from cli.submission import Emit, Order, OrderOutcome
+from orders.submission import Emit, Order, OrderOutcome
 from rsa_domain.dates import in_year  # type: ignore[import-untyped]
 
 # Where an order came from: ("buy", buy_signals.id) or ("sell", trigger id).

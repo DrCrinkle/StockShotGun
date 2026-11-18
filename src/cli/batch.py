@@ -1,5 +1,5 @@
 """`--from-file` batch: validate a JSON order file, then run every order
-through the shared submission flow (`cli.submission`) and render the batch
+through the shared submission flow (`orders.submission`) and render the batch
 envelope."""
 
 import json
@@ -18,7 +18,7 @@ from cli.common import (
     store_path,
     submit,
 )
-from cli.submission import Order
+from orders.submission import Order
 
 
 def _validate_batch_orders(file_path):

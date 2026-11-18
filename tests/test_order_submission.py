@@ -1,4 +1,4 @@
-"""The one order-submission flow (`cli.submission.submit_orders`).
+"""The one order-submission flow (`orders.submission.submit_orders`).
 
 Every surface that places orders (buy/sell, batch, automate, TUI) runs it, so
 its guarantees are pinned here once: sessions before the engine, every order
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from cli.submission import (
+from orders.submission import (
     DRY_RUN_BANNER,
     Order,
     OrderRefused,
@@ -299,8 +299,9 @@ def test_only_the_submission_flow_proposes_or_executes_orders():
         ROOT / "src" / "main.py",
         *sorted((ROOT / "src" / "cli").glob("*.py")),
         *sorted((ROOT / "src" / "tui").glob("*.py")),
+        *sorted((ROOT / "src" / "orders").glob("*.py")),
     ]
-    flow = ROOT / "src" / "cli" / "submission.py"
+    flow = ROOT / "src" / "orders" / "submission.py"
     callers = [
         path.relative_to(ROOT).as_posix()
         for path in surfaces

@@ -1,11 +1,7 @@
-"""Helpers shared by more than one CLI handler module.
+"""What the CLI command handlers share: the brokerage a command runs against,
+broker-name checks, the CLI adapter over the order-submission flow, and how
+an order run's results render."""
 
-Anything used by 2+ of cli.sweep / cli.batch / cli.automate / cli.trade (or by
-those plus the inline handlers left in main.run_cli) lives here so the handler
-modules never need to import from each other in a way that creates a cycle.
-"""
-
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import settings
@@ -13,7 +9,8 @@ import sys
 from typing import Any, NoReturn
 
 from brokers import registry, session_manager  # type: ignore[import-untyped]
-from cli.submission import (
+from orders.shared_engine import get_engine
+from orders.submission import (
     Order,
     OrderOutcome,
     OrderRefused,
@@ -27,24 +24,6 @@ from cli_runtime import (  # type: ignore[import-untyped]
     compute_trade_exit_code,
 )
 from execution.engine import AccountTargetError
-
-_engine: Any = None
-_engine_lock = asyncio.Lock()
-
-
-async def get_engine() -> Any:
-    """Lazy singleton ExecutionEngine for the CLI.
-
-    Built on demand so import-time side effects stay zero — CLI importers
-    that never run a buy/sell don't pay the broker-discovery cost.
-    """
-    global _engine
-    async with _engine_lock:
-        if _engine is None:
-            from execution.engine import ExecutionEngine
-
-            _engine = ExecutionEngine.from_all_brokers()
-        return _engine
 
 
 @dataclass(frozen=True)

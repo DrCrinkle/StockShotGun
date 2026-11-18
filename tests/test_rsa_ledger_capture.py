@@ -1,4 +1,4 @@
-"""RSA ledger capture for every placed buy (`cli.submission.record_buy`).
+"""RSA ledger capture for every placed buy (`orders.submission.record_buy`).
 
 The ledger used to be written only by the MCP router, then by buy/sell and
 batch; automate and TUI buys never reached it, so the sweep could not see
@@ -9,7 +9,7 @@ run's own store. These tests write a real ledger in a temp database.
 import asyncio
 from datetime import date, datetime
 
-from cli.submission import Order, OrderOutcome, ledger_terms, record_buy
+from orders.submission import Order, OrderOutcome, ledger_terms, record_buy
 from engine_fake import FakeEngine
 from rsa_domain.recap import AutomationRecapStore
 from rsa_domain.service import RsaService

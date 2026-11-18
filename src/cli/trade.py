@@ -1,5 +1,5 @@
 """`buy` / `sell`: one order across the selected brokers, through the shared
-submission flow (`cli.submission`), rendered as the trade envelope."""
+submission flow (`orders.submission`), rendered as the trade envelope."""
 
 from typing import Any
 
@@ -17,7 +17,7 @@ from cli.common import (
     store_path,
     submit,
 )
-from cli.submission import Order
+from orders.submission import Order
 
 
 async def run_trade(
