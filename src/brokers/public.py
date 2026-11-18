@@ -84,7 +84,7 @@ async def _generate_access_token(api_secret):
         return None
 
 
-async def _refresh_token_if_needed(session_manager):
+async def _refresh_token_if_needed(session):
     """Refresh the Public access token if it's expired or about to expire."""
     PUBLIC_API_SECRET = os.getenv("PUBLIC_API_SECRET")
     if not PUBLIC_API_SECRET:
@@ -96,10 +96,7 @@ async def _refresh_token_if_needed(session_manager):
         # Generate new token
         new_token = await _generate_access_token(PUBLIC_API_SECRET)
         if new_token:
-            # Update session with new token
-            session = session_manager.sessions.get("public")
-            if session:
-                session["access_token"] = new_token
+            session["access_token"] = new_token
             return new_token
         return None
 
@@ -148,7 +145,7 @@ def _error_reason(response) -> str:
     return str(body)[:300]
 
 
-async def publicTrade(side, qty, ticker, price):
+async def publicTrade(session, side, qty, ticker, price):
     """Execute a trade on Public across all accounts.
 
     Returns:
@@ -157,15 +154,8 @@ async def publicTrade(side, qty, ticker, price):
         None: No credentials (broker skipped)
     """
 
-    from brokers.session_manager import session_manager
-
-    session = await session_manager.get_session("Public")
-    if not session:
-        print("No Public credentials supplied, skipping")
-        return None
-
     # Refresh token if needed before trading
-    access_token = await _refresh_token_if_needed(session_manager)
+    access_token = await _refresh_token_if_needed(session)
     if not access_token:
         print("Failed to refresh Public access token")
         return None
@@ -222,7 +212,7 @@ async def publicTrade(side, qty, ticker, price):
             # Handle token expiration - refresh and retry once
             if response.status_code == 401:
                 print(f"Token expired, refreshing and retrying order for {ticker}...")
-                new_token = await _refresh_token_if_needed(session_manager)
+                new_token = await _refresh_token_if_needed(session)
                 if new_token:
                     session["access_token"] = new_token
                     headers["Authorization"] = f"Bearer {new_token}"
@@ -259,18 +249,11 @@ async def publicTrade(side, qty, ticker, price):
     return success_count > 0
 
 
-async def publicGetHoldings(ticker=None):
+async def publicGetHoldings(session, ticker=None):
     """Get holdings from Public across all accounts."""
 
-    from brokers.session_manager import session_manager
-
-    session = await session_manager.get_session("Public")
-    if not session:
-        print("No Public credentials supplied, skipping")
-        return None
-
     # Refresh token if needed before fetching holdings
-    access_token = await _refresh_token_if_needed(session_manager)
+    access_token = await _refresh_token_if_needed(session)
     if not access_token:
         print("Failed to refresh Public access token")
         return None
@@ -298,7 +281,7 @@ async def publicGetHoldings(ticker=None):
             # Handle token expiration - refresh and retry once
             if response.status_code == 401:
                 print("Token expired, refreshing and retrying holdings fetch...")
-                new_token = await _refresh_token_if_needed(session_manager)
+                new_token = await _refresh_token_if_needed(session)
                 if new_token:
                     session["access_token"] = new_token
                     headers["Authorization"] = f"Bearer {new_token}"

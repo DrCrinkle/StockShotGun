@@ -27,7 +27,7 @@ from enforcement.circuit_breaker import CircuitBreaker
 
 def _fake_spec(name: str) -> BrokerMCPSpec:
     async def fake_trade(side, qty, ticker, price):
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker=None):
         return {ticker or "ALL": 0.0}

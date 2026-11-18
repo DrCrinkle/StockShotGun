@@ -71,7 +71,7 @@ def _fake_spec(name: str = "FakeBroker") -> tuple[BrokerMCPSpec, list[Any]]:
         side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
     ) -> Any:
         calls.append(("trade", side, qty, ticker, price, account_id))
-        return {"ok": True, "fill_qty": qty, "fill_price": price or 0.0}
+        return True
 
     async def fake_holdings(ticker: str | None = None) -> Any:
         calls.append(("holdings", ticker))
@@ -179,7 +179,7 @@ def _account_blind_spec(name: str = "BlindBroker") -> tuple[BrokerMCPSpec, list[
 
     async def fake_trade(side: str, qty: float, ticker: str, price: float | None) -> Any:
         calls.append(("trade", side, qty, ticker, price))
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 0.0}
@@ -404,12 +404,13 @@ def test_trade_fn_returning_false_fails_the_leg(core: EnforcementCore):
     assert "not placed" in result.detail
 
 
-def test_trade_fn_returning_none_still_succeeds(core: EnforcementCore):
-    # The documented template prints and returns None on success — flipping
-    # None to a failure would mark every account-blind broker failed.
+def test_trade_fn_returning_none_is_not_recorded_as_placed(core: EnforcementCore):
+    # None is a broker that was skipped or bailed before sending (no session,
+    # no token, no accounts). Recording it as placed put brokers that never
+    # bought into the success count and the RSA ledger.
     result = _place_live(core, _returning_spec(None))
-    assert result.ok is True
-    assert result.detail == "placed"
+    assert result.ok is False
+    assert result.reason == "broker_reported_failure"
 
 
 def test_trade_fn_returning_true_succeeds(core: EnforcementCore):

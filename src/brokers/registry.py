@@ -434,11 +434,14 @@ def _spec_or_raise(name: str) -> BrokerSpec:
 _call_cache: dict[str, Callable[..., Any]] = {}
 
 
-def _broker_call(spec: BrokerSpec, ref: str) -> Callable[..., Any]:
-    """A broker operation as callers see it: one rate-limit slot, then the call.
+def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..., Any]:
+    """A broker operation as callers see it: the broker's session, one
+    rate-limit slot, then the call.
 
-    Every trade/holdings/validate call goes through here, whichever surface
-    makes it, so a broker's limit is paid exactly once per call.
+    Broker functions take their session as the first argument. Every
+    trade/holdings/validate call goes through here, whichever surface makes
+    it, so the limit is paid exactly once and a broker with no session is
+    skipped in one place (returning `skipped`) rather than in each function.
     """
     wrapped = _call_cache.get(ref)
     if wrapped is None:
@@ -447,12 +450,25 @@ def _broker_call(spec: BrokerSpec, ref: str) -> Callable[..., Any]:
         @functools.wraps(fn)
         async def wrapped(*args: Any, **kwargs: Any) -> Any:
             from brokers.base import rate_limiter
+            from brokers.session_manager import session_manager
 
+            session = await session_manager.get_session(spec.name)
+            if session is None:
+                print(f"No {spec.name} credentials supplied, skipping")
+                return skipped
             await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
-            return await fn(*args, **kwargs)
+            return await fn(session, *args, **kwargs)
 
+        wrapped.__signature__ = _without_first_param(fn)  # type: ignore[attr-defined]
         _call_cache[ref] = wrapped
     return wrapped
+
+
+def _without_first_param(fn: Callable[..., Any]) -> Any:
+    import inspect
+
+    sig = inspect.signature(fn)
+    return sig.replace(parameters=list(sig.parameters.values())[1:])
 
 
 def resolve_trade(name: str) -> TradeFn:
@@ -470,7 +486,7 @@ def resolve_holdings(name: str) -> HoldingsFn:
 def resolve_validate(name: str) -> Optional[ValidateFn]:
     """Resolve a broker's ``Validate`` function, or ``None`` if it has none."""
     spec = _spec_or_raise(name)
-    return _broker_call(spec, spec.validate) if spec.validate else None
+    return _broker_call(spec, spec.validate, skipped=(None, "")) if spec.validate else None
 
 
 def resolve_session_getter(name: str) -> Callable[..., Awaitable[Any]]:

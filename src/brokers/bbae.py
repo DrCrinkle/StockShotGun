@@ -13,7 +13,7 @@ from brokers.base import format_qty
 _NAME = "BBAE"
 
 
-async def bbaeTrade(side, qty, ticker, price):
+async def bbaeTrade(broker, side, qty, ticker, price):
     """Execute a trade on the broker.
 
     Returns:
@@ -21,13 +21,6 @@ async def bbaeTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-
-    from brokers.session_manager import session_manager
-
-    broker = await session_manager.get_session(_NAME)
-    if not broker:
-        print(f"No {_NAME} credentials supplied, skipping")
-        return None
 
     success_count = 0
     failure_count = 0
@@ -87,7 +80,7 @@ async def bbaeTrade(side, qty, ticker, price):
     return success_count > 0
 
 
-async def bbaeValidate(side, qty, ticker, price):
+async def bbaeValidate(broker, side, qty, ticker, price):
     """Validate order via broker dry-run.
 
     Returns:
@@ -95,12 +88,6 @@ async def bbaeValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-
-    from brokers.session_manager import session_manager
-
-    broker = await session_manager.get_session(_NAME)
-    if not broker:
-        return (None, "")
 
     try:
         account_info = await asyncio.to_thread(broker.get_account_info)
@@ -141,15 +128,8 @@ async def bbaeValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def bbaeGetHoldings(ticker=None):
+async def bbaeGetHoldings(broker, ticker=None):
     """Get holdings from the broker."""
-
-    from brokers.session_manager import session_manager
-
-    broker = await session_manager.get_session(_NAME)
-    if not broker:
-        print(f"No {_NAME} credentials supplied, skipping")
-        return None
 
     return await _get_broker_holdings(broker, _NAME, ticker)
 

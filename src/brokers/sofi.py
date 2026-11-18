@@ -598,7 +598,7 @@ async def _sofi_place_order(
         return (False, str(e))
 
 
-async def sofiValidate(side, qty, ticker, price):
+async def sofiValidate(session, side, qty, ticker, price):
     """Validate order via SoFi price check.
 
     Returns:
@@ -606,12 +606,6 @@ async def sofiValidate(side, qty, ticker, price):
         (False, reason): Ticker not found
         (None, ""): No credentials
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("SoFi")
-    if not session:
-        return (None, "")
 
     try:
         stock_price = await _sofi_get_stock_price(ticker)
@@ -622,7 +616,7 @@ async def sofiValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def sofiTrade(side, qty, ticker, price):
+async def sofiTrade(session, side, qty, ticker, price):
     """Execute a trade on SoFi.
 
     Returns:
@@ -630,13 +624,6 @@ async def sofiTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("SoFi")
-    if not session:
-        print("No SoFi credentials supplied, skipping")
-        return None
 
     try:
         cookies = await _sofi_get_cookies(session)
@@ -708,15 +695,8 @@ async def sofiTrade(side, qty, ticker, price):
         return False
 
 
-async def sofiGetHoldings(ticker=None):
+async def sofiGetHoldings(session, ticker=None):
     """Get holdings from SoFi accounts."""
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("SoFi")
-    if not session:
-        print("No SoFi credentials supplied, skipping")
-        return None
 
     try:
         cookies = await _sofi_get_cookies(session)

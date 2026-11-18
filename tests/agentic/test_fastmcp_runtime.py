@@ -33,7 +33,7 @@ def _fake_spec() -> BrokerMCPSpec:
     async def fake_trade(
         side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
     ) -> Any:
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 0.0}

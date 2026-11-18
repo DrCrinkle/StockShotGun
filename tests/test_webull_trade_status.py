@@ -279,7 +279,7 @@ class WebullTradeStatusTest(unittest.IsolatedAsyncioTestCase):
                 return_value=session,
             ),
         ):
-            return await webull.webullTrade("buy", 1, "TSLA", None)
+            return await webull.webullTrade(session, "buy", 1, "TSLA", None)
 
     async def test_error_code_body_is_not_success(self):
         result = await self._trade_with(
@@ -418,7 +418,7 @@ class WebullMultiProfileFanoutTest(unittest.IsolatedAsyncioTestCase):
                 return_value=session,
             ),
         ):
-            result = await webull.webullTrade("buy", 1, "TSLA", None)
+            result = await webull.webullTrade(session, "buy", 1, "TSLA", None)
 
         self.assertTrue(result)
         self.assertEqual([c["account_id"] for c in calls], ["A1", "A2", "B1"])
@@ -444,7 +444,7 @@ class WebullMultiProfileFanoutTest(unittest.IsolatedAsyncioTestCase):
                 return_value=session,
             ),
         ):
-            holdings = await webull.webullGetHoldings()
+            holdings = await webull.webullGetHoldings(session)
 
         # Same account id under two logins must not collapse into one key.
         self.assertEqual(sorted(holdings), ["main:A1", "second:A1"])

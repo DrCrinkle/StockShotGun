@@ -180,7 +180,7 @@ async def _collect_account_holdings(
     return account_number, formatted_positions
 
 
-async def robinValidate(side, qty, ticker, price):
+async def robinValidate(session, side, qty, ticker, price):
     """Validate order via Robinhood quote check.
 
     Returns:
@@ -188,12 +188,6 @@ async def robinValidate(side, qty, ticker, price):
         (False, reason): Ticker not found
         (None, ""): No credentials
     """
-
-    from brokers.session_manager import session_manager
-
-    session = await session_manager.get_session("Robinhood")
-    if not session:
-        return (None, "")
 
     try:
         prices = await asyncio.to_thread(rh.get_latest_price, ticker)
@@ -204,7 +198,7 @@ async def robinValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def robinTrade(side, qty, ticker, price, account_id=None):
+async def robinTrade(session, side, qty, ticker, price, account_id=None):
     """Execute a trade on Robinhood.
 
     Args:
@@ -224,13 +218,6 @@ async def robinTrade(side, qty, ticker, price, account_id=None):
         False: Trade failed on all targeted accounts
         None: No credentials (broker skipped)
     """
-
-    from brokers.session_manager import session_manager
-
-    session = await session_manager.get_session("Robinhood")
-    if not session:
-        print("No Robinhood credentials supplied, skipping")
-        return None
 
     all_accounts = await _get_robinhood_accounts()
 
@@ -289,15 +276,8 @@ async def robinTrade(side, qty, ticker, price, account_id=None):
     return success_count > 0
 
 
-async def robinGetHoldings(ticker=None):
+async def robinGetHoldings(session, ticker=None):
     """Get holdings from Robinhood."""
-
-    from brokers.session_manager import session_manager
-
-    session = await session_manager.get_session("Robinhood")
-    if not session:
-        print("No Robinhood credentials supplied, skipping")
-        return None
 
     holdings_data = {}
     all_accounts = await _get_robinhood_accounts()

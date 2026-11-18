@@ -70,7 +70,7 @@ async def _fennel_submit_order(access_token, account_id, side, qty, ticker, pric
         return False
 
 
-async def fennelTrade(side, qty, ticker, price, account_id=None):
+async def fennelTrade(fennel_session, side, qty, ticker, price, account_id=None):
     """Execute a trade on Fennel using official API.
 
     Args:
@@ -95,13 +95,6 @@ async def fennelTrade(side, qty, ticker, price, account_id=None):
             the legacy fan-out)
         None: No credentials (broker skipped)
     """
-
-    from brokers.session_manager import session_manager
-
-    fennel_session = await session_manager.get_session("Fennel")
-    if not fennel_session:
-        print("No Fennel credentials supplied, skipping")
-        return None
 
     access_token = fennel_session["access_token"]
 
@@ -130,15 +123,8 @@ async def fennelTrade(side, qty, ticker, price, account_id=None):
     return success_count > 0
 
 
-async def fennelGetHoldings(ticker=None):
+async def fennelGetHoldings(fennel_session, ticker=None):
     """Get holdings from Fennel using official API."""
-
-    from brokers.session_manager import session_manager
-
-    fennel_session = await session_manager.get_session("Fennel")
-    if not fennel_session:
-        print("No Fennel credentials supplied, skipping")
-        return None
 
     access_token = fennel_session["access_token"]
     account_ids = fennel_session["account_ids"]

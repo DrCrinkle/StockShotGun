@@ -9,7 +9,7 @@ from firstrade import account as ft_account, order, symbols
 from brokers.base import retry_operation
 
 
-async def firstradeTrade(side, qty, ticker, price):
+async def firstradeTrade(ft_ss, side, qty, ticker, price):
     """Execute a trade on Firstrade.
 
     Returns:
@@ -17,14 +17,6 @@ async def firstradeTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-
-
-    from brokers.session_manager import session_manager
-
-    ft_ss = await session_manager.get_session("Firstrade")
-    if not ft_ss:
-        print("No Firstrade credentials supplied, skipping")
-        return None
 
     ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
 
@@ -115,7 +107,7 @@ async def firstradeTrade(side, qty, ticker, price):
     return success_count > 0
 
 
-async def firstradeValidate(side, qty, ticker, price):
+async def firstradeValidate(ft_ss, side, qty, ticker, price):
     """Validate order via Firstrade dry-run.
 
     Returns:
@@ -123,13 +115,6 @@ async def firstradeValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-
-
-    from brokers.session_manager import session_manager
-
-    ft_ss = await session_manager.get_session("Firstrade")
-    if not ft_ss:
-        return (None, "")
 
     try:
         ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
@@ -175,16 +160,8 @@ async def firstradeValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def firstradeGetHoldings(ticker=None):
+async def firstradeGetHoldings(ft_ss, ticker=None):
     """Get holdings from Firstrade."""
-
-
-    from brokers.session_manager import session_manager
-
-    ft_ss = await session_manager.get_session("Firstrade")
-    if not ft_ss:
-        print("No Firstrade credentials supplied, skipping")
-        return None
 
     try:
         ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)

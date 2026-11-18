@@ -181,7 +181,7 @@ def test_broker_server_list_accounts_at_broker_uses_spec_fn():
         return result
 
     async def fake_trade(side, qty, ticker, price):
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker=None):
         return {}

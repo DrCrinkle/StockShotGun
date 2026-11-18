@@ -13,7 +13,7 @@ from schwab.orders.equities import (
 from .base import retry_operation, format_qty
 
 
-async def schwabTrade(side, qty, ticker, price):
+async def schwabTrade(c, side, qty, ticker, price):
     """Execute a trade on Schwab.
 
     Returns:
@@ -21,14 +21,6 @@ async def schwabTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-
-
-    from .session_manager import session_manager
-
-    c = await session_manager.get_session("Schwab")
-    if not c:
-        print("No Schwab credentials supplied, skipping")
-        return None
 
     success_count = 0
     failure_count = 0
@@ -86,7 +78,7 @@ async def schwabTrade(side, qty, ticker, price):
     return success_count > 0
 
 
-async def schwabValidate(side, qty, ticker, price):
+async def schwabValidate(c, side, qty, ticker, price):
     """Validate order via Schwab preview.
 
     Returns:
@@ -94,13 +86,6 @@ async def schwabValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-
-
-    from .session_manager import session_manager
-
-    c = await session_manager.get_session("Schwab")
-    if not c:
-        return (None, "")
 
     try:
         accounts = await asyncio.to_thread(c.get_account_numbers)
@@ -145,16 +130,8 @@ async def schwabValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def schwabGetHoldings(ticker=None):
+async def schwabGetHoldings(c, ticker=None):
     """Get holdings from Schwab."""
-
-
-    from .session_manager import session_manager
-
-    c = await session_manager.get_session("Schwab")
-    if not c:
-        print("No Schwab credentials supplied, skipping")
-        return None
 
     accounts_response = await asyncio.to_thread(c.get_account_numbers)
     if accounts_response.status_code != 200:

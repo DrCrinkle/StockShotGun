@@ -50,6 +50,7 @@ def _chase_status_is_terminal(status_code) -> bool:
     """True when polling can stop (order filled or hard-cancelled)."""
     return status_code in _CHASE_TERMINAL_STATUSES
 
+
 # Trade UI entry point (still used to establish authenticated fetch context)
 TRADE_ENTRY_URL = "https://secure.chase.com/web/auth/dashboard#/dashboard/oi-trade/equity/entry"
 logger = logging.getLogger(__name__)
@@ -1001,20 +1002,8 @@ class ChaseClient:
         return success_count > 0
 
 
-async def chaseGetHoldings(ticker=None):
+async def chaseGetHoldings(session, ticker=None):
     """Get holdings from all Chase accounts."""
-
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Chase")
-    if not session:
-        broker_event(
-            "No Chase credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
 
     client = session.get("client")
     if not client:
@@ -1038,7 +1027,7 @@ async def chaseGetHoldings(ticker=None):
         return None
 
 
-async def chaseTrade(side, qty, ticker, price):
+async def chaseTrade(session, side, qty, ticker, price):
     """Execute a trade on Chase.
 
     Returns:
@@ -1046,18 +1035,6 @@ async def chaseTrade(side, qty, ticker, price):
         False: Trade failed
         None: No credentials (broker skipped)
     """
-
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Chase")
-    if not session:
-        broker_event(
-            "No Chase credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
 
     client = session.get("client")
     if not client:

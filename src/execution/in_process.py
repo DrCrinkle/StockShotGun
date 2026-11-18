@@ -386,14 +386,12 @@ class InProcessBroker:
                 detail=str(e),
             )
 
-        # Honor an explicit False from the trade fn. Brokers that catch their own
-        # SDK exceptions (SoFi documents True/False/None) never raise, so without
-        # this a failed order returned as `False` was recorded as "placed" and
-        # only surfaced later as a missing position. Only `False` is treated as a
-        # failure: the CLAUDE.md broker template returns None on success, so
-        # `None` must stay in the success path until every trade fn adopts the
-        # explicit contract.
-        if trade_result is False:
+        # Only `True` means the broker placed the order. `False` is a definite
+        # refusal; `None` is a broker that was skipped (no session) or bailed
+        # before sending (no token, no accounts). Neither placed anything, so
+        # neither may be recorded as placed. An outcome the broker cannot know
+        # (a timeout after submit) must RAISE, which records broker_sdk_failure.
+        if trade_result is not True:
             self.core.record_leg_outcome(
                 token=confirmation_token,
                 intent=intent,
@@ -410,7 +408,11 @@ class InProcessBroker:
                 idempotency_key=idem,
                 dry_run=False,
                 reason="broker_reported_failure",
-                detail=f"{self.spec.name} trade fn returned False (order not placed)",
+                detail=(
+                    f"{self.spec.name} trade fn returned "
+                    f"{trade_result if trade_result in (False, None) else type(trade_result).__name__}"
+                    " (order not placed)"
+                ),
             )
 
         self.core.record_leg_outcome(

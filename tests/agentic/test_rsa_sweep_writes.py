@@ -34,7 +34,7 @@ from rsa_store import RsaStore  # type: ignore[import-untyped]
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
     async def fake_trade(side, qty, ticker, price, account_id=None):
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker=None):
         if ticker is None:

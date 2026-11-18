@@ -15,7 +15,7 @@ from tastytrade.order import (
 from .base import retry_operation
 
 
-async def tastyTrade(side, qty, ticker, price):
+async def tastyTrade(session, side, qty, ticker, price):
     """Execute a trade on TastyTrade.
 
     Returns:
@@ -23,13 +23,6 @@ async def tastyTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("TastyTrade")
-    if not session:
-        print("No TastyTrade credentials supplied, skipping")
-        return None
 
     success_count = 0
     failure_count = 0
@@ -87,7 +80,7 @@ async def tastyTrade(side, qty, ticker, price):
     return success_count > 0
 
 
-async def tastyValidate(side, qty, ticker, price):
+async def tastyValidate(session, side, qty, ticker, price):
     """Validate order via TastyTrade dry-run.
 
     Returns:
@@ -95,12 +88,6 @@ async def tastyValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("TastyTrade")
-    if not session:
-        return (None, "")
 
     try:
         accounts = await Account.get(session)
@@ -131,15 +118,8 @@ async def tastyValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def tastyGetHoldings(ticker=None):
+async def tastyGetHoldings(session, ticker=None):
     """Get holdings from TastyTrade."""
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("TastyTrade")
-    if not session:
-        print("No TastyTrade credentials supplied, skipping")
-        return None
 
     accounts = await Account.get(session)
 

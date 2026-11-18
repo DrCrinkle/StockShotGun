@@ -42,7 +42,7 @@ EXPECTED_ROUTER_TOOLS = {
 def _fake_broker(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
     async def fake_trade(side: str, qty: float, ticker: str, price: float | None) -> Any:
         trade_log.append((name, side, qty, ticker, price))
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 100.0}
@@ -315,7 +315,7 @@ def _multi_account_spec(
     exercise the dispatch guard (final-review C1)."""
     async def fake_trade(side, qty, ticker, price, account_id=None):
         log.append((name, side, qty, ticker, price, account_id))
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker=None):
         return {ticker or "ALL": 0.0}
@@ -577,7 +577,7 @@ def test_broker_server_provider_reads_observed_qty(core: EnforcementCore):
 
     async def held_trade(side, qty, ticker, price):
         log.append(("trade",))
-        return {"ok": True}
+        return True
 
     async def held_holdings(ticker=None):
         return {"TSLA": 42.0}

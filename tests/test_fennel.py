@@ -72,7 +72,7 @@ def test_account_scoped_trade_hits_sdk_once_for_the_given_account(monkeypatch):
     monkeypatch.setattr(fennel.http_client, "post", fake_post)
 
     result = asyncio.run(
-        fennel.fennelTrade("buy", 10, "TSLA", 5.0, account_id="acct-B")
+        registry.resolve_trade("Fennel")("buy", 10, "TSLA", 5.0, account_id="acct-B")
     )
 
     assert result is True
@@ -98,7 +98,7 @@ def test_account_scoped_trade_failure_reports_false_without_touching_other_accou
     monkeypatch.setattr(fennel.http_client, "post", fake_post)
 
     result = asyncio.run(
-        fennel.fennelTrade("buy", 10, "TSLA", 5.0, account_id="acct-A")
+        registry.resolve_trade("Fennel")("buy", 10, "TSLA", 5.0, account_id="acct-A")
     )
 
     assert result is False
@@ -123,7 +123,7 @@ def test_legacy_blind_call_without_account_id_still_fans_out_over_all_accounts(
 
     monkeypatch.setattr(fennel.http_client, "post", fake_post)
 
-    result = asyncio.run(fennel.fennelTrade("buy", 10, "TSLA", 5.0))
+    result = asyncio.run(registry.resolve_trade("Fennel")("buy", 10, "TSLA", 5.0))
 
     assert result is True
     assert len(calls) == 2

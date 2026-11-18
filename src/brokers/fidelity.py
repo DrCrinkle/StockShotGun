@@ -1614,39 +1614,27 @@ def _client_from(session: dict[str, Any]) -> FidelityClient:
     return FidelityClient(FidelitySession.from_session_dict(session))
 
 
-async def fidelityGetHoldings(ticker: Optional[str] = None) -> Optional[dict[str, Any]]:
+async def fidelityGetHoldings(
+    session: dict[str, Any], ticker: Optional[str] = None
+) -> dict[str, Any]:
     """Get holdings from all Fidelity accounts.
 
-    Returns ``None`` only when Fidelity is not configured at all. Every other
-    failure RAISES — see the module docstring: the execution engine surfaces a
-    raising holdings fn as an explicit error, while ``None`` degrades into an
-    empty per-account map that the post-split sweep would read as "the shares
-    are gone".
+    Every failure RAISES — see the module docstring: the execution engine
+    surfaces a raising holdings fn as an explicit error, while ``None`` would
+    degrade into an empty per-account map that the post-split sweep reads as
+    "the shares are gone".
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        broker_event(
-            "No Fidelity credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
-
     return await _client_from(session).get_holdings(ticker)
 
 
 async def fidelityTrade(
-    side: str, qty: float, ticker: str, price: Optional[float] = None
-) -> Optional[bool]:
+    session: dict[str, Any], side: str, qty: float, ticker: str, price: Optional[float] = None
+) -> bool:
     """Execute a trade on Fidelity.
 
     Returns:
         True: at least one account leg confirmed
         False: every leg failed definitively (no order reached Fidelity)
-        None: no credentials (broker skipped)
 
     Raises :class:`FidelityOrderAmbiguous` when a leg's outcome is unknown, and
     :class:`FidelityAuthRequired` when the session is dead. Both surface upstream
@@ -1654,46 +1642,21 @@ async def fidelityTrade(
     honest answer — unlike ``False``, which is recorded as "the order was not
     placed".
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        broker_event(
-            "No Fidelity credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
-
     return await _client_from(session).trade(side, qty, ticker, price)
 
 
 async def fidelityValidate(
+    session: dict[str, Any],
     side: Optional[str] = None,
     qty: Optional[float] = None,
     ticker: Optional[str] = None,
     price: Optional[float] = None,
 ) -> tuple[Optional[bool], str]:
-    """Pre-flight validation for a Fidelity order.
+    """Pre-flight validation: the session is live and (if given) the ticker quotes.
 
-    Every argument is optional so this satisfies both call shapes in play: the
-    registry's ``validate_fn(action, qty, ticker, price)`` contract that
-    ``ExecutionEngine.validate_targets`` uses, and a bare ``fidelityValidate()``
-    session-health check.
-
-    Returns:
-        (True, ""): session is live and (if given) the ticker is quotable
-        (False, reason): validation failed — the broker is skipped for the order
-        (None, ""): no credentials
+    Returns ``(True, "")`` or ``(False, reason)``; without a ticker it is a
+    session-health check (``fidelityAuthenticate``).
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        return (None, "")
-
     try:
         return await _client_from(session).validate(ticker)
     except FidelityError as exc:
@@ -1702,20 +1665,15 @@ async def fidelityValidate(
         return (False, f"{type(exc).__name__}: {exc}".split("\n")[0][:100])
 
 
-async def fidelityGetOrderStatus(account_num: str, order_id: str) -> Optional[dict[str, Any]]:
+async def fidelityGetOrderStatus(
+    session: dict[str, Any], account_num: str, order_id: str
+) -> Optional[dict[str, Any]]:
     """Status of ONE Fidelity order by confirmation number.
 
-    ``None`` only when Fidelity is not configured. Use this to check whether a
-    sell is already working before placing another: the post-split sweep reads an
-    unsold position as work to redo, so an in-flight order it cannot see is how a
-    double-sell happens.
+    Use this to check whether a sell is already working before placing another:
+    the post-split sweep reads an unsold position as work to redo, so an
+    in-flight order it cannot see is how a double-sell happens.
     """
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        broker_event("No Fidelity credentials supplied, skipping", level="warning", logger=logger)
-        return None
     return await _client_from(session).get_order_status(account_num, order_id)
 
 
@@ -1854,7 +1812,7 @@ async def fidelityAuthenticate(session, progress=None):
     if progress:
         progress("Checking Fidelity session...")
     try:
-        ok, reason = await fidelityValidate()
+        ok, reason = await fidelityValidate(session)
     except Exception as exc:
         return False, f"Fidelity auth check failed: {exc}"
     if ok is False:

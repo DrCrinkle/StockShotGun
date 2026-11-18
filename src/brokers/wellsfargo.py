@@ -80,6 +80,7 @@ def _wellsfargo_parse_price(raw):
         return None
     return value if value > 0 else None
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -1130,19 +1131,8 @@ class WellsFargoClient:
         return success_count > 0
 
 
-async def wellsfargoGetHoldings(ticker=None):
+async def wellsfargoGetHoldings(session, ticker=None):
     """Get holdings from all Wells Fargo accounts."""
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("WellsFargo")
-    if not session:
-        broker_event(
-            "No Wells Fargo credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
 
     client = session.get("client")
     if not client:
@@ -1166,7 +1156,7 @@ async def wellsfargoGetHoldings(ticker=None):
         return None
 
 
-async def wellsfargoTrade(side, qty, ticker, price):
+async def wellsfargoTrade(session, side, qty, ticker, price):
     """Execute a trade on Wells Fargo Advisors.
 
     Returns:
@@ -1174,17 +1164,6 @@ async def wellsfargoTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("WellsFargo")
-    if not session:
-        broker_event(
-            "No Wells Fargo credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
 
     client = session.get("client")
     if not client:

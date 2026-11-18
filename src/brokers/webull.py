@@ -699,14 +699,8 @@ def _parse_position(position, ticker=None):
     }
 
 
-async def webullGetHoldings(ticker=None):
+async def webullGetHoldings(session, ticker=None):
     """Get holdings across every configured Webull login."""
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        print("No Webull credentials supplied, skipping")
-        return None
 
     entries = _session_profiles(session)
     if not entries:
@@ -770,13 +764,8 @@ def _build_order(side, qty, ticker, price, profile=None):
     return order
 
 
-async def webullValidate(side, qty, ticker, price):
+async def webullValidate(session, side, qty, ticker, price):
     """Pre-flight a ticker via the order preview endpoint on the first login."""
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        return (None, "")
 
     entries = _session_profiles(session)
     entry = next((e for e in entries if e.get("account_ids")), None)
@@ -808,14 +797,8 @@ async def webullValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def webullTrade(side, qty, ticker, price):
+async def webullTrade(session, side, qty, ticker, price):
     """Execute a trade on every account of every configured Webull login."""
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session(BROKER_NAME)
-    if not session:
-        print("No Webull credentials supplied, skipping")
-        return None
 
     entries = _session_profiles(session)
     if not any(entry.get("account_ids") for entry in entries):

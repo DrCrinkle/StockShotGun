@@ -40,7 +40,7 @@ def _run(coro):
 
 def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
     async def fake_trade(side, qty, ticker, price):
-        return {"ok": True}
+        return True
 
     async def fake_holdings(ticker=None):
         return {ticker or "ALL": 0.0}

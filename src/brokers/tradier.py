@@ -4,7 +4,7 @@ import os
 from .base import http_client, api_cache, retry_operation, normalize_qty
 
 
-async def tradierTrade(side, qty, ticker, price):
+async def tradierTrade(session, side, qty, ticker, price):
     """Execute a trade on Tradier.
 
     Returns:
@@ -12,13 +12,6 @@ async def tradierTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Tradier")
-    if not session:
-        print("Missing Tradier credentials, skipping")
-        return None
 
     # Extract token and cached account IDs
     token = session.get("token")
@@ -72,7 +65,7 @@ async def tradierTrade(side, qty, ticker, price):
     return success_count > 0
 
 
-async def tradierValidate(side, qty, ticker, price):
+async def tradierValidate(session, side, qty, ticker, price):
     """Validate order via Tradier quote check.
 
     Returns:
@@ -80,12 +73,6 @@ async def tradierValidate(side, qty, ticker, price):
         (False, reason): Ticker not found
         (None, ""): No credentials
     """
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Tradier")
-    if not session:
-        return (None, "")
 
     try:
         token = session.get("token")
@@ -119,15 +106,8 @@ async def tradierValidate(side, qty, ticker, price):
         return (False, str(e).split("\n")[0][:100])
 
 
-async def tradierGetHoldings(ticker=None):
+async def tradierGetHoldings(session, ticker=None):
     """Get holdings from Tradier."""
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Tradier")
-    if not session:
-        print("Missing Tradier credentials, skipping")
-        return None
 
     # Extract token and cached account IDs
     token = session.get("token")
