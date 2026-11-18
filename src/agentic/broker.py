@@ -2,8 +2,7 @@
 
 Resolves ONE broker from the registry and runs its MCP server over stdio.
 Because the registry is lazy, this imports only the named broker's module — true
-per-broker process isolation. This supersedes ADR 0003's per-broker
-``python -m agentic.brokers.<name>`` module paths (see ADR 0004).
+per-broker process isolation.
 
 Broker name matching is case-insensitive for convenience (``fennel`` resolves
 ``Fennel``).

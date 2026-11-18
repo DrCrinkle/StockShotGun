@@ -1,15 +1,12 @@
-"""Gated CLI — every order-placing code path here routes through `gate_order`.
+"""Gated CLI — every order-placing code path here runs through the `ExecutionEngine`'s gate.
 
 Operator-facing CLI that uses the in-process `ExecutionEngine` for fan-out, the
 `EnforcementCore` for safety gates, and the audit log for tamper-evident
 history. Live order placement is a deliberate two-step propose-then-execute
 flow; single-call live orders are explicitly forbidden (ISC-18).
 
-Why this exists alongside `main.py`: this is the gated path. The legacy
-`main.py` CLI talks directly to broker SDKs via `OrderBatchProcessor` and
-bypasses the enforcement core — that path stays available for operators who
-need raw access while we migrate, but the gated path is the documented
-default for any new tooling.
+This is the agent-facing CLI (JSON output, explicit propose-then-execute).
+`main.py`'s CLI drives the same `ExecutionEngine` for the operator.
 
 Subcommands:
   list-brokers                          — per-broker health, MFA, fractional flags
@@ -156,7 +153,6 @@ async def _cmd_propose(router: ExecutionEngine, args: argparse.Namespace) -> int
 async def _cmd_execute(router: ExecutionEngine, args: argparse.Namespace) -> int:
     out = await router.execute_order(proposal_id=args.proposal_id, dry_run=args.dry_run)
     _print(out, args.json)
-    # Successful execution: at least one leg succeeded
     return OK if out.get("success_count", 0) > 0 else ERR
 
 

@@ -1,7 +1,8 @@
 """Shared safety enforcement library for StockShotGun.
 
-Every order-placing code path — CLI, TUI, router MCP, per-broker MCPs —
-imports this module and calls `gate_order(...)` before any live broker call.
+Every order-placing code path — CLI, TUI, router MCP, per-broker MCPs — runs
+through the ExecutionEngine, which calls `gate_order(...)` before any live
+broker call.
 This is the single source of truth for: dollar limits, dry-run defaults,
 intent-binding confirmation tokens, idempotency keys, reconciliation, the
 corporate-action freeze list, circuit breakers, settled-cash/PDT checks,

@@ -57,10 +57,9 @@ class ProposalStore:
             r["name"]
             for r in self.conn.execute("PRAGMA table_info(proposals)").fetchall()
         }
-        # Drop on either the pre-F2c shape (no proposal_id) OR the pre-ADR-0004
-        # shape (no stored order params). Proposals are 300s-ephemeral, so
-        # dropping active rows on a shape change is acceptable — the operator
-        # just re-proposes.
+        # Drop a table written under an older shape (no proposal_id, or no
+        # stored order params). Proposals are 300s-ephemeral, so dropping active
+        # rows is acceptable — the operator just re-proposes.
         if "proposal_id" not in cols or "ticker" not in cols:
             self.conn.executescript(
                 "DROP TABLE IF EXISTS leg_proposals;\n"

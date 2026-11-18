@@ -251,9 +251,7 @@ def gate_order(
 ) -> tuple[Proposal, GateDecision]:
     """Module-level convenience: equivalent to `core.propose_order(...)`.
 
-    CLI/TUI/router-MCP/broker-MCP all import THIS function. The presence of a
-    `gate_order` call site immediately preceding every broker call is what the
-    F5 static check enforces; that's why the public API is module-level.
+    The ExecutionEngine calls THIS function before every broker call.
     """
     return core.propose_order(
         intent,

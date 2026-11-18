@@ -80,7 +80,6 @@ def _summarize_result(result: Any) -> dict[str, Any]:
     if isinstance(result, dict):
         keys = list(result.keys())
         summary: dict[str, Any] = {"shape": "dict", "keys": keys[:12]}
-        # Echo a few selected scalar fields when present
         for k in ("ok", "success_count", "failure_count", "count", "leg_count"):
             if k in result and isinstance(result[k], (int, float, bool, str)):
                 summary[k] = result[k]
@@ -178,7 +177,6 @@ def logged_tool(
                 raise
             finally:
                 duration_ms = (time.perf_counter() - start) * 1000.0
-                # `args[0]` is `self` for methods — skip it
                 pos = args[1:] if args else ()
                 pos_dump = [_redact(a) for a in pos]
                 kw_dump = _redact(kwargs)

@@ -1,4 +1,4 @@
-"""In-process broker runtime (ADR 0006 step 2; formerly agentic/_base.py).
+"""In-process broker runtime.
 
 Each broker is described by a `BrokerMCPSpec` (built from the registry's pure-data
 `BrokerSpec`). `InProcessBroker` wraps the broker's `brokers.<broker>.{Trade,
@@ -10,9 +10,9 @@ Defense in depth: the engine has already called `EnforcementCore.propose_order`
 and minted a token. `InProcessBroker` receives that token and re-validates it via
 `EnforcementCore.gate_execute_leg` — it does not trust the engine.
 
-This module imports nothing from `agentic/` — that is the point of the move: the
-broker runtime is a neutral execution concern, satisfying `execution.ports.BrokerPort`.
-The MCP *transport* (FastMCP tool wrapping, stdio) stays in `agentic/_base.py`.
+This module imports nothing from `agentic/`: the broker runtime is a neutral
+execution concern, satisfying `execution.ports.BrokerPort`. The MCP *transport*
+(FastMCP tool wrapping, stdio) lives in `agentic/_base.py`.
 """
 
 from __future__ import annotations
@@ -32,12 +32,10 @@ from enforcement.limits import leg_usd
 from execution.ports import PlaceResult
 from execution.telemetry import logged_tool
 
-# Blind shape: (side, qty, ticker, price) — the common contract every trade
-# fn satisfies. Account-scoped trade fns (spec.account_scoped_trade=True,
-# e.g. Fennel) ADDITIONALLY accept an `account_id: str` keyword-only arg;
-# `place_at_broker` passes it only when the flag is set, so this Callable
-# alias undersells account-scoped fns' real signature but keeps the simpler
-# shape as the documented default every new broker starts from.
+# Blind shape: (side, qty, ticker, price), the contract every trade fn satisfies.
+# Account-scoped trade fns (spec.account_scoped_trade=True) ADDITIONALLY accept
+# an `account_id: str` keyword; `place_at_broker` passes it only when the flag
+# is set, so this alias undersells their real signature.
 TradeFn = Callable[[str, float, str, float | None], Awaitable[Any]]
 HoldingsFn = Callable[[str | None], Awaitable[Any]]
 ValidateFn = Callable[[str, float, str, float | None], Awaitable[Any]]
@@ -49,11 +47,11 @@ class AccountDiscoveryError(RuntimeError):
 
     `session_manager_accounts` falls back to `["primary"]` whenever a session
     has no `account_ids` field. For an account-blind broker that placeholder is
-    correct. For one whose spec claims `multi_account=True` it means the
-    migration's step 2 (populate the session) was skipped, and continuing would
-    dispatch a leg addressed to "primary" that `place_at_broker` then rejects as
-    `account_scoped_dispatch_unsupported` — a message that blames the broker
-    rather than the migration. Fail here instead, where the cause is visible.
+    correct. For one whose spec claims `multi_account=True` it means the session
+    initializer never published real ids, and continuing would dispatch a leg
+    addressed to "primary" that `place_at_broker` then rejects as
+    `account_scoped_dispatch_unsupported`, a message that blames the trade fn
+    rather than the session. Fail here instead, where the cause is visible.
     """
 
 
@@ -62,8 +60,8 @@ async def _default_single_account() -> list[str]:
 
     A broker SPEC that doesn't override this gets one synthetic account named
     `"primary"`. Brokers with real multi-account support (Robinhood IRA +
-    taxable, Wells Fargo WELLSTRADE + IRAs) supply their own coroutine that
-    queries `brokers.session_manager` and returns the discovered account_ids.
+    taxable) supply their own coroutine that queries `brokers.session_manager`
+    and returns the discovered account_ids.
     """
     return ["primary"]
 
@@ -71,18 +69,15 @@ async def _default_single_account() -> list[str]:
 async def session_manager_accounts(broker_name: str) -> list[str]:
     """Read `account_ids` from the broker's cached session dict.
 
-    Four broker session initializers populate a `session["account_ids"]` field
-    during `initialize_selected_sessions`: **Fennel, Tradier, Public, Webull**
-    (verified against each initializer, 2026-08-30). This helper surfaces that
+    Five broker session initializers populate a `session["account_ids"]` field
+    during `initialize_selected_sessions`: **Fennel, Tradier, Public, Webull,
+    Robinhood** (checked against each initializer). This helper surfaces that
     list so multi-account fan-out works without each broker needing its own
     discovery code.
 
-    Robinhood and Schwab do NOT, contrary to what this docstring claimed until
-    the ADR 0007 survey checked it: `sessions["robinhood"]` is the bool `True`
-    and `sessions["schwab"]` is the schwab-py client object, so both fail the
-    `isinstance(session, dict)` guard below and fall through to `["primary"]`
-    silently. Populating the session is migration step 2 for them
-    (`specs/account-scoped-brokers.md`); do not re-trust the old list.
+    A session that is not a dict (e.g. Schwab's client object) fails the
+    `isinstance(session, dict)` guard below and falls through to `["primary"]`
+    silently.
 
     Returns `["primary"]` (default placeholder) when:
       - The broker is not in the registry
@@ -132,7 +127,7 @@ class BrokerMCPSpec:
     """Per-broker runtime configuration.
 
     Built from the registry's pure-data `BrokerSpec` via `build_broker_mcp_spec`
-    (ADR 0004) — resolving the function refs imports only that broker's module.
+    — resolving the function refs imports only that broker's module.
     """
 
     name: str
@@ -155,7 +150,7 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
     """Build the runtime ``BrokerMCPSpec`` from a pure-data registry ``BrokerSpec``.
 
     Resolving the function refs imports the broker module — so building one
-    spec imports only that broker, not all thirteen (ADR 0004). The registry's
+    spec imports only that broker, not all thirteen. The registry's
     ``multi_account`` flag maps to the session-manager-backed account discovery
     closure; everyone else fans out a single ``"primary"`` leg.
 
@@ -224,15 +219,14 @@ class InProcessBroker:
 
         Single-account brokers return `["primary"]` (the default). Multi-account
         brokers override by supplying a `list_accounts_fn` in their SPEC, and
-        must yield real ids — see AccountDiscoveryError (ADR 0007).
+        must yield real ids — see AccountDiscoveryError.
         """
         accounts = await self.spec.list_accounts_fn()
         if self.spec.multi_account and (not accounts or accounts == ["primary"]):
             raise AccountDiscoveryError(
                 f"{self.spec.name}: spec sets multi_account=True but account "
                 f"discovery returned {accounts!r}. Its session initializer must "
-                "populate real session['account_ids'] before the flags flip "
-                "(ADR 0007, migration step 2 before step 3)."
+                "populate real session['account_ids'] before the flags flip."
             )
         return accounts
 
@@ -262,21 +256,13 @@ class InProcessBroker:
         Subprocess isolation works through this same path — the trust model
         is the SAME for in-process and subprocess callers.
         """
-        # Account-scoped dispatch guard (final-review C1). A leg addressed to
-        # a REAL account (not the "primary" placeholder every single-account
-        # discovery path assigns) cannot be honored by an account-blind
-        # trade_fn: the fn can't target that account, and internally-fanning
-        # fns would place once per session account PER LEG —
-        # N accounts x N legs = N^2 live orders. Fail the leg loudly instead
-        # of silently placing account-blind. Applies to dry-run legs too so
-        # rehearsals predict live behavior. Fennel completed the migration
-        # (ADR 0006 completion, P1 fix) — its spec now sets
-        # `account_scoped_trade=True`, so its real-account legs pass this
-        # guard and dispatch through the account_id-keyword path below. The
-        # other 12 registry specs remain account-blind (`multi_account=False`
-        # for all of them today), so the guard still protects them and stays
-        # ready for any future broker that flips `multi_account=True` before
-        # its trade fn accepts `account_id`.
+        # Account-scoped dispatch guard. A leg addressed to a REAL account (not
+        # the "primary" placeholder every single-account discovery path assigns)
+        # cannot be honored by an account-blind trade_fn: the fn can't target
+        # that account, and internally-fanning fns would place once per session
+        # account PER LEG — N accounts x N legs = N^2 live orders. Fail the leg
+        # loudly instead. Applies to dry-run legs too so rehearsals predict
+        # live behavior.
         if account_id and account_id != "primary" and not self.spec.account_scoped_trade:
             return PlaceResult(
                 ok=False,
@@ -338,18 +324,12 @@ class InProcessBroker:
             )
 
         try:
-            # Account-scoped dispatch (ADR 0006 completion): pass this leg's
-            # own account_id ONLY when the spec declares its trade fn
-            # accepts it. Blind trade fns (every broker except Fennel today)
-            # are never called with the kwarg, so they stay exactly as they
-            # were pre-migration — this is additive, not a signature change
-            # for them.
+            # Pass this leg's account_id ONLY when the spec declares its trade
+            # fn accepts it; account-blind trade fns are never called with it.
             if self.spec.account_scoped_trade:
-                # `TradeFn`'s declared type is the blind 4-arg shape (see the
-                # alias's docstring above); account-scoped trade fns
-                # additionally accept `account_id` by convention, not by
-                # type — this is the one call site that relies on that
-                # convention, gated on the spec flag.
+                # `TradeFn` is typed as the blind 4-arg shape; account-scoped
+                # fns accept `account_id` by convention, and this is the one
+                # call site that relies on it, gated on the spec flag.
                 trade_result = await self.spec.trade_fn(  # type: ignore[call-arg]
                     side, qty, ticker, price, account_id=account_id
                 )

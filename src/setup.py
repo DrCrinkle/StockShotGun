@@ -109,7 +109,6 @@ def _setup_tastytrade():
     print(f"{'-' * 10}TastyTrade OAuth Setup{'-' * 10}")
     print()
 
-    # Check for existing credentials
     existing_secret = os.getenv("TASTY_CLIENT_SECRET")
     existing_token = os.getenv("TASTY_REFRESH_TOKEN")
     if existing_secret and existing_token:
@@ -145,7 +144,6 @@ def _setup_tastytrade():
         print("Skipping TastyTrade setup.")
         return False
 
-    # Step 3: Start local server and open authorization URL
     print()
     print("Step 3: Authorize the app")
     print("  A browser window will open for you to log in and authorize.")
@@ -164,7 +162,6 @@ def _setup_tastytrade():
     )
     auth_url = f"{TASTYTRADE_AUTH_URL}?{auth_params}"
 
-    # Reset handler state
     _OAuthCallbackHandler.auth_code = None
     _OAuthCallbackHandler.auth_error = None
 
@@ -178,7 +175,6 @@ def _setup_tastytrade():
     webbrowser.open(auth_url)
     print("Waiting for authorization callback...")
 
-    # Wait for the callback (timeout after 5 minutes)
     server_thread.join(timeout=300)
     server.server_close()
 
@@ -193,7 +189,6 @@ def _setup_tastytrade():
     code = _OAuthCallbackHandler.auth_code
     print("Authorization code received!")
 
-    # Step 4: Exchange code for tokens
     print("Exchanging authorization code for tokens...")
     try:
         token_data = _exchange_code_for_tokens(client_id, client_secret, code)
@@ -208,7 +203,6 @@ def _setup_tastytrade():
 
     print("Tokens received!")
 
-    # Step 5: Validate by creating a session
     print("Validating credentials...")
     try:
         import importlib
@@ -236,7 +230,6 @@ def _report_missing(spec: registry.BrokerSpec) -> bool:
     return not missing
 
 
-# Brokers whose credentials come from a guided flow rather than typed values.
 GUIDED_FLOWS = {"TastyTrade": _setup_tastytrade}
 
 

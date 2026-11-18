@@ -1,11 +1,10 @@
-"""BrokerPort — the broker contract the engine depends on (ADR 0006 step 2).
+"""BrokerPort — the broker contract the engine depends on.
 
 `InProcessBroker` (execution/in_process.py) and `SubprocessBrokerProxy`
 (agentic/_subprocess.py) satisfy this protocol structurally. The engine
 annotates its broker map as `dict[str, BrokerPort]`, so it depends on the
 contract — not on whether a broker runs in-process or as an isolated
-subprocess. That decoupling is what lets the in-process / subprocess choice
-(ADR 0003) be pure wiring.
+subprocess.
 """
 
 from __future__ import annotations
