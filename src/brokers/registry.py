@@ -54,6 +54,10 @@ class BrokerSpec:
     session_getter: str  # e.g. "brokers.robinhood:get_robinhood_session"
     rate_limit: float  # requests per second, shared by every call to this broker
     validate: Optional[str] = None  # None when the broker has no validate fn
+    # True when the broker module spends a rate-limit slot on every request it
+    # sends (one call can send several, e.g. an order per account), so the
+    # registry wrapper must not spend another one per call.
+    paces_own_requests: bool = False
     # Env-var sets that each satisfy the credential check on their own, in place
     # of the required credentials (Webull's multi-login WEBULL_PROFILES).
     credential_alternatives: tuple[tuple[str, ...], ...] = ()
@@ -257,6 +261,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.webull:webullValidate",
         session_getter="brokers.webull:get_webull_session",
         rate_limit=1,  # official OpenAPI order limit is 1/s
+        paces_own_requests=True,  # webull._request, per signed request
         credential_alternatives=(("WEBULL_PROFILES",),),
         authenticate="brokers.webull:webullAuthenticate",
         health="brokers.webull:webullHealth",
@@ -394,7 +399,8 @@ _call_cache: dict[tuple[str, str, str], Callable[..., Any]] = {}
 
 def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..., Any]:
     """A broker operation as callers see it: the broker's session, one
-    rate-limit slot, then the call.
+    rate-limit slot (unless the broker paces each request itself), then the
+    call.
 
     Broker functions take their session as the first argument. Every
     trade/holdings/validate call goes through here, whichever surface makes
@@ -418,7 +424,8 @@ def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..
         if session is None:
             print(f"No {spec.name} credentials supplied, skipping")
             return skipped
-        await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
+        if not spec.paces_own_requests:
+            await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
         return await fn(session, *args, **kwargs)
 
     wrapped.__signature__ = _without_first_param(fn)  # type: ignore[attr-defined]

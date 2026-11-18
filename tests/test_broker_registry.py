@@ -213,3 +213,37 @@ def test_a_broker_without_a_session_is_skipped_without_calling_it(monkeypatch):
     assert asyncio.run(registry.resolve_trade("Off")("buy", 1, "X", None)) is None
     assert asyncio.run(registry.resolve_validate("Off")("buy", 1, "X", None)) == (None, "")
     assert _seen == []
+
+
+def test_webull_spends_one_rate_limit_slot_per_request_not_two(monkeypatch):
+    """webull._request paces every signed request (one call can send an order
+    per account), so the registry wrapper must not spend a second slot."""
+    import asyncio
+
+    from brokers import base, webull
+    from brokers.session_manager import session_manager
+
+    slots: list[str] = []
+
+    async def record(name, calls_per_second=None):
+        slots.append(name)
+
+    async def a_session(name):
+        profile = {"name": "main", "app_key": "k", "app_secret": "s", "region": "us"}
+        return {"profiles": [{"name": "main", "token": "t", "account_ids": ["W1"], "profile": profile}]}
+
+    class _Ok:
+        status_code = 200
+
+        def json(self):
+            return []
+
+    async def get(url, params=None, headers=None):
+        return _Ok()
+
+    monkeypatch.setattr(base.rate_limiter, "wait_if_needed", record)
+    monkeypatch.setattr(session_manager, "get_session", a_session)
+    monkeypatch.setattr(webull.http_client, "get", get)
+
+    assert asyncio.run(registry.resolve_holdings("Webull")("AREB")) == {"W1": []}
+    assert slots == ["Webull"]
