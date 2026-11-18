@@ -52,7 +52,7 @@ def filter_eligible_accounts(
     explaining why each excluded account was dropped from the fan-out.
 
     For BUYs: skip accounts with settled_cash < estimated leg cost OR at the
-    day-trade limit (5 within a 5-business-day window).
+    pattern-day-trader limit (4 day trades in the 5-business-day window).
     For SELLs: no skipping here — the proposal estimate already assumes the
     qty is available; mismatch surfaces at execute via the broker's response.
     """

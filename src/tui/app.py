@@ -393,7 +393,6 @@ def run_tui():
             )
 
     def show_queued_orders(button):
-        """Display all queued orders."""
         if not orders:
             response_box.add_response("No orders queued!")
             return
@@ -411,7 +410,6 @@ def run_tui():
         loop.draw_screen()
 
     def create_queued_orders_screen():
-        """Create the queued orders view screen."""
         body = [
             urwid.Text(("reversed", f"Queued Orders ({len(orders)} total)")),
             urwid.Divider(),

@@ -32,7 +32,6 @@ class TUIInputHandler:
         return await future
 
     def _show_next_prompt(self):
-        """Create and display the input modal dialog."""
         loop = self.loop
         if loop is None or self._active_request is not None or not self._pending_requests:
             return
@@ -91,7 +90,6 @@ class TUIInputHandler:
         loop.draw_screen()
 
     def _handle_modal_input(self, key):
-        """Handle input events in the modal dialog."""
         loop = self.loop
         if loop is None:
             return False
@@ -109,7 +107,6 @@ class TUIInputHandler:
             return True
 
     def _submit_input(self):
-        """Handle input submission - resolves the pending future."""
         result = self.input_edit.edit_text
         self._finish_active_request(result)
 
@@ -131,7 +128,6 @@ class TUIInputHandler:
             self._show_next_prompt()
 
     def _close_modal(self):
-        """Close the modal dialog and restore original widget."""
         loop = self.loop
         if loop and hasattr(self, "original_widget"):
             loop.widget = self.original_widget

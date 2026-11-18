@@ -1,10 +1,12 @@
 """In-process broker runtime.
 
 Each broker is described by a `BrokerMCPSpec` (built from the registry's pure-data
-`BrokerSpec`). `InProcessBroker` wraps the broker's `brokers.<broker>.{Trade,
-GetHoldings}` functions with: (a) per-broker rate limiting, (b) enforcement-leg
-validation (intent-binding + token check), (c) per-broker circuit-breaker
-success/failure recording, (d) audit-log emission via EnforcementCore.
+`BrokerSpec`). `InProcessBroker` wraps the broker's registry-resolved trade and
+holdings functions (which already carry the session lookup and the broker's
+one rate-limit slot, `brokers.registry`) with: (a) enforcement-leg validation
+(intent-binding + token check), (b) per-broker circuit-breaker success/failure
+recording, (c) audit-log emission via EnforcementCore, (d) credential
+stripping on every holdings read.
 
 Defense in depth: the engine has already called `EnforcementCore.propose_order`
 and minted a token. `InProcessBroker` receives that token and re-validates it via
@@ -151,16 +153,10 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
 
 
 class InProcessBroker:
-    """In-process per-broker runtime.
-
-    A thin layer wrapping the existing `brokers.<broker>.{Trade,GetHoldings}`
-    functions with: (a) per-broker rate limiting, (b) enforcement-leg
-    validation (intent-binding + token check), (c) per-broker circuit-breaker
-    success/failure recording, (d) audit-log emission via EnforcementCore.
-
-    Satisfies `execution.ports.BrokerPort`. The FastMCP/stdio transport that
-    exposes these methods as MCP tools lives in `agentic/_base.py`.
-    """
+    """One broker, in this process, as an `execution.ports.BrokerPort` (see
+    the module docstring for what it adds around the broker's functions).
+    The FastMCP/stdio transport that exposes it as MCP tools lives in
+    `agentic/_base.py`."""
 
     def __init__(self, spec: BrokerMCPSpec, core: EnforcementCore | None = None):
         self.spec = spec
