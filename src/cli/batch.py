@@ -1,12 +1,10 @@
-"""`--from-file` batch order handler: validate a JSON order file, then propose
-and execute every order through the ExecutionEngine (ADR 0006) — one propose
-path, one execute path, per order, shared with the CLI/TUI/operator CLI/MCP
-server."""
+"""`--from-file` batch: validate a JSON order file, then run every order
+through the shared submission flow (`cli.submission`) and render the batch
+envelope."""
 
 import json
 from typing import Any, cast
 
-from enforcement import GateError
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
@@ -17,16 +15,18 @@ from brokers.registry import broker_functions_map  # type: ignore[import-untyped
 # Per-broker functions derived from the broker registry (ADR 0004).
 BROKER_FUNCTIONS = broker_functions_map()
 
-from cli.submission import aggregate_execution_results, render_execution_result
 from cli.common import (
+    Brokerage,
+    MessageSink,
     _default_brokers_for_trade,
     _mock_batch_results,
     _raise_parser_error,
-    extract_discovery_skips,
-    Brokerage,
     live_brokerage,
-    capture_rsa_trade,
+    print_summary,
+    store_path,
+    submit,
 )
+from cli.submission import Order, tally
 
 
 def _validate_batch_orders(file_path):
@@ -170,31 +170,32 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
             "messages": ["Mock mode: no live broker calls were executed"],
         }
 
-    brokerage = brokerage or await live_brokerage()
-    await brokerage.init_sessions(brokers_to_use)
-    engine = brokerage.engine
-
-    # Pre-flight each order's brokers BEFORE proposing; drop legs that fail
-    # validation and drop any order left with no executable broker, so the
-    # batch fails fast on infeasible legs instead of mid-fan-out.
-    validation_skipped: list[tuple[str, str]] = []
-    executable_orders = []
-    for order in orders:
-        order_brokers = list(order.get("selected_brokers", []))
-        validated, skipped = await engine.validate_targets(
-            selected_brokers=order_brokers,
-            action=order["action"],
-            quantity=order["quantity"],
-            ticker=order["ticker"],
-            price=order.get("price"),
-            progress_fn=None if context.output_format == "json" else print,
+    if context.output_format != "json":
+        print(
+            f"\nBATCH RUN: {len(orders)} order(s) across {len(brokers_to_use)} "
+            f"broker(s): {', '.join(brokers_to_use)}\n"
         )
-        validation_skipped.extend(skipped)
-        if validated:
-            order["selected_brokers"] = validated
-            executable_orders.append(order)
+    messages = MessageSink(context)
+    submission = await submit(
+        [
+            Order(
+                action=order["action"],
+                quantity=order["quantity"],
+                ticker=order["ticker"],
+                price=order["price"],
+                brokers=tuple(order["selected_brokers"]),
+                split_ratio=getattr(args, "split_ratio", None) or None,
+            )
+            for order in orders
+        ],
+        brokerage=brokerage or await live_brokerage(),
+        context=context,
+        store_path=store_path(args),
+        messages=messages,
+    )
+    validation_skipped = [s.as_dict() for s in submission.validation_skipped]
 
-    if not executable_orders:
+    if not submission.proposed:
         if context.output_format != "json":
             print("All orders failed pre-flight validation; nothing to execute")
         return ExitCode.CONFIG_CREDENTIAL_MISSING, {
@@ -207,207 +208,25 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
                 "skipped": len(validation_skipped),
                 "statuses": [],
             },
-            "validation_skipped": [
-                {"broker": b, "reason": r} for b, r in validation_skipped
-            ],
-            "messages": [],
+            "validation_skipped": validation_skipped,
+            "messages": messages.lines,
         }
-    orders = executable_orders
 
-    is_rehearsal = bool(context.dry_run)
-
+    # Skips are counted, not listed in the per-order statuses.
+    results = tally(submission.completed)
+    results["skipped"] = len(submission.validation_skipped) + len(
+        submission.discovery_skipped
+    )
     if context.output_format != "json":
-        header = (
-            f"\nDRY RUN BATCH: {len(orders)} order(s) across "
-            f"{len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
-            if is_rehearsal
-            else f"\nBATCH RUN: {len(orders)} order(s) across "
-            f"{len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
-        )
-        print(header)
-        if is_rehearsal:
-            print("DRY RUN — full pipeline rehearsal, no orders placed")
-
-    cli_messages = []
-
-    def cli_response_fn(message, force_redraw=False):
-        if not message:
-            return
-        if context.output_format == "json":
-            cli_messages.append(message)
-        else:
-            print(message)
-
-    if is_rehearsal and context.output_format == "json":
-        # Text mode already printed this in the header block above; only
-        # the JSON envelope's `messages` list still needs it (dedup fix,
-        # same as cli/trade.py).
-        cli_response_fn("DRY RUN — full pipeline rehearsal, no orders placed")
-
-    # ADR 0006 — one propose path for every caller. Two phases, mirroring the
-    # original `apply_main_py_gate_batch` -> `execute_via_router` split:
-    #
-    #   Phase 1 — propose EVERY order first. The first GateError raises and
-    #   aborts the whole batch BEFORE any order is executed (operators get a
-    #   clean "fix the batch and re-run" signal rather than partial execution
-    #   against half-vetted orders — this is load-bearing: gating all orders
-    #   before executing any of them is what `apply_main_py_gate_batch` did).
-    #
-    #   Phase 2 — execute every gated proposal in order. `--dry-run` is a
-    #   full-pipeline rehearsal — propose and execute both run with
-    #   dry_run=True end to end.
-    proposals: list[dict[str, Any]] = []
-    # Brokers the engine excluded at account discovery, accumulated across
-    # every order so the envelope and the skip count reflect them. Reported,
-    # never fatal: the engine drops the broker and the rest of the fan-out
-    # still trades (see cli.common.extract_discovery_skips).
-    discovery_skipped: list[dict[str, str]] = []
-    for order in orders:
-        try:
-            proposal = await engine.propose_order(
-                ticker=str(order["ticker"]),
-                qty=order["quantity"],
-                side=str(order["action"]),
-                brokers=list(order["selected_brokers"]),
-                price=order.get("price"),
-                dry_run=is_rehearsal,
-            )
-        except GateError as gate_err:
-            raise CliRuntimeError(
-                f"Batch rejected by enforcement gate ({gate_err.reason}): {gate_err}",
-                ExitCode.INVALID_ARGS,
-                details={
-                    "reason": gate_err.reason,
-                    "order_count": len(orders),
-                    "brokers": brokers_to_use,
-                    "ticker": order["ticker"],
-                    "qty": order["quantity"],
-                    "action": order["action"],
-                },
-            ) from gate_err
-        # Emitted through `cli_response_fn`, not a bare print: in text mode it
-        # goes to stdout, in JSON mode into the envelope's `messages` — a skip
-        # that only reached a tty would be invisible to a piped run.
-        for skip in extract_discovery_skips(proposal):
-            discovery_skipped.append(skip)
-            cli_response_fn(
-                f"[batch] [discovery] ⚠ {skip['broker']} skipped for "
-                f"{str(order['action']).upper()} {order['quantity']} "
-                f"{order['ticker']}: {skip['reason']}"
-            )
-        proposals.append(proposal)
-
-    rendered_results = []
-    for order, proposal in zip(orders, proposals):
-        ticker = str(order["ticker"])
-        action = str(order["action"])
-        qty = order["quantity"]
-        order_brokers = list(order["selected_brokers"])
-
-        cli_response_fn(
-            f"[batch] executing proposal {proposal['proposal_id'][:12]}… for "
-            f"{action} {qty} {ticker} ({proposal['leg_count']} leg(s))"
-        )
-
-        execution = await engine.execute_order(
-            proposal_id=proposal["proposal_id"],
-            dry_run=is_rehearsal,
-        )
-
-        # A rejection at execute time means nothing was placed anywhere for
-        # this order — this must NOT read as success. Aborts the whole batch,
-        # same as a propose-time GateError. Orders that already executed
-        # earlier in this loop are not lost — their rendered results ride
-        # along in `details` so JSON error output isn't silently missing
-        # completed work.
-        if execution.get("rejected"):
-            raise CliRuntimeError(
-                f"Execution rejected by enforcement gate "
-                f"({execution.get('reason')}): {execution.get('detail')}",
-                ExitCode.FULL_BROKER_FAILURE,
-                details={
-                    "reason": execution.get("reason"),
-                    "detail": execution.get("detail"),
-                    "proposal_id": proposal["proposal_id"],
-                    "brokers": order_brokers,
-                    "ticker": ticker,
-                    "qty": qty,
-                    "action": action,
-                    "completed_results": aggregate_execution_results(rendered_results),
-                    "completed_orders": len(rendered_results),
-                },
-            )
-
-        rendered = render_execution_result(execution)
-
-        # Surface WHY each leg failed. render_execution_result reduces legs to
-        # broker labels, so a leg rejected before the broker was ever called
-        # (circuit breaker open, expired token, unavailable broker) printed a
-        # bare "failed" with no explanation — the reason was sitting in the
-        # engine result the whole time. Keyed by both label forms because
-        # multi-account brokers render as "Broker:account_id".
-        failure_reasons: dict[str, str] = {}
-        for leg in execution.get("results", []):
-            if leg.get("ok"):
-                continue
-            why = leg.get("reason") or "unknown"
-            detail = leg.get("detail") or leg.get("error") or ""
-            if detail:
-                detail = " ".join(str(detail).split())
-                if len(detail) > 160:
-                    detail = detail[:157] + "..."
-                why = f"{why}: {detail}"
-            name = leg.get("broker", "")
-            account_id = leg.get("account_id") or ""
-            failure_reasons.setdefault(name, why)
-            if account_id:
-                failure_reasons.setdefault(f"{name}:{account_id}", why)
-
-        for status in rendered["statuses"]:
-            for broker in status["successful"]:
-                cli_response_fn(f"[batch] ✓ {broker}: placed")
-            for broker in status["failed"]:
-                why = failure_reasons.get(broker)
-                cli_response_fn(
-                    f"[batch] ✗ {broker}: failed" + (f" ({why})" if why else "")
-                )
-        await capture_rsa_trade(
-            engine,
-            action=action,
-            ticker=ticker,
-            execution=execution,
-            split_ratio=getattr(args, "split_ratio", None),
-            respond=cli_response_fn,
-        )
-
-        rendered_results.append(rendered)
-
-    results = aggregate_execution_results(rendered_results)
-
-    # Fold pre-flight skips into the aggregate skip count.
-    if validation_skipped:
-        results["skipped"] += len(validation_skipped)
-    if discovery_skipped:
-        results["skipped"] += len(discovery_skipped)
-
-    if context.output_format != "json":
-        print(f"\n{'=' * 60}")
-        print("🎯 Batch Results:")
-        print(f"  ✅ Successful brokers: {results['successful']}")
-        print(f"  ❌ Failed brokers: {results['failed']}")
-        if results["skipped"] > 0:
-            print(f"  ⚠️  Skipped brokers: {results['skipped']}")
-        print(f"{'=' * 60}")
+        print_summary(results)
 
     return compute_trade_exit_code(results), {
         "batch": True,
-        "dry_run": is_rehearsal,
-        "order_count": len(orders),
+        "dry_run": submission.dry_run,
+        "order_count": len(submission.proposed),
         "brokers": brokers_to_use,
         "results": results,
-        "validation_skipped": [
-            {"broker": b, "reason": r} for b, r in validation_skipped
-        ],
-        "discovery_skipped": discovery_skipped,
-        "messages": cli_messages,
+        "validation_skipped": validation_skipped,
+        "discovery_skipped": [s.as_dict() for s in submission.discovery_skipped],
+        "messages": messages.lines,
     }
