@@ -8,21 +8,16 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from brokers import registry  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
 from cli.account_selector import AccountSelectorError, parse_account_selectors
-
-# Per-broker trade/holdings/validate functions, derived from the broker
-# registry (single source of truth; ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
-
 from cli.common import (
     Brokerage,
     MessageSink,
     _mock_batch_results,
     _raise_parser_error,
+    check_brokers,
     live_brokerage,
     print_summary,
+    selected_brokers,
     store_path,
     submit,
 )
@@ -46,16 +41,8 @@ async def run_trade(
     except AccountSelectorError as exc:
         raise CliRuntimeError(str(exc), ExitCode.INVALID_ARGS) from exc
 
-    # Determine which brokers to use
     if args.broker:
-        # Use only the specified broker(s)
-        brokers_to_use = args.broker
-        # Validate that all specified brokers are available
-        for broker_name in brokers_to_use:
-            if broker_name not in BROKER_FUNCTIONS:
-                _raise_parser_error(
-                    parser, f"Invalid broker specified: {broker_name}", context
-                )
+        brokers_to_use = check_brokers(args.broker, parser, context)
         # Both flags given: the two must agree. Silently taking the union
         # would widen the order past what the operator asked for (a token
         # minted for brokers they did not name); silently dropping the
@@ -74,24 +61,9 @@ async def run_trade(
         # "one account, broker implied"). Without this the selector narrowed one
         # broker to one account and left every OTHER broker at full fan-out —
         # so `--account Fennel:X` minted a token for the whole estate.
-        brokers_to_use = list(account_selection)
-        for broker_name in brokers_to_use:
-            if broker_name not in BROKER_FUNCTIONS:
-                _raise_parser_error(
-                    parser, f"Invalid broker specified: {broker_name}", context
-                )
+        brokers_to_use = check_brokers(list(account_selection), parser, context)
     else:
-        # If no broker specified, use all available brokers
-        brokers_to_use = []
-        for broker_name in registry.enabled_names():
-            if broker_name in BROKER_FUNCTIONS:
-                brokers_to_use.append(broker_name)
-
-        if not brokers_to_use:
-            raise CliRuntimeError(
-                "No broker credentials configured",
-                ExitCode.CONFIG_CREDENTIAL_MISSING,
-            )
+        brokers_to_use = selected_brokers(None, parser, context)
 
     def order_envelope(selected_brokers: list[str]) -> dict[str, Any]:
         return {

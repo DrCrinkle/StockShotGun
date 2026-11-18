@@ -35,6 +35,20 @@ def test_from_file_only_runs_with_buy_or_sell(tmp_path):
     assert "--from-file" in envelope["errors"][0]["message"]
 
 
+def test_importing_the_cli_resolves_no_broker_and_loads_no_tui():
+    """Broker functions are resolved where an order runs, not snapshotted at
+    import: `import main` must not import a broker SDK module or urwid."""
+    probe = (
+        "import sys; sys.path.insert(0, 'src'); import main; "
+        "loaded = sorted(m for m in sys.modules if m == 'urwid' or m.startswith("
+        "('brokers.robinhood', 'brokers.fennel', 'brokers.fidelity', 'robin_stocks', 'tui.app'))); "
+        "print(','.join(loaded))"
+    )
+    result = _run("-c", probe)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ""
+
+
 def test_a_parse_error_names_every_subcommand():
     result = _run("src/main.py", "--output", "json", "fidelity-login", "--bogus")
     assert json.loads(result.stdout)["command"] == "fidelity-login"

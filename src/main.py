@@ -7,14 +7,9 @@ import sys
 import warnings
 from typing import Any
 from setup import setup  # type: ignore[import-untyped]
-from tui.app import run_tui  # type: ignore[import-untyped]
 import interaction
 from enforcement import GateError  # type: ignore[import-untyped]
 from brokers import registry, session_manager  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
 
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
@@ -23,7 +18,7 @@ from cli_runtime import (  # type: ignore[import-untyped]
     build_response_envelope,
 )
 
-from cli.common import _raise_parser_error
+from cli.common import _raise_parser_error, check_brokers
 from cli.automate import _run_automate_from_recap
 from cli.signals import _run_signals
 from cli.status import _run_status
@@ -302,11 +297,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
             )
 
-        for broker_name in args.broker or []:
-            if broker_name not in registry.BROKERS:
-                _raise_parser_error(
-                    parser, f"Invalid broker specified: {broker_name}", context
-                )
+        check_brokers(args.broker or [], parser, context, among=registry.all_names())
 
         setup_logs = []
         if context.output_format == "json":
@@ -328,15 +319,12 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         }
 
     if args.action == "health":
-        if args.broker:
-            brokers_to_check = args.broker
-            for broker_name in brokers_to_check:
-                if broker_name not in registry.BROKERS:
-                    _raise_parser_error(
-                        parser, f"Invalid broker specified: {broker_name}", context
-                    )
-        else:
-            brokers_to_check = registry.enabled_names()
+        brokers_to_check = (
+            check_brokers(args.broker, parser, context, among=registry.all_names())
+            if args.broker
+            else registry.enabled_names()
+        )
+        enabled = set(registry.enabled_names())
 
         broker_health = []
         summaries: dict[str, list[str]] = {}
@@ -350,15 +338,9 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             session_initialized = bool(
                 session_key and session_manager.sessions.get(session_key) is not None
             )
-            has_trade = (
-                broker_name in BROKER_FUNCTIONS
-                and "trade" in BROKER_FUNCTIONS[broker_name]
-            )
-            has_holdings = (
-                broker_name in BROKER_FUNCTIONS
-                and "holdings" in BROKER_FUNCTIONS[broker_name]
-            )
-            ready = credentials_present and (has_trade or has_holdings)
+            # Every enabled spec names a trade and a holdings fn.
+            has_trade = has_holdings = broker_name in enabled
+            ready = credentials_present and has_trade
 
             summary_lines: list[str] = []
             probe = registry.resolve_health(broker_name)
@@ -421,7 +403,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 parser, "--broker is required for holdings action", context
             )
         broker = args.broker[0]  # For holdings, use the first specified broker
-        if broker not in BROKER_FUNCTIONS:
+        if broker not in registry.enabled_names():
             _raise_parser_error(
                 parser, "Invalid broker specified for holdings", context
             )
@@ -441,8 +423,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
             try:
                 # Initialize only the selected broker
                 await session_manager.initialize_selected_sessions([broker])
-                holdings_func = BROKER_FUNCTIONS[broker]["holdings"]
-                holdings = await holdings_func(args.ticker)
+                holdings = await registry.resolve_holdings(broker)(args.ticker)
             except interaction.InteractionRequired:
                 raise
             except Exception as exc:
@@ -789,6 +770,10 @@ def main():
                     "Action is required when using --output json",
                     ExitCode.INVALID_ARGS,
                 )
+            # Imported here: the TUI pulls in urwid and the Robinhood SDK,
+            # which no CLI command needs.
+            from tui.app import run_tui  # type: ignore[import-untyped]
+
             try:
                 run_tui()
             finally:

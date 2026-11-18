@@ -13,10 +13,6 @@ import sys
 from typing import Any, NoReturn
 
 from brokers import registry, session_manager  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
 from cli.submission import (
     Order,
     OrderOutcome,
@@ -86,11 +82,26 @@ def _raise_parser_error(parser, message, context) -> NoReturn:
     )
 
 
-def _default_brokers_for_trade():
-    brokers = []
-    for broker_name in registry.enabled_names():
-        if broker_name in BROKER_FUNCTIONS and "trade" in BROKER_FUNCTIONS[broker_name]:
-            brokers.append(broker_name)
+def check_brokers(names, parser, context, among: list[str] | None = None) -> list[str]:
+    """`names` unchanged, once each is one of `among`: the enabled brokers,
+    unless a command (setup, health) works on every registered one."""
+    known = set(registry.enabled_names() if among is None else among)
+    for name in names:
+        if name not in known:
+            _raise_parser_error(parser, f"Invalid broker specified: {name}", context)
+    return list(names)
+
+
+def selected_brokers(requested, parser, context) -> list[str]:
+    """The brokers a command acts on: the ones named, checked, or else every
+    enabled broker."""
+    if requested:
+        return check_brokers(requested, parser, context)
+    brokers = registry.enabled_names()
+    if not brokers:
+        raise CliRuntimeError(
+            "No broker credentials configured", ExitCode.CONFIG_CREDENTIAL_MISSING
+        )
     return brokers
 
 

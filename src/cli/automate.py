@@ -14,18 +14,13 @@ from cli_runtime import (  # type: ignore[import-untyped]
 )
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from rsa_domain.service import RsaService  # type: ignore[import-untyped]
-from brokers import holdings as holdings_reader  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
-
+from brokers import holdings as holdings_reader, registry  # type: ignore[import-untyped]
 from cli.common import (
     Brokerage,
     MessageSink,
-    _default_brokers_for_trade,
     _mock_batch_results,
     _raise_parser_error,
+    check_brokers,
     live_brokerage,
     print_summary,
     store_path,
@@ -88,17 +83,10 @@ async def _run_automate_from_recap(
     try:
         due_buys = store.get_due_buy_signals(today_date)
         pending_sells = store.get_pending_sell_triggers()
-        available_brokers = _default_brokers_for_trade()
-
-        if args.broker:
-            for broker_name in args.broker:
-                if broker_name not in BROKER_FUNCTIONS:
-                    _raise_parser_error(
-                        parser, f"Invalid broker specified: {broker_name}", context
-                    )
-            buy_brokers = args.broker
-        else:
-            buy_brokers = available_brokers
+        available_brokers = registry.enabled_names()
+        buy_brokers = (
+            check_brokers(args.broker, parser, context) if args.broker else available_brokers
+        )
 
         messages = MessageSink(context)
         orders: list[Order] = []
@@ -123,11 +111,7 @@ async def _run_automate_from_recap(
             if args.broker:
                 selected_brokers = args.broker
             elif trigger_brokers:
-                selected_brokers = [
-                    b
-                    for b in trigger_brokers
-                    if b in BROKER_FUNCTIONS and b in available_brokers
-                ]
+                selected_brokers = [b for b in trigger_brokers if b in available_brokers]
             else:
                 selected_brokers = available_brokers
 

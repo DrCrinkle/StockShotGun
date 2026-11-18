@@ -10,17 +10,13 @@ from cli_runtime import (  # type: ignore[import-untyped]
     ExitCode,
     compute_trade_exit_code,
 )
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
-
+from brokers import registry  # type: ignore[import-untyped]
 from cli.common import (
     Brokerage,
     MessageSink,
-    _default_brokers_for_trade,
     _mock_batch_results,
     _raise_parser_error,
+    check_brokers,
     live_brokerage,
     print_summary,
     store_path,
@@ -56,7 +52,7 @@ def _validate_batch_orders(file_path):
             details={"file": file_path},
         )
 
-    default_brokers = _default_brokers_for_trade()
+    default_brokers = registry.enabled_names()
     if not default_brokers:
         raise CliRuntimeError(
             "No broker credentials configured",
@@ -103,7 +99,7 @@ def _validate_batch_orders(file_path):
                     f"{prefix}: brokers must be a non-empty list when provided"
                 )
                 continue
-            invalid_brokers = [name for name in brokers if name not in BROKER_FUNCTIONS]
+            invalid_brokers = [name for name in brokers if name not in default_brokers]
             if invalid_brokers:
                 validation_errors.append(
                     f"{prefix}: invalid brokers: {', '.join(invalid_brokers)}"
@@ -149,12 +145,7 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
 
     orders, brokers_to_use = _validate_batch_orders(args.from_file)
     if args.broker:
-        for broker_name in args.broker:
-            if broker_name not in BROKER_FUNCTIONS:
-                _raise_parser_error(
-                    parser, f"Invalid broker specified: {broker_name}", context
-                )
-        brokers_to_use = args.broker
+        brokers_to_use = check_brokers(args.broker, parser, context)
         for order in orders:
             order["selected_brokers"] = args.broker
 
