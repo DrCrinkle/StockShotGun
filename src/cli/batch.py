@@ -5,11 +5,7 @@ envelope."""
 import json
 from typing import Any, cast
 
-from cli_runtime import (  # type: ignore[import-untyped]
-    CliRuntimeError,
-    ExitCode,
-    compute_trade_exit_code,
-)
+from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
 from brokers import registry  # type: ignore[import-untyped]
 from cli.common import (
     Brokerage,
@@ -18,11 +14,11 @@ from cli.common import (
     _raise_parser_error,
     check_brokers,
     live_brokerage,
-    print_summary,
+    render_submission,
     store_path,
     submit,
 )
-from cli.submission import Order, tally
+from cli.submission import Order
 
 
 def _validate_batch_orders(file_path):
@@ -185,33 +181,24 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
         messages=messages,
     )
     validation_skipped = [s.as_dict() for s in submission.validation_skipped]
+    # Skips are counted, not listed in the per-order statuses.
+    exit_code, results = render_submission(
+        submission,
+        context,
+        nothing_proposed="All orders failed pre-flight validation; nothing to execute",
+    )
 
     if not submission.proposed:
-        if context.output_format != "json":
-            print("All orders failed pre-flight validation; nothing to execute")
-        return ExitCode.CONFIG_CREDENTIAL_MISSING, {
+        return exit_code, {
             "batch": True,
             "order_count": len(orders),
             "brokers": brokers_to_use,
-            "results": {
-                "successful": 0,
-                "failed": 0,
-                "skipped": len(validation_skipped),
-                "statuses": [],
-            },
+            "results": results,
             "validation_skipped": validation_skipped,
             "messages": messages.lines,
         }
 
-    # Skips are counted, not listed in the per-order statuses.
-    results = tally(submission.completed)
-    results["skipped"] = len(submission.validation_skipped) + len(
-        submission.discovery_skipped
-    )
-    if context.output_format != "json":
-        print_summary(results)
-
-    return compute_trade_exit_code(results), {
+    return exit_code, {
         "batch": True,
         "dry_run": submission.dry_run,
         "order_count": len(submission.proposed),

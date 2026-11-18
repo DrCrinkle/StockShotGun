@@ -218,6 +218,43 @@ class Submission:
     def discovery_skipped(self) -> list[Skip]:
         return [s for o in self.outcomes for s in o.discovery_skipped]
 
+    def results(self, *, list_skips: bool = False) -> dict[str, Any]:
+        """`{successful, failed, skipped, statuses}` for the whole run.
+
+        Counts are per leg over the executed orders; `skipped` counts every
+        broker that sat an order out (pre-flight or account discovery).
+        `list_skips` also names each order's skipped brokers in its status,
+        giving an order that never executed a status of its own.
+        """
+        statuses: list[dict[str, Any]] = []
+        successful = failed = 0
+        for outcome in self.outcomes:
+            skipped = [s.broker for s in outcome.validation_skipped + outcome.discovery_skipped]
+            if outcome.executed:
+                rendered = outcome.rendered()
+                successful += rendered["successful"]
+                failed += rendered["failed"]
+                (status,) = rendered["statuses"]
+            elif list_skips:
+                status = {
+                    "ticker": outcome.order.ticker,
+                    "action": outcome.order.action,
+                    "successful": [],
+                    "failed": [],
+                    "skipped": [],
+                }
+            else:
+                continue
+            if list_skips:
+                status["skipped"].extend(skipped)
+            statuses.append(status)
+        return {
+            "successful": successful,
+            "failed": failed,
+            "skipped": len(self.validation_skipped) + len(self.discovery_skipped),
+            "statuses": statuses,
+        }
+
 
 class OrderRefused(Exception):
     """`propose_order` refused an order. Proposing runs for every order before

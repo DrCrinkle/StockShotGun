@@ -24,6 +24,7 @@ from cli.submission import (
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
+    compute_trade_exit_code,
 )
 from execution.engine import AccountTargetError
 
@@ -224,6 +225,27 @@ def _refusal_error(refused: OrderRefused, order_count: int) -> CliRuntimeError:
             "action": order.action,
         },
     )
+
+
+def render_submission(
+    submission: Submission,
+    context: Any,
+    *,
+    nothing_proposed: str | None,
+    list_skips: bool = False,
+) -> tuple[ExitCode, dict[str, Any]]:
+    """A submission's exit code and `results`, with the text-mode tail
+    printed: `nothing_proposed` when pre-flight left no order to propose
+    (exit 3), else the summary."""
+    results = submission.results(list_skips=list_skips)
+    text = context.output_format != "json"
+    if not submission.proposed:
+        if text and nothing_proposed:
+            print(nothing_proposed)
+        return ExitCode.CONFIG_CREDENTIAL_MISSING, results
+    if text:
+        print_summary(results)
+    return compute_trade_exit_code(results), results
 
 
 def print_summary(results: dict[str, Any]) -> None:

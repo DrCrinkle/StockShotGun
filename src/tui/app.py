@@ -14,7 +14,7 @@ import interaction
 import settings
 from brokers import registry, session_manager
 from cli.common import get_engine
-from cli.submission import Order, OrderRefused, submit_orders, tally
+from cli.submission import Order, OrderRefused, submit_orders
 from tui import broker_status
 from tui.config import PALETTE
 from tui.holdings_view import HoldingsView
@@ -283,15 +283,12 @@ def run_tui():
                     force_redraw=True,
                 )
             else:
-                results = tally(submission.outcomes)
-                skipped = len(submission.validation_skipped) + len(
-                    submission.discovery_skipped
-                )
+                results = submission.results()
                 summary_parts = [f"✅ {results['successful']} succeeded"]
                 if results["failed"] > 0:
                     summary_parts.append(f"❌ {results['failed']} failed")
-                if skipped > 0:
-                    summary_parts.append(f"⚠️ {skipped} skipped")
+                if results["skipped"] > 0:
+                    summary_parts.append(f"⚠️ {results['skipped']} skipped")
                 response_box.add_separator()
                 response_box.add_response(
                     f"🎯 Total Results: {', '.join(summary_parts)}", force_redraw=True

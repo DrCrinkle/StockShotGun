@@ -3,11 +3,7 @@ submission flow (`cli.submission`), rendered as the trade envelope."""
 
 from typing import Any
 
-from cli_runtime import (  # type: ignore[import-untyped]
-    CliRuntimeError,
-    ExitCode,
-    compute_trade_exit_code,
-)
+from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
 from cli.account_selector import AccountSelectorError, parse_account_selectors
 from cli.common import (
     Brokerage,
@@ -16,12 +12,12 @@ from cli.common import (
     _raise_parser_error,
     check_brokers,
     live_brokerage,
-    print_summary,
+    render_submission,
     selected_brokers,
     store_path,
     submit,
 )
-from cli.submission import Order, tally
+from cli.submission import Order
 
 
 async def run_trade(
@@ -112,42 +108,25 @@ async def run_trade(
     )
     (outcome,) = submission.outcomes
     validation_skipped = [s.as_dict() for s in outcome.validation_skipped]
+    # One order: every broker the operator selected shows up in its status,
+    # whether it executed, failed pre-flight, or sat out account discovery.
+    exit_code, results = render_submission(
+        submission,
+        context,
+        nothing_proposed="All brokers failed pre-flight validation; nothing to execute",
+        list_skips=True,
+    )
 
-    if not outcome.validated:
-        if context.output_format != "json":
-            print("All brokers failed pre-flight validation; nothing to execute")
-        return ExitCode.CONFIG_CREDENTIAL_MISSING, {
+    if not submission.proposed:
+        return exit_code, {
             "mock": context.mock_brokers,
             "order": order_envelope(brokers_to_use),
-            "results": {
-                "successful": 0,
-                "failed": 0,
-                "skipped": len(validation_skipped),
-                "statuses": [
-                    {
-                        "ticker": ticker,
-                        "action": args.action,
-                        "successful": [],
-                        "failed": [],
-                        "skipped": [s["broker"] for s in validation_skipped],
-                    }
-                ],
-            },
+            "results": results,
             "validation_skipped": validation_skipped,
             "messages": messages.lines,
         }
 
-    # One order: every broker the operator selected shows up in its status,
-    # whether it executed, failed pre-flight, or sat out account discovery.
-    results = tally(submission.completed)
-    skipped = outcome.validation_skipped + outcome.discovery_skipped
-    results["skipped"] = len(skipped)
-    results["statuses"][0]["skipped"].extend(s.broker for s in skipped)
-
-    if context.output_format != "json":
-        print_summary(results)
-
-    return compute_trade_exit_code(results), {
+    return exit_code, {
         "mock": context.mock_brokers,
         "dry_run": submission.dry_run,
         "order": order_envelope(outcome.validated),

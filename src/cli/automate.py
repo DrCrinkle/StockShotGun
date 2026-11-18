@@ -7,11 +7,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from cli_runtime import (  # type: ignore[import-untyped]
-    CliRuntimeError,
-    ExitCode,
-    compute_trade_exit_code,
-)
+from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
 from rsa_domain.service import RsaService  # type: ignore[import-untyped]
 from brokers import holdings as holdings_reader, registry  # type: ignore[import-untyped]
@@ -22,11 +18,11 @@ from cli.common import (
     _raise_parser_error,
     check_brokers,
     live_brokerage,
-    print_summary,
+    render_submission,
     store_path,
     submit,
 )
-from cli.submission import Emit, Order, OrderOutcome, tally
+from cli.submission import Emit, Order, OrderOutcome
 from rsa_domain.dates import in_year  # type: ignore[import-untyped]
 
 # Where an order came from: ("buy", buy_signals.id) or ("sell", trigger id).
@@ -200,34 +196,23 @@ async def _run_automate_from_recap(
             on_executed=mark_when_complete,
         )
         validation_skipped = [s.as_dict() for s in submission.validation_skipped]
+        # Skips are counted, not listed in the per-order statuses.
+        exit_code, results = render_submission(submission, context, nothing_proposed=None)
 
         if not submission.proposed:
-            return ExitCode.CONFIG_CREDENTIAL_MISSING, {
+            return exit_code, {
                 "automation": True,
                 "ingestion": ingestion,
                 "today_mmdd": today_mmdd,
                 "generated_orders": len(orders),
                 "executed_buy_signals": [],
                 "executed_sell_triggers": [],
-                "results": {
-                    "successful": 0,
-                    "failed": 0,
-                    "skipped": len(validation_skipped),
-                    "statuses": [],
-                },
+                "results": results,
                 "validation_skipped": validation_skipped,
                 "messages": messages.lines,
             }
 
-        # Skips are counted, not listed in the per-order statuses.
-        results = tally(submission.completed)
-        results["skipped"] = len(submission.validation_skipped) + len(
-            submission.discovery_skipped
-        )
-        if context.output_format != "json":
-            print_summary(results)
-
-        return compute_trade_exit_code(results), {
+        return exit_code, {
             "automation": True,
             "dry_run": submission.dry_run,
             "ingestion": ingestion,
