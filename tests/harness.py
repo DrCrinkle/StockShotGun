@@ -126,6 +126,39 @@ def seed_trade(
     return trade_id, [p.id for p in trade.positions]
 
 
+# The pending_sell_triggers table as every store before round 5 created it
+# (no `superseded_by`, no one-pending-per-ticker index). Frozen here, never
+# read from `rsa_domain.db`, so a migration test keeps testing old files.
+_PRE_ROUND5_TRIGGERS = """
+CREATE TABLE pending_sell_triggers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    brokers_json TEXT NOT NULL,
+    source_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    executed_at TEXT
+);
+"""
+
+
+def pre_round5_store(path: str | Path, triggers: list[tuple[str, str, str]]) -> None:
+    """A store file as an older StockShotGun left it, holding `triggers`
+    `(ticker, source_hash, status)`, each naming Public."""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(_PRE_ROUND5_TRIGGERS)
+        conn.executemany(
+            "INSERT INTO pending_sell_triggers(ticker, reason, brokers_json, source_hash,"
+            " status, created_at) VALUES (?, 'changed', '[\"Public\"]', ?, ?, '2026-11-01')",
+            triggers,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def rows(store_path: str | Path, sql: str, *params: Any) -> list[sqlite3.Row]:
     """Raw rows from the store, for a test that must see exactly what was
     written. Production code reads through the stores, never this."""

@@ -9,6 +9,7 @@ existing file's dangling `promoted_buy_signal_id` an error.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 # The CREATE scripts as the stores have always run them. SQLite stores each
@@ -152,16 +153,77 @@ SIGNALS_SCHEMA = """
                 last_seen TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_edgar_leads_ticker ON edgar_leads(ticker);
+
+            -- What `automate` owes each source and what placed for it, so a
+            -- later run sends only where the source is still owed and never
+            -- re-places. `kind` is 'buy' (a buy_signals id) or 'sell' (a
+            -- pending_sell_triggers id). A row with account_id '' is a broker
+            -- the source needs: 'owed', 'done' or 'released' (given up because
+            -- the broker is no longer configured). A row with an account id is
+            -- one account at an account-scoped broker: 'placed', 'failed', or
+            -- 'released' (the broker no longer lists it).
+            CREATE TABLE IF NOT EXISTS automation_targets (
+                kind TEXT NOT NULL,
+                source_id INTEGER NOT NULL,
+                broker TEXT NOT NULL,
+                account_id TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL,
+                note TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (kind, source_id, broker, account_id)
+            );
             """
 
 
-def _open(db_path: str, schema: str, *, foreign_keys: bool) -> sqlite3.Connection:
+_ONE_PENDING_SELL_PER_TICKER = "ux_pending_sell_triggers_one_per_ticker"
+
+
+def _migrate_signals(conn: sqlite3.Connection) -> None:
+    """Bring a signal store of any age to one pending sell trigger per ticker.
+
+    Before round 5 a changed stock-back line added a pending trigger without
+    retiring the one before it, and `automate` sold full holdings for each.
+    The newest pending trigger per ticker stays pending; each older one is
+    marked 'superseded' and points at it. A unique index then holds the rule.
+    It runs on every open; once the index exists it only reads.
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+        (_ONE_PENDING_SELL_PER_TICKER,),
+    ).fetchone():
+        return
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(pending_sell_triggers)")}
+    if "superseded_by" not in columns:
+        conn.execute("ALTER TABLE pending_sell_triggers ADD COLUMN superseded_by INTEGER")
+    newest_pending = (
+        "(SELECT MAX(n.id) FROM pending_sell_triggers AS n "
+        "WHERE n.ticker = pending_sell_triggers.ticker AND n.status = 'pending')"
+    )
+    conn.execute(
+        f"UPDATE pending_sell_triggers SET status = 'superseded', superseded_by = {newest_pending} "
+        f"WHERE status = 'pending' AND id < {newest_pending}"
+    )
+    conn.execute(
+        f"CREATE UNIQUE INDEX {_ONE_PENDING_SELL_PER_TICKER} "
+        "ON pending_sell_triggers(ticker) WHERE status = 'pending'"
+    )
+
+
+def _open(
+    db_path: str,
+    schema: str,
+    *,
+    foreign_keys: bool,
+    migrate: Callable[[sqlite3.Connection], None] | None = None,
+) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     if foreign_keys:
         conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(schema)
+    if migrate is not None:
+        migrate(conn)
     conn.commit()
     return conn
 
@@ -172,5 +234,6 @@ def open_ledger(db_path: str) -> sqlite3.Connection:
 
 
 def open_signals(db_path: str) -> sqlite3.Connection:
-    """A connection with the signal tables in place, foreign keys off."""
-    return _open(db_path, SIGNALS_SCHEMA, foreign_keys=False)
+    """A connection with the signal tables in place and migrated, foreign
+    keys off."""
+    return _open(db_path, SIGNALS_SCHEMA, foreign_keys=False, migrate=_migrate_signals)

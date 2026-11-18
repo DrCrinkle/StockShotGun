@@ -13,10 +13,13 @@ file but keep separate connections: only the ledger turns on foreign keys.
 from __future__ import annotations
 
 import json
+import sqlite3
+import tempfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 from brokers.accounts import is_blind
@@ -158,6 +161,30 @@ class PendingSell:
     id: int
     ticker: str
     brokers: list[str]
+
+
+@dataclass(frozen=True)
+class SourceTargets:
+    """What automate has recorded for one source (a buy signal or a sell
+    trigger): the brokers it needs, and the accounts at account-scoped
+    brokers that placed or failed for it."""
+
+    brokers: dict[str, str] = field(default_factory=dict)  # broker -> owed|done|released
+    placed_accounts: dict[str, set[str]] = field(default_factory=dict)
+    failed_accounts: dict[str, set[str]] = field(default_factory=dict)  # never placed
+    # Given up: the broker no longer lists the account. Never sent again.
+    released_accounts: dict[str, set[str]] = field(default_factory=dict)
+
+    def owed(self) -> list[str]:
+        return [b for b, state in self.brokers.items() if state == "owed"]
+
+    @property
+    def any_done(self) -> bool:
+        return any(state == "done" for state in self.brokers.values())
+
+
+# (broker, account_id or '' for the broker as a whole, state, note)
+TargetState = tuple[str, str, str, str | None]
 
 
 @dataclass(frozen=True)
@@ -481,6 +508,58 @@ class RsaService:
     def mark_sell_executed(self, trigger_id: int, now: datetime) -> None:
         with self._signals() as store:
             store.mark_sell_triggers_executed([trigger_id], now)
+
+    def source_targets(self, kind: str, source_id: int) -> SourceTargets:
+        """`kind` is 'buy' (a buy_signals id) or 'sell' (a trigger id)."""
+        with self._signals() as store:
+            found = store.automation_targets(kind, source_id)
+        targets = SourceTargets()
+        for row in found:
+            broker, account_id, state = str(row["broker"]), str(row["account_id"]), str(row["state"])
+            if not account_id:
+                targets.brokers[broker] = state
+            elif state == "placed":
+                targets.placed_accounts.setdefault(broker, set()).add(account_id)
+            elif state == "failed":
+                targets.failed_accounts.setdefault(broker, set()).add(account_id)
+            else:
+                targets.released_accounts.setdefault(broker, set()).add(account_id)
+        return targets
+
+    def need_brokers(self, kind: str, source_id: int, brokers: list[str], now: datetime) -> None:
+        """Add `brokers` to what the source needs; one it already has keeps
+        its state (a done broker is never owed again)."""
+        if not brokers:
+            return
+        with self._signals() as store:
+            store.need_brokers(kind, source_id, brokers, now)
+
+    def set_target_states(
+        self, kind: str, source_id: int, states: list[TargetState], now: datetime
+    ) -> None:
+        """Record outcomes for a source in one transaction. A placed account
+        or a done broker never moves back to failed or owed."""
+        if not states:
+            return
+        with self._signals() as store:
+            store.set_target_states(kind, source_id, states, now)
+
+    @contextmanager
+    def rehearsal(self) -> Iterator[RsaService]:
+        """A service over a throwaway copy of this store, for a rehearsal
+        that must run the live path (ingest, read the queues) and leave the
+        real store exactly as it was."""
+        with tempfile.TemporaryDirectory(prefix="ssg-rehearsal-") as scratch:
+            copy_path = str(Path(scratch) / "rehearsal.sqlite3")
+            if Path(self.store_path).exists():
+                source = sqlite3.connect(self.store_path)
+                target = sqlite3.connect(copy_path)
+                try:
+                    source.backup(target)
+                finally:
+                    target.close()
+                    source.close()
+            yield RsaService(copy_path)
 
     # --- calendar signals -------------------------------------------------
 

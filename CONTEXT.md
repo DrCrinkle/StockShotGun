@@ -163,7 +163,11 @@ when a future recap assigns a date to the ticker.
 
 ### Sell Trigger
 Created when a **Stocks Back** entry is new or its details change. Signals that a
-position at a specific broker may need to be sold.
+position at a specific broker may need to be sold. A ticker has at most one
+`pending` trigger: a changed entry supersedes it (`superseded`, pointing at its
+successor), and whatever already sold for it carries over, so no broker or
+account sells the position twice. `automate` keeps what each trigger (and each
+buy signal) still owes per broker in `automation_targets`.
 
 ### Stocks Back
 Community members reporting which broker their post-split share arrived at, and the

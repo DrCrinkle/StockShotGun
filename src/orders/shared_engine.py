@@ -8,6 +8,7 @@ from typing import Any
 
 from brokers import session_manager
 from execution.engine import ExecutionEngine
+from interaction import InteractionRequired
 
 _engine: ExecutionEngine | None = None
 _engine_lock = asyncio.Lock()
@@ -28,6 +29,28 @@ async def init_live_sessions(brokers: list[str]) -> Any:
     up per call, not bound once, so the session manager stays the single
     owner of that entry point."""
     return await session_manager.initialize_selected_sessions(brokers)
+
+
+async def configured_brokers(brokers: list[str]) -> set[str]:
+    """The `brokers` that are configured: each has a session, or has
+    credentials whose login failed (configured, but down for now). A broker
+    whose session is None has nothing to log in with.
+
+    Logs in to each, as an order run would. `InteractionRequired` (a login
+    needing a human an unattended run cannot reach) propagates; any other
+    error counts the broker as configured, so it stays owed rather than
+    being given up on a fault that may pass.
+    """
+    results = await asyncio.gather(
+        *(session_manager.get_session(name) for name in brokers), return_exceptions=True
+    )
+    configured: set[str] = set()
+    for name, result in zip(brokers, results):
+        if isinstance(result, InteractionRequired):
+            raise result
+        if isinstance(result, BaseException) or result is not None:
+            configured.add(name)
+    return configured
 
 
 async def shutdown_sessions() -> None:
