@@ -133,10 +133,55 @@ def _emit_log_event(context, level, event, details=None):
 Handler = Callable[[Any, Any, Any], Awaitable[tuple[ExitCode, dict[str, Any]]]]
 
 
+# A flag both the root parser and a subcommand declare: `--db-path` and
+# `--split-ratio` must also parse before any subcommand, for the batch path
+# (`--from-file` takes none). A subcommand's copy defaults to SUPPRESS, since
+# a subparser default would overwrite the value the root already parsed.
+def _db_path_arg(parser: argparse.ArgumentParser, default: Any = argparse.SUPPRESS) -> None:
+    parser.add_argument(
+        "--db-path",
+        default=default,
+        help="SQLite path for automation state and dedupe (default: SSG_DB_PATH, else logs/automation.sqlite3 under the project root)",
+    )
+
+
+def _split_ratio_arg(parser: argparse.ArgumentParser, default: Any = argparse.SUPPRESS) -> None:
+    parser.add_argument(
+        "--split-ratio",
+        default=default,
+        help=(
+            "Reverse-split ratio for RSA ledger capture on a buy (e.g. 1:100). "
+            "Omit to resolve it from a pending buy signal for the ticker."
+        ),
+    )
+
+
 def _trade_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("quantity", type=int, help="Quantity to trade")
     parser.add_argument("ticker", help="Ticker symbol")
     parser.add_argument("price", nargs="?", type=float, help="Price for limit order (optional)")
+    _db_path_arg(parser)
+    _split_ratio_arg(parser)
+
+
+def _automate_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--recap-file",
+        default="",
+        help="Path to chat recap text file for automate action",
+    )
+    parser.add_argument(
+        "--default-qty",
+        type=int,
+        default=1,
+        help="Default quantity used for generated buy/sell orders",
+    )
+    parser.add_argument(
+        "--today-mmdd",
+        default="",
+        help="Override current date in MM/DD for automation evaluation",
+    )
+    _db_path_arg(parser)
 
 
 def _holdings_args(parser: argparse.ArgumentParser) -> None:
@@ -169,6 +214,7 @@ def _sweep_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Load ticker, ratio, expected_split_date, and per-broker positions from rsa_trades by id",
     )
+    _db_path_arg(parser)
 
 
 def _signals_args(parser: argparse.ArgumentParser) -> None:
@@ -183,10 +229,15 @@ def _signals_args(parser: argparse.ArgumentParser) -> None:
         choices=["new", "promoted", "dismissed", "expired"],
         help="Filter listed signals by status (new, promoted, dismissed, expired)",
     )
+    _db_path_arg(parser)
 
 
 def _no_args(parser: argparse.ArgumentParser) -> None:
     return None
+
+
+def _status_args(parser: argparse.ArgumentParser) -> None:
+    _db_path_arg(parser)
 
 
 @dataclass(frozen=True)
@@ -248,7 +299,12 @@ COMMANDS: dict[str, Command] = {
         ),
         Command("holdings", "Fetch holdings for one broker", run_holdings, _holdings_args),
         Command("health", "Check broker configuration health", run_health),
-        Command("automate", "Run automation from recap state", _run_automate_from_recap),
+        Command(
+            "automate",
+            "Run automation from recap state",
+            _run_automate_from_recap,
+            _automate_args,
+        ),
         Command(
             "sweep", "Detect post-reverse-split shares across brokers", _run_sweep, _sweep_args
         ),
@@ -259,7 +315,10 @@ COMMANDS: dict[str, Command] = {
             _signals_args,
         ),
         Command(
-            "status", "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)", _run_status
+            "status",
+            "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)",
+            _run_status,
+            _status_args,
         ),
     )
 }
@@ -314,12 +373,13 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
 
 
 def _add_shared_cli_args(parser, suppress_defaults: bool = False):
+    """The flags every command takes, on the root parser and (with SUPPRESS
+    defaults, so they never overwrite a root value) on every subcommand. A
+    flag only some commands read is declared by those commands alone."""
     default = argparse.SUPPRESS if suppress_defaults else None
     text_default = argparse.SUPPRESS if suppress_defaults else "text"
     false_default = argparse.SUPPRESS if suppress_defaults else False
     empty_default = argparse.SUPPRESS if suppress_defaults else ""
-    default_qty_default = argparse.SUPPRESS if suppress_defaults else 1
-    db_default = argparse.SUPPRESS if suppress_defaults else None
 
     parser.add_argument(
         "--broker",
@@ -372,35 +432,6 @@ def _add_shared_cli_args(parser, suppress_defaults: bool = False):
         default=empty_default,
         help="Load and execute batch orders from a JSON file",
     )
-    parser.add_argument(
-        "--recap-file",
-        default=empty_default,
-        help="Path to chat recap text file for automate action",
-    )
-    parser.add_argument(
-        "--db-path",
-        default=db_default,
-        help="SQLite path for automation state and dedupe (default: SSG_DB_PATH, else logs/automation.sqlite3 under the project root)",
-    )
-    parser.add_argument(
-        "--default-qty",
-        type=int,
-        default=default_qty_default,
-        help="Default quantity used for generated buy/sell orders",
-    )
-    parser.add_argument(
-        "--split-ratio",
-        default=empty_default,
-        help=(
-            "Reverse-split ratio for RSA ledger capture on a buy (e.g. 1:100). "
-            "Omit to resolve it from a pending buy signal for the ticker."
-        ),
-    )
-    parser.add_argument(
-        "--today-mmdd",
-        default=empty_default,
-        help="Override current date in MM/DD for automation evaluation",
-    )
 
 
 def _build_parser():
@@ -408,6 +439,9 @@ def _build_parser():
         description="A one click solution to submitting an order across multiple brokers"
     )
     _add_shared_cli_args(parser)
+    # The batch path (`--from-file`) has no subcommand to declare these.
+    _db_path_arg(parser, default=None)
+    _split_ratio_arg(parser, default="")
     # Declared at the ROOT only so the batch path (`--from-file`, which takes
     # no subcommand) and a pre-subcommand `--account` parse cleanly enough to
     # be REFUSED BY NAME at dispatch — see `_reject_unhonored_account`.
