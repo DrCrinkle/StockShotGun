@@ -2,13 +2,11 @@
 triggers into orders, run them through the shared submission flow
 (`orders.submission`), and mark each signal executed once its orders placed."""
 
-import json
 from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
 from cli_runtime import CliRuntimeError, ExitCode
-from rsa_domain.recap import AutomationRecapStore
 from rsa_domain.service import RsaService
 from brokers import holdings as holdings_reader, registry
 from cli.common import (
@@ -73,142 +71,137 @@ async def _run_automate_from_recap(
             parser, f"today override must be an MM/DD date this year: {exc}", context
         )
     today_mmdd = today_date.strftime("%m/%d")
-    _, ingestion = RsaService(store_path(args)).ingest_recap(recap_text, now)
-    store = AutomationRecapStore(store_path(args))
+    rsa = RsaService(store_path(args))
+    _, ingestion = rsa.ingest_recap(recap_text, now)
+    due_buys = rsa.due_buys(today_date)
+    pending_sells = rsa.pending_sells()
+    available_brokers = registry.enabled_names()
+    buy_brokers = (
+        check_brokers(args.broker, parser, context) if args.broker else available_brokers
+    )
 
-    try:
-        due_buys = store.get_due_buy_signals(today_date)
-        pending_sells = store.get_pending_sell_triggers()
-        available_brokers = registry.enabled_names()
-        buy_brokers = (
-            check_brokers(args.broker, parser, context) if args.broker else available_brokers
+    messages = MessageSink(context)
+    orders: list[Order] = []
+    sources: list[Source] = []  # index-aligned with `orders`
+
+    for signal in due_buys:
+        if not buy_brokers:
+            continue
+        orders.append(
+            Order(
+                action="buy",
+                quantity=max(1, args.default_qty),
+                ticker=signal.ticker,
+                price=None,
+                brokers=tuple(buy_brokers),
+            )
+        )
+        sources.append(("buy", signal.id))
+
+    for trigger in pending_sells:
+        if args.broker:
+            selected_brokers = args.broker
+        elif trigger.brokers:
+            selected_brokers = [b for b in trigger.brokers if b in available_brokers]
+        else:
+            selected_brokers = available_brokers
+
+        if not selected_brokers:
+            continue
+
+        # A dry run reads real holdings, so the rehearsal sells what the
+        # live run would.
+        brokerage = brokerage or await brokerage_for(context)
+        await brokerage.init_sessions(selected_brokers)
+        quantities = await _whole_shares_held(
+            brokerage.engine, trigger.ticker, selected_brokers, messages
         )
 
-        messages = MessageSink(context)
-        orders: list[Order] = []
-        sources: list[Source] = []  # index-aligned with `orders`
-
-        for signal in due_buys:
-            if not buy_brokers:
+        # One order per broker, so a broker holding nothing is not asked to sell.
+        for broker_name, quantity in quantities.items():
+            if quantity <= 0:
                 continue
             orders.append(
                 Order(
-                    action="buy",
-                    quantity=max(1, args.default_qty),
-                    ticker=signal["ticker"],
+                    action="sell",
+                    quantity=quantity,
+                    ticker=trigger.ticker,
                     price=None,
-                    brokers=tuple(buy_brokers),
+                    brokers=(broker_name,),
                 )
             )
-            sources.append(("buy", int(signal["id"])))
+            sources.append(("sell", trigger.id))
 
-        for trigger in pending_sells:
-            trigger_brokers = json.loads(trigger["brokers_json"])
-            if args.broker:
-                selected_brokers = args.broker
-            elif trigger_brokers:
-                selected_brokers = [b for b in trigger_brokers if b in available_brokers]
-            else:
-                selected_brokers = available_brokers
-
-            if not selected_brokers:
-                continue
-
-            # A dry run reads real holdings, so the rehearsal sells what the
-            # live run would.
-            brokerage = brokerage or await brokerage_for(context)
-            await brokerage.init_sessions(selected_brokers)
-            quantities = await _whole_shares_held(
-                brokerage.engine, trigger["ticker"], selected_brokers, messages
-            )
-
-            # One order per broker, so a broker holding nothing is not asked to sell.
-            for broker_name, quantity in quantities.items():
-                if quantity <= 0:
-                    continue
-                orders.append(
-                    Order(
-                        action="sell",
-                        quantity=quantity,
-                        ticker=trigger["ticker"],
-                        price=None,
-                        brokers=(broker_name,),
-                    )
-                )
-                sources.append(("sell", int(trigger["id"])))
-
-        if not orders:
-            return ExitCode.SUCCESS, {
-                "automation": True,
-                "message": "No due actions generated from recap",
-                "ingestion": ingestion,
-                "today_mmdd": today_mmdd,
-                "generated_orders": 0,
-            }
-
-        # A source is executed once every broker it was sent to placed at
-        # least one leg. A sell trigger spans one order per broker, so the
-        # full expected set is known only across all of its orders.
-        expected: dict[Source, set[str]] = defaultdict(set)
-        for order, source in zip(orders, sources):
-            expected[source].update(order.brokers)
-        placed: dict[Source, set[str]] = defaultdict(set)
-        marked: dict[str, list[int]] = {"buy": [], "sell": []}
-
-        def mark_when_complete(outcome: OrderOutcome) -> None:
-            """Runs right after each order executes, so a later order that is
-            rejected or raises cannot leave this one's signal pending to be
-            placed again on the next run. A rehearsal placed nothing."""
-            if is_rehearsal(context) or outcome.rejected:
-                return
-            source = sources[outcome.index]
-            placed[source].update(outcome.placed_brokers)
-            kind, source_id = source
-            if source_id in marked[kind] or not expected[source] <= placed[source]:
-                return
-            if kind == "buy":
-                store.mark_buy_signals_executed([source_id], now)
-            else:
-                store.mark_sell_triggers_executed([source_id], now)
-            marked[kind].append(source_id)
-
-        submission = await submit(
-            orders,
-            brokerage=brokerage or await brokerage_for(context),
-            context=context,
-            store_path=store_path(args),
-            messages=messages,
-            on_executed=mark_when_complete,
-        )
-        validation_skipped = [s.as_dict() for s in submission.validation_skipped]
-        # Skips are counted, not listed in the per-order statuses.
-        exit_code, results = render_submission(submission, context, nothing_proposed=None)
-
-        if not submission.proposed:
-            return exit_code, {
-                "automation": True,
-                "ingestion": ingestion,
-                "today_mmdd": today_mmdd,
-                "generated_orders": len(orders),
-                "executed_buy_signals": [],
-                "executed_sell_triggers": [],
-                "results": results,
-                "validation_skipped": validation_skipped,
-                "messages": messages.lines,
-            }
-
-        return exit_code, {
+    if not orders:
+        return ExitCode.SUCCESS, {
             "automation": True,
-            "dry_run": submission.dry_run,
+            "message": "No due actions generated from recap",
             "ingestion": ingestion,
             "today_mmdd": today_mmdd,
-            "generated_orders": len(submission.proposed),
-            "executed_buy_signals": sorted(marked["buy"]),
-            "executed_sell_triggers": sorted(marked["sell"]),
+            "generated_orders": 0,
+        }
+
+    # A source is executed once every broker it was sent to placed at
+    # least one leg. A sell trigger spans one order per broker, so the
+    # full expected set is known only across all of its orders.
+    expected: dict[Source, set[str]] = defaultdict(set)
+    for order, source in zip(orders, sources):
+        expected[source].update(order.brokers)
+    placed: dict[Source, set[str]] = defaultdict(set)
+    marked: dict[str, list[int]] = {"buy": [], "sell": []}
+
+    def mark_when_complete(outcome: OrderOutcome) -> None:
+        """Runs right after each order executes, so a later order that is
+        rejected or raises cannot leave this one's signal pending to be
+        placed again on the next run. A rehearsal placed nothing."""
+        if is_rehearsal(context) or outcome.rejected:
+            return
+        source = sources[outcome.index]
+        placed[source].update(outcome.placed_brokers)
+        kind, source_id = source
+        if source_id in marked[kind] or not expected[source] <= placed[source]:
+            return
+        if kind == "buy":
+            rsa.mark_buy_executed(source_id, now)
+        else:
+            rsa.mark_sell_executed(source_id, now)
+        marked[kind].append(source_id)
+
+    submission = await submit(
+        orders,
+        brokerage=brokerage or await brokerage_for(context),
+        context=context,
+        store_path=store_path(args),
+        messages=messages,
+        on_executed=mark_when_complete,
+    )
+    validation_skipped = [s.as_dict() for s in submission.validation_skipped]
+    # Skips are counted, not listed in the per-order statuses.
+    exit_code, results = render_submission(submission, context, nothing_proposed=None)
+
+    if not submission.proposed:
+        return exit_code, {
+            "automation": True,
+            "ingestion": ingestion,
+            "today_mmdd": today_mmdd,
+            "generated_orders": len(orders),
+            "executed_buy_signals": [],
+            "executed_sell_triggers": [],
             "results": results,
             "validation_skipped": validation_skipped,
-            "discovery_skipped": [s.as_dict() for s in submission.discovery_skipped],
             "messages": messages.lines,
         }
-    finally:
-        store.close()
+
+    return exit_code, {
+        "automation": True,
+        "dry_run": submission.dry_run,
+        "ingestion": ingestion,
+        "today_mmdd": today_mmdd,
+        "generated_orders": len(submission.proposed),
+        "executed_buy_signals": sorted(marked["buy"]),
+        "executed_sell_triggers": sorted(marked["sell"]),
+        "results": results,
+        "validation_skipped": validation_skipped,
+        "discovery_skipped": [s.as_dict() for s in submission.discovery_skipped],
+        "messages": messages.lines,
+    }
