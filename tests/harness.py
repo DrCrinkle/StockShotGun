@@ -24,6 +24,20 @@ from rsa_domain.ledger import RsaStore
 _UNRESOLVED_REF = "harness:fake_broker"
 
 
+def break_broker_modules(monkeypatch: Any, *names: str) -> None:
+    """Make the named registry brokers' modules fail to import, as a missing
+    SDK would, for one test. The registry's resolve caches are emptied for
+    the test too, so a function an earlier test resolved cannot hide it."""
+    import sys
+
+    from brokers import registry
+
+    monkeypatch.setattr(registry, "_resolve_cache", {})
+    monkeypatch.setattr(registry, "_call_cache", {})
+    for name in names:
+        monkeypatch.setitem(sys.modules, registry.BROKERS[name].trade.partition(":")[0], None)
+
+
 def make_core(
     directory: Path,
     *,

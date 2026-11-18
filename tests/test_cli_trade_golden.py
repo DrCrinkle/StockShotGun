@@ -545,3 +545,115 @@ def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason
         {"broker": "Robinhood", "reason": "RuntimeError: token refresh in flight"}
     ]
     assert any("[discovery]" in line and "token refresh" in line for line in data["messages"])
+
+
+# --------------------------------------------------------------------------
+# A broker whose module failed to load (real engine, fake brokers).
+# --------------------------------------------------------------------------
+_UNLOADABLE = "ModuleNotFoundError: No module named 'public_sdk'"
+
+
+def _estate_with_unloadable(tmp_path, unloadable, placed, *, scoped=()):
+    """A real engine, built as `from_all_brokers` builds one, over every
+    enabled broker: a fake for each (account-scoped with accounts A1 and A2
+    when named in `scoped`) except `unloadable`, which failed to load.
+    Every placement is appended to `placed` as (broker, account)."""
+    from brokers import registry
+    from execution.engine import ExecutionEngine
+    from execution.in_process import BrokerUnavailable
+    from harness import fake_broker
+
+    def broker(name):
+        async def trade(side, qty, ticker, price, account_id=None):
+            placed.append((name, account_id))
+            return True
+
+        async def holdings(ticker=None):
+            return {}
+
+        async def accounts():
+            return ["A1", "A2"]
+
+        if name in scoped:
+            return fake_broker(
+                name, trade_fn=trade, holdings_fn=holdings, list_accounts_fn=accounts,
+                account_scoped=True,
+            )
+        return fake_broker(name, trade_fn=trade, holdings_fn=holdings)
+
+    loaded = {
+        name: BrokerUnavailable(name, _UNLOADABLE) if name == unloadable else broker(name)
+        for name in registry.enabled_names()
+    }
+    return ExecutionEngine.from_brokers(loaded, core=make_core(tmp_path))
+
+
+async def _no_sessions(brokers):
+    return None
+
+
+def test_a_default_buy_places_everywhere_but_a_broker_that_failed_to_load(tmp_path):
+    """With no `--broker` the order goes to every enabled broker. One whose
+    module failed to load was missing from the engine, so propose refused the
+    whole order as an unknown broker and nothing placed anywhere. It is now
+    skipped, with its load failure, and the rest place."""
+    from brokers import registry
+
+    placed: list = []
+    engine = _estate_with_unloadable(tmp_path, "Public", placed)
+    code, data = asyncio.run(
+        run_trade(_args(ticker="KAPA"), None, _ctx(), Brokerage(engine=engine, init_sessions=_no_sessions))
+    )
+
+    others = [name for name in registry.enabled_names() if name != "Public"]
+    assert code == ExitCode.SUCCESS
+    assert sorted(broker for broker, _ in placed) == sorted(others)
+    assert data["discovery_skipped"] == [
+        {
+            "broker": "Public",
+            "reason": f"Public is unavailable: its broker module could not be loaded ({_UNLOADABLE})",
+        }
+    ]
+    assert data["results"]["successful"] == len(others)
+    assert data["results"]["skipped"] == 1
+    assert any(
+        line.startswith("[discovery] ⚠ Public skipped") and _UNLOADABLE in line
+        for line in data["messages"]
+    )
+
+
+def test_an_account_selection_at_a_broker_that_failed_to_load_is_skipped_not_refused(tmp_path):
+    """An unavailable broker keeps its spec's scoping, so `--account` at it
+    is not refused as account-blind; the broker sits the order out with its
+    selection and the order goes on at the others."""
+    placed: list = []
+    engine = _estate_with_unloadable(tmp_path, "Robinhood", placed, scoped=("Fennel",))
+    code, data = asyncio.run(
+        run_trade(
+            _args(ticker="KAPA", broker=["Robinhood", "Fennel"], account=["Robinhood:R1", "Fennel:A2"]),
+            None,
+            _ctx(),
+            Brokerage(engine=engine, init_sessions=_no_sessions),
+        )
+    )
+
+    assert code == ExitCode.SUCCESS
+    assert placed == [("Fennel", "A2")]
+    assert [s["broker"] for s in data["discovery_skipped"]] == ["Robinhood"]
+
+
+def test_a_broker_the_registry_does_not_know_is_still_refused(tmp_path):
+    """Only an enabled broker is held unavailable. A name outside the
+    registry is a mistake, refused at propose before anything is minted."""
+    from enforcement import GateError
+    from execution.engine import UnknownBroker
+
+    placed: list = []
+    engine = _estate_with_unloadable(tmp_path, "Public", placed)
+    with pytest.raises(GateError, match=r"unknown broker\(s\): \['Nope'\]"):
+        asyncio.run(
+            engine.propose_order(ticker="KAPA", qty=1, side="buy", brokers=["Nope"], dry_run=True)
+        )
+    with pytest.raises(UnknownBroker):
+        asyncio.run(engine.read_holdings("Nope", "KAPA"))
+    assert placed == []

@@ -128,6 +128,86 @@ def resolve_broker(spec: registry.BrokerSpec) -> ResolvedBroker:
     )
 
 
+class BrokerUnavailable(RuntimeError):
+    """An enabled broker this process cannot run: resolving its functions
+    (importing its module) failed. `detail` is that failure, type and
+    message."""
+
+    reason = "broker_unavailable"
+
+    def __init__(self, broker: str, detail: str) -> None:
+        self.broker = broker
+        self.detail = detail
+        super().__init__(f"{broker} is unavailable: its broker module could not be loaded ({detail})")
+
+
+def load_broker(spec: registry.BrokerSpec) -> ResolvedBroker | BrokerUnavailable:
+    """`resolve_broker`, or the `BrokerUnavailable` that says why it could
+    not be. The one place a broker's load failure is decided, for the engine
+    and for `health`. Any exception counts: a module can fail to import in
+    any way (a missing SDK, an SDK that raises at import, a renamed symbol)."""
+    try:
+        return resolve_broker(spec)
+    except Exception as exc:  # noqa: BLE001 — kept as the broker's reason, never dropped
+        return BrokerUnavailable(spec.name, f"{type(exc).__name__}: {exc}")
+
+
+class UnavailableBroker:
+    """The `BrokerPort` an engine holds for a broker that failed to load, so
+    the broker is still there, with its reason, on every surface.
+
+    Its `account_scoped` is the spec's, so an `--account` check reads it as it
+    would the loaded broker. `health_check` reports it unavailable; every
+    other operation raises `BrokerUnavailable`, which the engine reads as a
+    per-broker skip at account discovery, a failed holdings read, and a
+    failed leg at execute."""
+
+    def __init__(self, spec: registry.BrokerSpec, unavailable: BrokerUnavailable) -> None:
+        self.spec = spec
+        self.detail = unavailable.detail
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    @property
+    def account_scoped(self) -> bool:
+        return self.spec.account_scoped
+
+    def _error(self) -> BrokerUnavailable:
+        return BrokerUnavailable(self.name, self.detail)
+
+    async def health_check(self) -> dict[str, Any]:
+        return {
+            "broker": self.name,
+            "ok": False,
+            "reason": BrokerUnavailable.reason,
+            "error": str(self._error()),
+            "requires_mfa": self.spec.requires_mfa,
+            "supports_fractional": self.spec.supports_fractional,
+            "notes": self.spec.notes,
+        }
+
+    async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
+        raise self._error()
+
+    async def list_accounts_at_broker(self) -> list[str]:
+        raise self._error()
+
+    async def place_at_broker(
+        self,
+        *,
+        ticker: str,
+        qty: float,
+        side: str,
+        price: float | None,
+        account_id: str,
+        dry_run: bool,
+        confirmation_token: str,
+    ) -> PlaceResult:
+        raise self._error()
+
+
 class InProcessBroker:
     """One broker, in this process, as an `execution.ports.BrokerPort` (see
     the module docstring for what it adds around the broker's functions).

@@ -724,3 +724,96 @@ def test_a_login_that_needs_a_human_stops_the_run(monkeypatch):
     _sessions(monkeypatch, {"Public": None, "Firstrade": InteractionRequired("MFA code")})
     with pytest.raises(InteractionRequired):
         asyncio.run(configured_brokers(["Public", "Firstrade"]))
+
+
+# --- a broker whose module failed to load -----------------------------------
+
+_UNLOADABLE = "ModuleNotFoundError: No module named 'public_sdk'"
+
+
+def _estate_with_unloadable_public(tmp_path, holdings=None):
+    """A real engine built as `from_all_brokers` builds one, over an
+    account-scoped Robinhood listing R1 and R2 and a Public whose module
+    failed to load. Returns the engine and every (broker, account) placed."""
+    from execution.engine import ExecutionEngine
+    from execution.in_process import BrokerUnavailable
+    from harness import fake_broker, make_core
+
+    placed: list[tuple[str, str | None]] = []
+
+    async def trade(side, qty, ticker, price, account_id=None):
+        placed.append(("Robinhood", account_id))
+        return True
+
+    async def rh_holdings(ticker=None):
+        return holdings or {}
+
+    async def accounts():
+        return ["R1", "R2"]
+
+    robinhood = fake_broker(
+        "Robinhood",
+        trade_fn=trade,
+        holdings_fn=rh_holdings,
+        list_accounts_fn=accounts,
+        account_scoped=True,
+    )
+    engine = ExecutionEngine.from_brokers(
+        {"Robinhood": robinhood, "Public": BrokerUnavailable("Public", _UNLOADABLE)},
+        core=make_core(tmp_path),
+    )
+    return engine, placed
+
+
+def test_a_broker_that_failed_to_load_stays_owed_and_never_blocks_the_others(tmp_path):
+    """The eighth audit's probe: the engine dropped a broker whose module
+    failed to resolve while the registry and `configured_brokers` still
+    counted it, so the buy owed it, propose refused it as an unknown broker,
+    and every run stopped with nothing placed anywhere. The engine now holds
+    it unavailable: run 1 places at Robinhood and skips Public with its load
+    failure; run 2 sends only Public, places nothing, re-places nothing."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    for run in (1, 2):
+        engine, placed = _estate_with_unloadable_public(tmp_path / f"e{run}")
+        code, data = _run(tmp_path, db, engine, broker=("Robinhood", "Public"))
+
+        if run == 1:
+            assert code == ExitCode.SUCCESS
+            assert sorted(placed) == [("Robinhood", "R1"), ("Robinhood", "R2")]
+        else:
+            # Only Public is owed, and it sat out: nothing to execute.
+            assert code == ExitCode.CONFIG_CREDENTIAL_MISSING
+            assert placed == []
+        (skip,) = data["discovery_skipped"]
+        assert skip["broker"] == "Public"
+        assert "Public is unavailable" in skip["reason"] and _UNLOADABLE in skip["reason"]
+        assert data["still_owed"] == [
+            {"kind": "buy", "id": 1, "ticker": "TSLA", "brokers": ["Public"]}
+        ]
+
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _broker_states(db, "buy") == {"Public": "owed", "Robinhood": "done"}
+
+
+def test_a_sell_owed_at_a_broker_that_failed_to_load_sells_everywhere_else(tmp_path):
+    """The sell half: the holdings read of a broker the engine did not hold
+    raised a bare GateError out of `automate`, before any order. It is now a
+    failed read of that broker, with its reason, and stays owed."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Robinhood", "Public"]')
+    engine, placed = _estate_with_unloadable_public(
+        tmp_path / "e", holdings={"R1": [{"symbol": "KAPA", "quantity": 5}]}
+    )
+    code, data = _run(tmp_path, db, engine)
+
+    assert code == ExitCode.SUCCESS
+    assert placed == [("Robinhood", "R1")]
+    assert any(
+        "Holdings lookup failed for KAPA on Public" in line and _UNLOADABLE in line
+        for line in data["messages"]
+    )
+    assert data["still_owed"] == [
+        {"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Public"]}
+    ]
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
