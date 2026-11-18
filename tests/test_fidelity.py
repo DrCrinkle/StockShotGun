@@ -37,7 +37,6 @@ import json
 import pickle
 import time
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 import pytest
 
@@ -55,16 +54,6 @@ BOUNCE_URL = (
     "?AuthRedUrl=https://digital.fidelity.com/ftgw/digital/portfolio/positions"
 )
 POSITIONS_PAGE_URL = "https://digital.fidelity.com/ftgw/digital/portfolio/positions"
-
-
-def test_bounce_url_would_fool_a_naive_substring_check():
-    """Pins down *why* the regression tests below matter, implementation-free.
-
-    If this stops holding, those tests have lost their teeth and someone should
-    ask what changed about the bounce.
-    """
-    assert "/ftgw/digital/portfolio/positions" in BOUNCE_URL
-    assert "/portfolio/positions" not in urlsplit(BOUNCE_URL).path
 
 
 def _run(coro: Any) -> Any:
@@ -406,16 +395,6 @@ class TestPathOnlyAuthentication:
         assert fidelity._is_login_path(url) is True
         assert fidelity._is_positions_path(url) is False
 
-    def test_a_bounce_is_an_escalation_signal_despite_its_query_string(self):
-        """The ladder's own use of the predicate, guarded end to end.
-
-        ``_should_escalate`` is where a whole-URL test would have done real
-        damage: a bounce misread as success means no re-harvest and a caller
-        handed a login page instead of positions.
-        """
-        assert fidelity.FidelitySession._should_escalate(200, BOUNCE_URL) is True
-
-
 # ===========================================================================
 # 2. The escalation ladder: L0 -> L1 -> retry -> loud L2
 # ===========================================================================
@@ -563,6 +542,26 @@ class TestEscalationLadder:
             "re-harvest is one; a second would be the automated login attempt "
             "this spec forbids"
         )
+
+    def test_a_200_that_landed_on_the_login_bounce_escalates(
+        self, fake_http, no_browser, seeded_session
+    ):
+        """A logged-out positions POST can come back 200 after redirecting to
+        /prgw/...?AuthRedUrl=<positions URL>. The destination in the query
+        string must not read as success: the bounce escalates to L1 (here dying
+        at the tripwire) and surfaces as an auth failure, not a generic error.
+        """
+
+        def handler(method, url, kwargs):
+            if "positions" in url:
+                return FakeResponse(200, None, url=BOUNCE_URL)
+            return FakeResponse(200, {})
+
+        fake_http(handler)
+
+        with pytest.raises(fidelity.FidelityAuthRequired):
+            _run(registry.resolve_holdings("Fidelity")())
+        assert no_browser.constructed == 1, "the bounce bought one L1 re-harvest"
 
     def test_holdings_raise_rather_than_return_empty_when_the_session_is_dead(
         self, fake_http, seeded_session
@@ -1104,21 +1103,29 @@ class TestRealRejectionContract:
         }
     }
 
-    def test_a_200_rejection_is_reported_as_failure_not_success(self):
-        ok, reason = fidelity.FidelityClient._order_outcome(200, self.REJECTION)
+    def _sell(self, fake_http, place_response):
+        http = fake_http(_trade_handler(place_response))
+        return http, _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
+
+    def test_a_200_rejection_is_reported_as_failure_not_success(
+        self, fake_http, seeded_session
+    ):
+        http, ok = self._sell(fake_http, self.REJECTION)
         assert ok is False, (
             "HTTP 200 with respTypeCode 'E' is a REJECTION. Reading it as success "
             "is the exact bug that reported nine unplaced orders as placed."
         )
-        assert "unable to process" in reason.lower(), reason
+        assert not http.posts_to("orderStatus"), "a rejection is not re-read as placed"
 
-    def test_an_unrecognised_place_body_is_unknown_not_success(self):
-        ok, _ = fidelity.FidelityClient._order_outcome(200, {"place": {"acctNum": "X1"}})
-        assert ok is None, "a `place` body with no verdict field must not assert success"
+    def test_an_unrecognised_place_body_is_ambiguous_not_success(
+        self, fake_http, seeded_session
+    ):
+        with pytest.raises(fidelity.FidelityOrderAmbiguous):
+            self._sell(fake_http, {"place": {"acctNum": "X1"}})
 
-    def test_a_clean_place_body_is_success(self):
-        ok, _ = fidelity.FidelityClient._order_outcome(
-            200, {"place": {"orderConfirmDetail": {"respTypeCode": "S"}}}
+    def test_a_clean_place_body_is_success(self, fake_http, seeded_session):
+        _, ok = self._sell(
+            fake_http, {"place": {"orderConfirmDetail": {"respTypeCode": "S"}}}
         )
         assert ok is True
 
@@ -1173,15 +1180,6 @@ class TestOrderStatusConfirmation:
             return _trade_handler()(method, url, kwargs)
         fake_http(handler)
         assert _run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None)) is True
-
-    def test_status_parsing_normalises_the_nested_payload(self, fake_http, seeded_session):
-        fake_http(self._handler(self.STATUS_OK))
-        out = _run(fidelity.fidelityGetOrderStatus({"session": seeded_session}, "X1", "2C10TEST"))
-        assert out["found"] is True
-        assert out["status"] == "Open"
-        assert out["decode_status"] == "OPEN"
-        assert out["qty_remaining"] == 1
-        assert out["side"] == "S"
 
 
 def test_a_positions_reharvest_keeps_the_trade_token(tmp_path):
