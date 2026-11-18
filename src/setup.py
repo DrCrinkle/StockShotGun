@@ -7,6 +7,7 @@ from urllib.parse import urlparse, parse_qs, urlencode
 from dotenv import set_key
 
 import settings
+from brokers import registry
 
 TASTYTRADE_OAUTH_APP_URL = (
     "https://my.tastytrade.com/app.html#/manage/api-access/oauth-applications"
@@ -15,22 +16,6 @@ TASTYTRADE_AUTH_URL = "https://my.tastytrade.com/auth.html"
 TASTYTRADE_TOKEN_URL = "https://api.tastyworks.com/oauth/token"
 TASTYTRADE_REDIRECT_URI = "http://localhost:8000"
 TASTYTRADE_SCOPES = "read trade"
-
-
-def validate_credentials(service, credentials):
-    """Validate that required credentials are provided."""
-    missing = []
-    for env_var, prompt in credentials:
-        if "optional" in str(prompt).lower():
-            continue
-        value = os.getenv(env_var) or os.getenv(f"SSG_{env_var}")
-        if not value:
-            missing.append(prompt)
-
-    if missing:
-        print(f"⚠️  Warning: Missing {service} credentials: {', '.join(missing)}")
-        return False
-    return True
 
 
 class _OAuthCallbackHandler(BaseHTTPRequestHandler):
@@ -242,176 +227,86 @@ def _setup_tastytrade():
     return True
 
 
-def setup(non_interactive=False, broker_filter=None):
+def _report_missing(spec: registry.BrokerSpec) -> bool:
+    """Print what `spec` still lacks; True when its credentials are complete."""
+    missing = spec.missing_credentials()
+    if missing:
+        labels = [c.label for c in spec.credentials if c.env in missing]
+        print(f"⚠️  Warning: Missing {spec.name} credentials: {', '.join(labels)}")
+    return not missing
+
+
+# Brokers whose credentials come from a guided flow rather than typed values.
+GUIDED_FLOWS = {"TastyTrade": _setup_tastytrade}
+
+
+def setup(broker_filter=None):
     """Run interactive credential setup.
 
     Args:
-        non_interactive: If True, raise instead of prompting.
-        broker_filter: Optional list of broker names to set up (e.g. ["TastyTrade"]).
-                       If None, all brokers are offered.
+        broker_filter: Optional list of registered broker names to set up
+                       (e.g. ["TastyTrade"]). If None, every broker is offered.
     """
-    if non_interactive:
-        raise RuntimeError(
-            "setup requires interactive input; rerun without --non-interactive"
-        )
-
-    all_brokers = {
-        "Robinhood": [
-            ("ROBINHOOD_USER", "Username"),
-            ("ROBINHOOD_PASS", "Password"),
-            ("ROBINHOOD_MFA", "MFA"),
-        ],
-        "Firstrade": [
-            ("FIRSTRADE_USER", "Username"),
-            ("FIRSTRADE_PASS", "Password"),
-            ("FIRSTRADE_MFA", "MFA Secret"),
-        ],
-        "Schwab": [
-            ("SCHWAB_API_KEY", "API Key"),
-            ("SCHWAB_API_SECRET", "API Secret"),
-            ("SCHWAB_CALLBACK_URL", "Callback URL"),
-            ("SCHWAB_TOKEN_PATH", "Token Path"),
-        ],
-        "Webull": [
-            ("WEBULL_APP_KEY", "App Key (from OpenAPI Management)"),
-            (
-                "WEBULL_PROFILES",
-                'Profiles JSON (optional, multi-login; overrides the single '
-                'key pair): [{"name":"main","app_key":"...","app_secret":"..."}]',
-            ),
-            ("WEBULL_APP_SECRET", "App Secret (from OpenAPI Management)"),
-            ("WEBULL_API_REGION", "Region (optional, default us)"),
-            (
-                "WEBULL_TRADING_SESSION",
-                "Trading session CORE/ALL/NIGHT (optional, default ALL; "
-                "non-CORE needs a limit order)",
-            ),
-            (
-                "WEBULL_API_ACCOUNT_IDS",
-                "Account ID(s), comma-separated (optional; all accounts if omitted)",
-            ),
-        ],
-        "BBAE": [
-            ("BBAE_USER", "Username"),
-            ("BBAE_PASS", "Password"),
-        ],
-        "Chase": [
-            ("CHASE_USER", "Username"),
-            ("CHASE_PASS", "Password"),
-            ("CELL_PHONE_LAST_FOUR", "Last four digits of cell phone number"),
-        ],
-        "SoFi": [
-            ("SOFI_USER", "Username"),
-            ("SOFI_PASS", "Password"),
-            ("SOFI_TOTP", "TOTP Secret (optional, press ENTER to skip)"),
-        ],
-        "WellsFargo": [
-            ("WELLSFARGO_USER", "Username"),
-            ("WELLSFARGO_PASS", "Password"),
-            (
-                "WELLSFARGO_PHONE_SUFFIX",
-                "Phone Suffix for 2FA (optional, e.g., last 4 digits)",
-            ),
-        ],
-        "TastyTrade": [
-            ("TASTY_CLIENT_ID", "OAuth Client ID"),
-            ("TASTY_CLIENT_SECRET", "OAuth Client Secret"),
-            ("TASTY_REFRESH_TOKEN", "OAuth Refresh Token"),
-        ],
-        "Tradier": [("TRADIER_ACCESS_TOKEN", "Access Token")],
-        "Public": [("PUBLIC_API_SECRET", "API Secret Key")],
-        "Fennel": [
-            ("FENNEL_ACCESS_TOKEN", "Personal Access Token (from Fennel Dashboard)")
-        ],
-        "Fidelity": [
-            ("FIDELITY_USER", "Username"),
-            ("FIDELITY_PASS", "Password"),
-        ],
-    }
-
-    # Filter to specific broker(s) if requested
+    specs = [s for s in registry.all_specs() if not broker_filter or s.name in broker_filter]
     if broker_filter:
-        invalid = [b for b in broker_filter if b not in all_brokers]
-        if invalid:
-            print(f"Unknown broker(s): {', '.join(invalid)}")
-            print(f"Available: {', '.join(all_brokers.keys())}")
-            return
-        brokers = {k: v for k, v in all_brokers.items() if k in broker_filter}
         print(f"Setting up credentials for: {', '.join(broker_filter)}")
     else:
-        brokers = all_brokers
         print("Setting up broker credentials, press ENTER to skip entry")
 
-    # Check existing credentials first
     print("Checking existing credentials...")
     existing_services = []
-    for service, credentials in brokers.items():
-        if validate_credentials(service, credentials):
-            existing_services.append(service)
-            print(f"✓ {service}: Credentials found")
+    for spec in specs:
+        if _report_missing(spec):
+            existing_services.append(spec.name)
+            print(f"✓ {spec.name}: Credentials found")
         else:
-            print(f"✗ {service}: Credentials missing")
+            print(f"✗ {spec.name}: Credentials missing")
 
+    skip_existing = False
     if existing_services:
         print(f"\nExisting credentials found for: {', '.join(existing_services)}")
         skip_existing = (
             input("Skip setup for existing services? (y/N): ").lower().startswith("y")
         )
-    else:
-        skip_existing = False
 
-    for service, credentials in brokers.items():
-        # Skip if credentials exist and user chose to skip
-        if skip_existing and validate_credentials(service, credentials):
-            print(f"Skipping {service} (credentials already exist)")
+    for spec in specs:
+        if skip_existing and spec.name in existing_services:
+            print(f"Skipping {spec.name} (credentials already exist)")
             continue
 
-        # TastyTrade has a special guided OAuth flow
-        if service == "TastyTrade":
-            _setup_tastytrade()
+        guided = GUIDED_FLOWS.get(spec.name)
+        if guided:
+            guided()
             continue
 
-        print(f"{'-' * 10}{service}{'-' * 10}")
-        for env_var, prompt in credentials:
-            # Check for existing value first
-            existing_value = os.getenv(env_var) or os.getenv(f"SSG_{env_var}")
+        print(f"{'-' * 10}{spec.name}{'-' * 10}")
+        for cred in spec.credentials:
+            prompt = cred.label if cred.required else f"{cred.label} (optional)"
+            existing_value = os.getenv(cred.env)
             if existing_value:
-                print(
-                    f"{service} {prompt}: [existing value hidden] (press ENTER to keep)"
-                )
+                print(f"{spec.name} {prompt}: [existing value hidden] (press ENTER to keep)")
                 value = (
-                    input(f"New {service} {prompt} (or ENTER to keep existing): ")
+                    input(f"New {spec.name} {prompt} (or ENTER to keep existing): ")
                     or existing_value
                 )
             else:
-                value = input(f"{service} {prompt}: ") or ""
-
-            # Store directly without SSG_ prefix to avoid duplication
+                value = input(f"{spec.name} {prompt}: ") or ""
             if value:
-                os.environ[env_var] = value
+                os.environ[cred.env] = value
 
     print(f"{'-' * 5} Saving credentials to .env {'-' * 5}")
-
     # Update keys in place so settings this wizard does not own (HEADLESS,
     # SSG_*, per-broker extras) survive the save.
-    for service, credentials in all_brokers.items():
-        for env_var, _ in credentials:
-            value = os.getenv(env_var)
+    for spec in registry.all_specs():
+        for cred in spec.credentials:
+            value = os.getenv(cred.env)
             if value:
-                set_key(settings.ENV_FILE, env_var, value, quote_mode="never")
-
+                set_key(settings.ENV_FILE, cred.env, value, quote_mode="never")
     print("Credentials saved to .env")
 
-    # Validate final configuration
     print("\nValidating final configuration...")
-    final_validation = []
-    for service, credentials in all_brokers.items():
-        if validate_credentials(service, credentials):
-            final_validation.append(service)
-
-    if final_validation:
-        print(
-            f"✅ Configuration complete! Services ready: {', '.join(final_validation)}"
-        )
+    ready = [s.name for s in registry.all_specs() if not s.missing_credentials()]
+    if ready:
+        print(f"✅ Configuration complete! Services ready: {', '.join(ready)}")
     else:
         print("⚠️  No services are fully configured. Please check your .env file.")

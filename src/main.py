@@ -368,18 +368,22 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
                 ExitCode.NON_INTERACTIVE_INPUT_REQUIRED,
             )
 
+        for broker_name in args.broker or []:
+            if broker_name not in registry.BROKERS:
+                _raise_parser_error(
+                    parser, f"Invalid broker specified: {broker_name}", context
+                )
+
         setup_logs = []
         if context.output_format == "json":
             setup_out = io.StringIO()
             with contextlib.redirect_stdout(setup_out):
-                setup(
-                    non_interactive=context.non_interactive, broker_filter=args.broker
-                )
+                setup(broker_filter=args.broker)
             setup_logs = [
                 line for line in setup_out.getvalue().splitlines() if line.strip()
             ]
         else:
-            setup(non_interactive=context.non_interactive, broker_filter=args.broker)
+            setup(broker_filter=args.broker)
             print(
                 "Credentials setup complete. Please rerun the script with trade details."
             )
