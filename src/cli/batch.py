@@ -172,6 +172,7 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
     if not submission.proposed:
         return exit_code, {
             "batch": True,
+            **({"mock": True} if context.mock_brokers else {}),
             "order_count": len(orders),
             "brokers": brokers_to_use,
             "results": results,
@@ -181,6 +182,7 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
 
     return exit_code, {
         "batch": True,
+        **({"mock": True} if context.mock_brokers else {}),
         "dry_run": submission.dry_run,
         "order_count": len(submission.proposed),
         "brokers": brokers_to_use,
