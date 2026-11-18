@@ -34,7 +34,6 @@ def fake_broker(monkeypatch):
 
     spec = registry.BrokerSpec(
         name="Fake",
-        session_key="fake",
         credentials=(registry.Credential("FAKE_TOKEN", "Token"),),
         trade="x:y",
         holdings="brokers.holdings:total_quantity",  # never reached: no session

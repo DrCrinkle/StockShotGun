@@ -50,6 +50,8 @@ def test_every_spec_resolves_to_callables():
         assert callable(registry.resolve_trade(spec.name)), spec.name
         assert callable(registry.resolve_holdings(spec.name)), spec.name
         assert callable(registry.resolve_session_getter(spec.name)), spec.name
+        if spec.setup:
+            assert callable(registry.resolve_setup(spec.name)), spec.name
 
 
 def test_validate_presence_matches_spec():
@@ -97,7 +99,6 @@ def test_account_scoped_trade_without_multi_account_is_legal():
     """
     midway = registry.BrokerSpec(
         name="Midway",
-        session_key="midway",
         credentials=(),
         rate_limit=1,
         trade="brokers.fennel:fennelTrade",
@@ -178,7 +179,7 @@ def test_a_resolved_broker_call_gets_its_session_and_one_rate_limit_slot(monkeyp
 
     ref = _ref(_recording_op)
     spec = registry.BrokerSpec(
-        name="Slow", session_key="slow", credentials=(), rate_limit=0.5,
+        name="Slow", credentials=(), rate_limit=0.5,
         trade=ref, holdings=ref, session_getter=ref,
     )
     monkeypatch.setitem(registry.BROKERS, "Slow", spec)
@@ -202,7 +203,7 @@ def test_a_broker_without_a_session_is_skipped_without_calling_it(monkeypatch):
 
     ref = _ref(_never_called_op)
     spec = registry.BrokerSpec(
-        name="Off", session_key="off", credentials=(), rate_limit=1,
+        name="Off", credentials=(), rate_limit=1,
         trade=ref, holdings=ref, session_getter=ref,
         validate=_ref(_never_called_validate),
     )
