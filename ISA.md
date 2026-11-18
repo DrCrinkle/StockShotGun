@@ -284,6 +284,13 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
   - ISC-4.1 / "fail loudly, individually": a broker that did not place an order (no session, bailed before sending) is no longer recorded as placed; holdings that cannot be read raise instead of reading as "nothing held".
   - MCP servers now run unattended (`interaction.set_unattended`): a login needing a human raises instead of reading the protocol's stdin.
 - **2026-11-17 — Untangle: order flow, tests, verify gate.** All order surfaces (buy/sell, batch, automate, TUI) run one flow (`cli/submission.py`), which writes the RSA ledger for every placed buy into the run's store. The registry's per-operation broker-call cache is keyed by (broker, ref, skipped value). Test suite pruned to 730 tests that each fail on a regression (mutation-checked); `scripts/verify.sh` passes end to end (mypy clean on 147 files) for the first time. Test directories renamed `tests/agentic_tests`, `tests/enforcement_tests`; older entries above name the previous paths.
+- **2026-11-17 — Untangle round 2 (after an independent audit).** Fixes touching criteria here:
+  - "Fail loudly": a failed read of one account raises instead of vanishing from holdings (the sweep read it as 0 shares); robin_stocks' silent `[]` on HTTP errors is bypassed. A failed login is an error (`BrokerLoginFailed`) retried after 60 s, not a permanent "no credentials".
+  - ISC-13/14: a malformed `SSG_MAX_ORDER_USD`/`SSG_MAX_DAILY_USD`/breaker setting fails loudly (exit 2) instead of using the default.
+  - ISC-16: credential keys are stripped in `InProcessBroker` for every holdings read, so CLI `holdings --output json` and the per-broker MCP tool are covered too.
+  - ISC-15: `--dry-run`/`--mock-brokers` with no command refuse to open the live-order TUI; the `DRY_RUN` env shortcut in Chase/Wells Fargo (counted unplaced legs as success) is gone.
+  - `sell_arrived` on an account-blind broker sells one blind leg when every arrived position and every account read holds the same quantity, else refuses with a reason (before, every leg was refused at execute). Known limit: an account holding none of the ticker still receives the blind sell order.
+  - Tests blank every broker credential, so none can reach a live broker (one briefly did, read-only).
 
 ## Changelog
 
