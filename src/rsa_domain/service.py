@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from brokers import holdings as holdings_reader
 from rsa_domain.dates import split_date_iso
 from rsa_domain.ledger import LedgerTrade, RsaStore
 from rsa_domain.ratio import SplitRatio, parse_ratio
@@ -25,7 +26,6 @@ from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_
 from rsa_domain.signals import edgar, finra, nasdaq
 from rsa_domain.signals.edgar import SplitFiling
 from rsa_domain.signals.nasdaq import CalendarSignal
-from brokers import holdings as holdings_reader
 from rsa_domain.sweep import (
     BrokerNotRegistered,
     HoldingsReader,
