@@ -328,3 +328,5 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 ## Changelog
 
 _(Empty — populated during LEARN as conjectures are refuted by reality.)_
+
+- 2026-11-18 untangle round 12: the stuck-sell message no longer suggests `--broker` as a per-trigger remedy (the flag is run-wide). The run-wide reach of `automate --broker` onto other pending sell triggers is an OPEN decision for Taylor (scope it to triggers that name the broker, or add `--source`); behaviour unchanged.

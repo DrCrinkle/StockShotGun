@@ -922,7 +922,7 @@ def test_a_trigger_naming_only_a_removed_broker_says_every_run_what_would_close_
 
 _SELL_STUCK = (
     "⚠ KAPA sell #1: every broker it needed was released and nothing was sold; still "
-    "pending until a new stock-back line replaces it or --broker names another broker for it"
+    "pending until a new stock-back line replaces it"
 )
 
 

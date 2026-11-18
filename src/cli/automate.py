@@ -170,11 +170,11 @@ def _stuck(kind: str, targets: SourceTargets) -> str:
         )
         return f"no configured broker to send it to; still pending until {closes}"
     if kind == "sell":
-        # A sell needs only the brokers its trigger names (or `--broker`
+        # A sell needs only the brokers its trigger names (or a run-wide `--broker`
         # names), and every one of them is given up.
         return (
             "every broker it needed was released and nothing was sold; still pending "
-            "until a new stock-back line replaces it or --broker names another broker for it"
+            "until a new stock-back line replaces it"
         )
     # A buy needs every configured broker a run selects, so one not yet
     # given up becomes owed the next run that selects it.
