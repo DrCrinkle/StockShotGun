@@ -1,7 +1,7 @@
 """Tradier broker integration."""
 
 import os
-from .base import http_client, api_cache, retry_operation, normalize_qty
+from .base import http_client, retry_operation, normalize_qty
 
 
 async def tradierTrade(session, side, qty, ticker, price):
@@ -194,14 +194,8 @@ async def tradierGetHoldings(session, ticker=None):
 
 
 async def get_tradier_session():
-    """Fetch the account ids for the access token (cached per token)."""
+    """Fetch the account ids for the access token."""
     token = os.getenv("TRADIER_ACCESS_TOKEN")
-    cache_key = f"tradier_profile_{token[:10]}"
-    cached_profile = api_cache.get(cache_key)
-    if cached_profile:
-        count = len(cached_profile.get("account_ids", []))
-        print(f"✓ Tradier credentials available ({count} account{'s' if count != 1 else ''}) [cached]")
-        return cached_profile
 
     async def _fetch_tradier_profile():
         response = await http_client.get(
@@ -220,7 +214,6 @@ async def get_tradier_session():
         }
 
     session_data = await retry_operation(_fetch_tradier_profile)
-    api_cache.set(cache_key, session_data)
     count = len(session_data.get("account_ids", []))
     print(f"✓ Tradier credentials available ({count} account{'s' if count != 1 else ''})")
     return session_data

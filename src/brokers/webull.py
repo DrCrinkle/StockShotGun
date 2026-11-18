@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-from .base import api_cache, format_qty, http_client, rate_limiter
+from .base import format_qty, http_client, rate_limiter
 
 BROKER_NAME = "Webull"
 
@@ -529,11 +529,6 @@ async def ensure_all_tokens(interactive=True):
 
 async def _fetch_accounts(profile, token):
     """Return a list of account IDs for one profile, or None on failure."""
-    cache_key = f"webull_accounts_{profile['region']}_{profile['app_key']}"
-    cached = api_cache.get(cache_key)
-    if cached is not None:
-        return cached
-
     response = await _request(
         "GET",
         "/openapi/account/list",
@@ -573,7 +568,6 @@ async def _fetch_accounts(profile, token):
         elif record:
             account_ids.append(str(record))
 
-    api_cache.set(cache_key, account_ids)
     return account_ids
 
 
