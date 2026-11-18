@@ -16,8 +16,8 @@ from brokers.registry import ValidateFn
 from execution.in_process import (
     AccountDiscoveryError,
     InProcessBroker,
-    BrokerMCPSpec,
-    build_broker_mcp_spec,
+    ResolvedBroker,
+    resolve_broker,
 )
 from execution.ports import BrokerPort, ExecutionResult, PlaceResult
 from execution.telemetry import logged_tool
@@ -134,21 +134,21 @@ def reject_untargetable_brokers(
 
 
 
-def load_all_broker_specs() -> dict[str, BrokerMCPSpec]:
-    """Build a runtime ``BrokerMCPSpec`` for every enabled broker in the registry.
+def resolve_enabled_brokers() -> dict[str, ResolvedBroker]:
+    """Resolve every enabled broker in the registry.
 
-    Building a spec resolves the broker's function refs (importing that broker
-    module). It happens here, not at module-load, so a single broker SDK import
-    failure doesn't bring down the whole engine — failing brokers are skipped
-    and simply don't appear in the fan-out / `list_brokers` health output.
+    Resolving imports that broker's module. It happens here, not at
+    module-load, so a single broker SDK import failure doesn't bring down the
+    whole engine — failing brokers are skipped and simply don't appear in the
+    fan-out / `list_brokers` health output.
     """
-    specs: dict[str, BrokerMCPSpec] = {}
+    brokers: dict[str, ResolvedBroker] = {}
     for spec in registry.enabled_specs():
         try:
-            specs[spec.name] = build_broker_mcp_spec(spec)
+            brokers[spec.name] = resolve_broker(spec)
         except Exception:  # noqa: BLE001 — keep the engine functional on partial failures
             continue
-    return specs
+    return brokers
 
 
 @dataclass
@@ -168,17 +168,17 @@ class ExecutionEngine:
         core: EnforcementCore | None = None,
         provider: AccountStatusProvider | None = None,
     ) -> "ExecutionEngine":
-        specs = load_all_broker_specs()
+        brokers = resolve_enabled_brokers()
         c = core or EnforcementCore.from_default_paths()
-        servers = {name: InProcessBroker(spec, core=c) for name, spec in specs.items()}
+        servers = {name: InProcessBroker(b, core=c) for name, b in brokers.items()}
         return cls(
             broker_servers=servers,
             core=c,
             provider=provider or PermissiveAccountStatusProvider(),
             validators={
-                name: spec.validate_fn
-                for name, spec in specs.items()
-                if spec.validate_fn is not None
+                name: b.validate_fn
+                for name, b in brokers.items()
+                if b.validate_fn is not None
             },
         )
 
@@ -612,6 +612,6 @@ class ExecutionEngine:
 
 __all__ = [
     "PermissiveAccountStatusProvider",
-    "load_all_broker_specs",
+    "resolve_enabled_brokers",
     "ExecutionEngine",
 ]

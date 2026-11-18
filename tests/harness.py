@@ -13,8 +13,12 @@ from agentic.router.rsa_tools import RsaTools
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
 from execution.engine import ExecutionEngine
-from brokers.registry import HoldingsFn, TradeFn, ValidateFn
-from execution.in_process import BrokerMCPSpec, ListAccountsFn
+from brokers.registry import BrokerSpec, HoldingsFn, TradeFn, ValidateFn
+from execution.in_process import ListAccountsFn, ResolvedBroker
+
+# `fake_broker` hands its functions over directly, so the spec's refs are
+# never resolved.
+_UNRESOLVED_REF = "harness:fake_broker"
 
 
 def make_core(
@@ -63,27 +67,35 @@ def fake_broker(
     multi_account: bool = False,
     account_scoped_trade: bool = False,
     notes: str = "",
-) -> BrokerMCPSpec:
+) -> ResolvedBroker:
     """A broker for `InProcessBroker` built from test doubles instead of the
-    registry: the flags are the registry `BrokerSpec` flags, and an omitted
-    `list_accounts_fn` fans out one blind leg."""
-    return BrokerMCPSpec(
+    registry: the flags go on a registry `BrokerSpec` whose function refs are
+    never resolved, and an omitted `list_accounts_fn` fans out one blind leg."""
+    spec = BrokerSpec(
         name=name,
-        trade_fn=trade_fn,
-        holdings_fn=holdings_fn,
-        validate_fn=validate_fn,
-        **({"list_accounts_fn": list_accounts_fn} if list_accounts_fn else {}),
+        credentials=(),
+        trade=_UNRESOLVED_REF,
+        holdings=_UNRESOLVED_REF,
+        session_getter=_UNRESOLVED_REF,
+        rate_limit=1,
         requires_mfa=requires_mfa,
         supports_fractional=supports_fractional,
         multi_account=multi_account,
         account_scoped_trade=account_scoped_trade,
         notes=notes,
     )
+    return ResolvedBroker(
+        spec=spec,
+        trade_fn=trade_fn,
+        holdings_fn=holdings_fn,
+        validate_fn=validate_fn,
+        **({"list_accounts_fn": list_accounts_fn} if list_accounts_fn else {}),
+    )
 
 
 def holdings_spec(
     name: str, qty_map: dict[str, float], *, account_scoped_trade: bool = False
-) -> BrokerMCPSpec:
+) -> ResolvedBroker:
     """A broker holding `qty_map` (symbol -> shares) in one account, "acc1",
     in the shape every real broker returns: {account_id: [position, ...]}.
     Trades always succeed. `account_scoped_trade=True` simulates a broker like

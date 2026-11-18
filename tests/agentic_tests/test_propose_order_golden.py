@@ -25,12 +25,12 @@ from pathlib import Path
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import ResolvedBroker, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from harness import fake_broker, make_core
 
 
-def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
+def _fake_spec(name: str, account_ids: list[str]) -> ResolvedBroker:
     async def fake_trade(side, qty, ticker, price):
         return True
 

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec
+from execution.in_process import ResolvedBroker
 from agentic._base import build_fastmcp_server
 from enforcement import (
     BrokerAccount,
@@ -25,7 +25,7 @@ EXPECTED_TOOLS = {
 }
 
 
-def _fake_spec() -> BrokerMCPSpec:
+def _fake_spec() -> ResolvedBroker:
     async def fake_trade(
         side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
     ) -> Any:

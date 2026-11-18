@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import InProcessBroker
 from harness import fake_broker, make_core, rsa_router
 from rsa_domain.ledger import RsaStore
 

@@ -7,23 +7,23 @@ import os
 from typing import Any
 
 import interaction
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import InProcessBroker, ResolvedBroker
 
 
 def build_fastmcp_server(
-    spec: BrokerMCPSpec,
+    broker: ResolvedBroker,
     core: Any | None = None,
 ) -> Any:
-    """Wrap a BrokerMCPSpec into a FastMCP server with the four canonical tools.
+    """Wrap a ResolvedBroker into a FastMCP server with the four canonical tools.
 
     The MCP SDK is imported lazily so the agentic package remains importable
     on machines without the `mcp` dep installed (e.g., for offline unit tests
-    of broker SPECs).
+    of brokers).
     """
     from mcp.server.fastmcp import FastMCP  # type: ignore[attr-defined]
 
-    server = InProcessBroker(spec, core=core)
-    app = FastMCP(name=f"ssg-{spec.name.lower()}")
+    server = InProcessBroker(broker, core=core)
+    app = FastMCP(name=f"ssg-{broker.name.lower()}")
 
     @app.tool()
     async def place_at_broker(
@@ -56,12 +56,12 @@ def build_fastmcp_server(
     async def get_holdings_at_broker(ticker: str | None = None) -> dict[str, Any]:
         """Return this broker's holdings (optionally filtered to one ticker)."""
         raw = await server.get_holdings_at_broker(ticker)
-        return {"broker": spec.name, "ticker": ticker, "holdings": raw}
+        return {"broker": broker.name, "ticker": ticker, "holdings": raw}
 
     @app.tool()
     async def list_accounts_at_broker() -> dict[str, Any]:
         """Return the account_ids the router should fan out across for this broker."""
-        return {"broker": spec.name, "account_ids": await server.list_accounts_at_broker()}
+        return {"broker": broker.name, "account_ids": await server.list_accounts_at_broker()}
 
     @app.tool()
     async def health_check() -> dict[str, Any]:
@@ -78,19 +78,19 @@ def smoke_only() -> bool:
     return os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1"
 
 
-def run_stdio(spec: BrokerMCPSpec) -> None:
+def run_stdio(broker: ResolvedBroker) -> None:
     """`python -m agentic.broker <Name>`: serve one broker over stdio, or
     print its health under `smoke_only()`."""
     if smoke_only():
-        asyncio.run(_smoke_health(spec))
+        asyncio.run(_smoke_health(broker))
         return
     interaction.set_unattended(True)
-    app = build_fastmcp_server(spec)
+    app = build_fastmcp_server(broker)
     app.run()  # stdio transport by default
 
 
-async def _smoke_health(spec: BrokerMCPSpec) -> None:
+async def _smoke_health(broker: ResolvedBroker) -> None:
     import json
 
-    health = await InProcessBroker(spec).health_check()
+    health = await InProcessBroker(broker).health_check()
     print(json.dumps(health, indent=2))
