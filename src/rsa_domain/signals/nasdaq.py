@@ -7,12 +7,12 @@ Pure source layer: fetch + parse only. Storage lives in
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import httpx
 
+from rsa_domain.model import CalendarSignal
 from rsa_domain.ratio import parse_ratio
 
 NASDAQ_SPLITS_URL = "https://api.nasdaq.com/api/calendar/splits"
@@ -27,15 +27,6 @@ _HEADERS = {
 }
 
 SOURCE_NAME = "nasdaq_calendar"
-
-
-@dataclass(frozen=True)
-class CalendarSignal:
-    ticker: str
-    ratio: str  # normalized "N:D", reverse splits only (N < D)
-    effective_date: str | None  # ISO YYYY-MM-DD, None if unparseable
-    company: str
-    raw: dict[str, Any] = field(compare=False)
 
 
 def _parse_date(raw_date: Any) -> str | None:

@@ -13,6 +13,7 @@ from typing import Any
 
 from brokers import holdings as holdings_reader
 from brokers.errors import BrokerLoginFailed
+from rsa_domain.model import SweepStatus
 from rsa_domain.ratio import SplitRatio
 
 
@@ -21,16 +22,6 @@ class HoldingsOutcome(StrEnum):
     NO_CREDENTIALS = "no_creds"
     AUTH_FAILURE = "auth_fail"
     QUERY_ERROR = "query_error"
-
-
-class SweepStatus(StrEnum):
-    AWAITING_SPLIT = "awaiting_split"
-    PROCESSING = "processing"
-    FRACTIONAL_PENDING = "fractional_pending"
-    SHARE_ARRIVED = "share_arrived"
-    AMBIGUOUS = "ambiguous"
-    SKIPPED = "skipped"
-    ERROR = "error"
 
 
 @dataclass(frozen=True)
@@ -191,16 +182,9 @@ def classify_holding(
 
 
 def status_summary(results: list[SweepResult]) -> dict[str, int]:
-    summary = {
-        "total_brokers_checked": len({result.broker for result in results}),
-        "share_arrived": 0,
-        "processing": 0,
-        "fractional_pending": 0,
-        "awaiting_split": 0,
-        "ambiguous": 0,
-        "skipped": 0,
-        "error": 0,
-    }
+    """How many results landed in each status, plus how many brokers."""
+    summary = {"total_brokers_checked": len({result.broker for result in results})}
+    summary.update({status.value: 0 for status in SweepStatus})
     for result in results:
         summary[result.status.value] += 1
     return summary

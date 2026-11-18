@@ -24,8 +24,7 @@ from rsa_domain.ledger import LedgerTrade, RsaStore
 from rsa_domain.ratio import SplitRatio, parse_ratio
 from rsa_domain.recap import AutomationRecapStore, RecapParseResult, parse_chat_recap
 from rsa_domain.signals import edgar, finra, nasdaq
-from rsa_domain.signals.edgar import SplitFiling
-from rsa_domain.signals.nasdaq import CalendarSignal
+from rsa_domain.model import CalendarSignal, SplitFiling
 from rsa_domain.sweep import (
     BrokerNotRegistered,
     HoldingsReader,
