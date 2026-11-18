@@ -10,6 +10,7 @@ from pathlib import Path
 
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
+from execution.in_process import BrokerMCPSpec
 
 
 def make_core(
@@ -26,4 +27,32 @@ def make_core(
         audit=AuditLog(directory / "audit.jsonl"),
         breaker=CircuitBreaker(threshold=threshold, cooldown_seconds=cooldown_seconds),
         proposal_ttl_seconds=proposal_ttl_seconds,
+    )
+
+
+def holdings_spec(
+    name: str, qty_map: dict[str, float], *, account_scoped_trade: bool = False
+) -> BrokerMCPSpec:
+    """A broker holding `qty_map` (symbol -> shares) in one account, "acc1",
+    in the shape every real broker returns: {account_id: [position, ...]}.
+    Trades always succeed. `account_scoped_trade=True` simulates a broker like
+    Fennel whose trade fn takes the leg's account_id."""
+
+    async def fake_trade(side, qty, ticker, price, account_id=None):
+        return True
+
+    async def fake_holdings(ticker=None):
+        return {
+            "acc1": [
+                {"symbol": sym, "quantity": qty}
+                for sym, qty in qty_map.items()
+                if ticker is None or sym == ticker
+            ]
+        }
+
+    return BrokerMCPSpec(
+        name=name,
+        trade_fn=fake_trade,
+        holdings_fn=fake_holdings,
+        account_scoped_trade=account_scoped_trade,
     )

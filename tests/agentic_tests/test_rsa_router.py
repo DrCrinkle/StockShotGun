@@ -14,28 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker
+from execution.in_process import InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-from harness import make_core
-
-
-def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
-    async def fake_trade(side, qty, ticker, price):
-        return True
-
-    async def fake_holdings(ticker=None):
-        # The shape every real broker returns: {account_id: [position, ...]}.
-        return {
-            "acc1": [
-                {"symbol": sym, "quantity": qty}
-                for sym, qty in qty_map.items()
-                if ticker is None or sym == ticker
-            ]
-        }
-
-    return BrokerMCPSpec(name=name, trade_fn=fake_trade, holdings_fn=fake_holdings)
+from harness import holdings_spec, make_core
 
 
 @pytest.fixture
@@ -65,8 +48,8 @@ def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngi
     # FakeA: post-split share arrived (4 shares for 100 * 1/25). FakeB: still
     # holding pre-split (100 — AMBIGUOUS without date, SHARE_ARRIVED with).
     specs = [
-        _holdings_spec("FakeA", {"TSLA": 4.0}),
-        _holdings_spec("FakeB", {"TSLA": 100.0}),
+        holdings_spec("FakeA", {"TSLA": 4.0}),
+        holdings_spec("FakeB", {"TSLA": 100.0}),
     ]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
     return ExecutionEngine(
@@ -152,7 +135,7 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
     store.close()
 
     core = make_core(tmp_path)
-    spec = _holdings_spec("FakeA", {"AMB": 10.0})
+    spec = holdings_spec("FakeA", {"AMB": 10.0})
     r = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,

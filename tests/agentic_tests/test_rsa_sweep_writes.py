@@ -17,36 +17,15 @@ from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-from harness import make_core
+from harness import holdings_spec, make_core
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
-    async def fake_trade(side, qty, ticker, price, account_id=None):
-        return True
-
-    async def fake_holdings(ticker=None):
-        # The shape every real broker returns: {account_id: [position, ...]}.
-        return {
-            "acc1": [
-                {"symbol": sym, "quantity": qty}
-                for sym, qty in qty_map.items()
-                if ticker is None or sym == ticker
-            ]
-        }
-
-    # account_scoped_trade=True: the RSA fixtures record positions under the
-    # real account id "acc1", and sell_arrived mints legs from those ids —
-    # these tests simulate an account-scoped broker (like Fennel
-    # post-ADR-0006-completion) so the end-to-end sell can execute, and
-    # `fake_trade` accepts the `account_id` keyword `place_at_broker` passes
-    # in that case. The account-blind dispatch guard (final-review C1)
-    # is covered in tests/agentic_tests/test_broker_mcp_server.py / test_router.py.
-    return BrokerMCPSpec(
-        name=name,
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-        account_scoped_trade=True,
-    )
+    # The RSA fixtures record positions under the real account id "acc1" and
+    # sell_arrived mints legs from those ids, so the end-to-end sell needs an
+    # account-scoped broker. The account-blind dispatch guard is covered in
+    # test_broker_mcp_server.py / test_router.py.
+    return holdings_spec(name, qty_map, account_scoped_trade=True)
 
 
 @pytest.fixture
