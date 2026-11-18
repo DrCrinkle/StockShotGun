@@ -111,8 +111,6 @@ async def bbaeValidate(broker, side, qty, ticker, price):
         prepared = await _prepare_order(broker, side, qty, ticker)
     except _OrderRefused as refused:
         return (False, str(refused))
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
     if prepared.validation.get("Outcome") == "Success":
         return (True, "")
     return (False, str(prepared.validation.get("Message", "Validation failed"))[:100])

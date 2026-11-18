@@ -83,30 +83,27 @@ async def schwabValidate(c, side, qty, ticker, price):
         (False, reason): Order would fail
     """
 
+    accounts = await asyncio.to_thread(c.get_account_numbers)
+    if accounts.status_code != 200:
+        return (False, "Failed to get accounts")
+
+    account_list = accounts.json()
+    if not account_list:
+        return (False, "No accounts found")
+
+    account_hash = account_list[0]["hashValue"]
+    order_spec = _build_order(side, qty, ticker, price)
+    preview = await asyncio.to_thread(c.preview_order, account_hash, order_spec)
+
+    if preview.status_code in (200, 201):
+        return (True, "")
+
     try:
-        accounts = await asyncio.to_thread(c.get_account_numbers)
-        if accounts.status_code != 200:
-            return (False, "Failed to get accounts")
-
-        account_list = accounts.json()
-        if not account_list:
-            return (False, "No accounts found")
-
-        account_hash = account_list[0]["hashValue"]
-        order_spec = _build_order(side, qty, ticker, price)
-        preview = await asyncio.to_thread(c.preview_order, account_hash, order_spec)
-
-        if preview.status_code in (200, 201):
-            return (True, "")
-
-        try:
-            error_data = preview.json()
-            msg = error_data.get("message", error_data.get("error", f"HTTP {preview.status_code}"))
-        except Exception:
-            msg = f"HTTP {preview.status_code}"
-        return (False, str(msg)[:100])
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+        error_data = preview.json()
+        msg = error_data.get("message", error_data.get("error", f"HTTP {preview.status_code}"))
+    except Exception:
+        msg = f"HTTP {preview.status_code}"
+    return (False, str(msg)[:100])
 
 
 async def schwabGetHoldings(c, ticker=None):

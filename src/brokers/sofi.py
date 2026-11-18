@@ -616,13 +616,10 @@ async def sofiValidate(session, side, qty, ticker, price):
         (False, reason): Ticker not found
     """
 
-    try:
-        stock_price = await _sofi_get_stock_price(ticker)
-        if stock_price is None:
-            return (False, "Ticker not found or not tradeable")
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    stock_price = await _sofi_get_stock_price(ticker)
+    if stock_price is None:
+        return (False, "Ticker not found or not tradeable")
+    return (True, "")
 
 
 async def sofiTrade(session, side, qty, ticker, price):

@@ -67,36 +67,33 @@ async def tradierValidate(session, side, qty, ticker, price):
         (False, reason): Ticker not found
     """
 
-    try:
-        token = session.get("token")
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json",
-        }
-        response = await http_client.get(
-            "https://api.tradier.com/v1/markets/quotes",
-            params={"symbols": ticker},
-            headers=headers,
-        )
-        if response.status_code != 200:
-            return (False, f"Quote lookup failed (HTTP {response.status_code})")
+    token = session.get("token")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    response = await http_client.get(
+        "https://api.tradier.com/v1/markets/quotes",
+        params={"symbols": ticker},
+        headers=headers,
+    )
+    if response.status_code != 200:
+        return (False, f"Quote lookup failed (HTTP {response.status_code})")
 
-        data = response.json()
-        if not isinstance(data, dict):
-            return (False, "Invalid quote response")
+    data = response.json()
+    if not isinstance(data, dict):
+        return (False, "Invalid quote response")
 
-        # Tradier returns unmatched_symbols for unknown tickers
-        unmatched = data.get("quotes", {}).get("unmatched_symbols")
-        if unmatched:
-            return (False, "Ticker not found")
+    # Tradier returns unmatched_symbols for unknown tickers
+    unmatched = data.get("quotes", {}).get("unmatched_symbols")
+    if unmatched:
+        return (False, "Ticker not found")
 
-        quote = data.get("quotes", {}).get("quote")
-        if not quote:
-            return (False, "Ticker not found")
+    quote = data.get("quotes", {}).get("quote")
+    if not quote:
+        return (False, "Ticker not found")
 
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    return (True, "")
 
 
 async def tradierGetHoldings(session, ticker=None):

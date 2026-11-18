@@ -1584,14 +1584,10 @@ async def fidelityValidate(
     """Pre-flight validation: the session is live and (if given) the ticker quotes.
 
     Returns ``(True, "")`` or ``(False, reason)``; without a ticker it is a
-    session-health check (``fidelityAuthenticate``).
+    session-health check (``fidelityAuthenticate``). Raises when the check
+    itself fails.
     """
-    try:
-        return await _client_from(session).validate(ticker)
-    except FidelityError as exc:
-        return (False, str(exc).split("\n")[0][:100])
-    except Exception as exc:
-        return (False, f"{type(exc).__name__}: {exc}".split("\n")[0][:100])
+    return await _client_from(session).validate(ticker)
 
 
 async def get_fidelity_session() -> Optional[dict[str, Any]]:

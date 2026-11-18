@@ -39,6 +39,18 @@ def test_an_account_not_on_the_login_is_never_traded(orders):
     assert orders == []
 
 
+def test_validate_raises_a_failed_check_for_the_engine_to_report(monkeypatch):
+    """The engine's pre-flight turns a raising validate into one skipped
+    broker with a one-line reason; brokers do not truncate it themselves."""
+
+    def quote_down(ticker):
+        raise ConnectionError("quotes unavailable\nretry later")
+
+    monkeypatch.setattr(robinhood.rh, "get_latest_price", quote_down)
+    with pytest.raises(ConnectionError, match="retry later"):
+        asyncio.run(robinhood.robinValidate({}, "buy", 1, "AREB", None))
+
+
 def test_there_is_no_blind_fan_out():
     """Without an account the call is a TypeError, not an order on every
     account (one leg per account against a fan-out places N*N orders)."""

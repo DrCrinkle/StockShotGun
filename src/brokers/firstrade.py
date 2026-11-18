@@ -124,30 +124,27 @@ async def firstradeValidate(ft_ss, side, qty, ticker, price):
         (False, reason): Order would fail
     """
 
-    try:
-        ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
-        built = await _build_order(ft_ss, ft_accounts, side, qty, ticker, price)
-        ft_order = await asyncio.to_thread(order.Order, ft_ss)
-        order_conf = await asyncio.to_thread(
-            ft_order.place_order,
-            account=ft_accounts.account_numbers[0],
-            dry_run=True,
-            **built.params,
-        )
+    ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
+    built = await _build_order(ft_ss, ft_accounts, side, qty, ticker, price)
+    ft_order = await asyncio.to_thread(order.Order, ft_ss)
+    order_conf = await asyncio.to_thread(
+        ft_order.place_order,
+        account=ft_accounts.account_numbers[0],
+        dry_run=True,
+        **built.params,
+    )
 
-        if isinstance(order_conf, dict):
-            if order_conf.get("error"):
-                msg = order_conf["error"]
-                if isinstance(msg, dict):
-                    msg = msg.get("message", str(msg))
-                return (False, str(msg)[:100])
-            if order_conf.get("statusCode") and order_conf["statusCode"] != 200:
-                msg = order_conf.get("message", "Validation failed")
-                return (False, str(msg)[:100])
+    if isinstance(order_conf, dict):
+        if order_conf.get("error"):
+            msg = order_conf["error"]
+            if isinstance(msg, dict):
+                msg = msg.get("message", str(msg))
+            return (False, str(msg)[:100])
+        if order_conf.get("statusCode") and order_conf["statusCode"] != 200:
+            msg = order_conf.get("message", "Validation failed")
+            return (False, str(msg)[:100])
 
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    return (True, "")
 
 
 async def firstradeGetHoldings(ft_ss, ticker=None):

@@ -84,16 +84,13 @@ async def tastyValidate(session, side, qty, ticker, price):
         (False, reason): Order would fail
     """
 
-    try:
-        accounts = await Account.get(session)
-        if not accounts:
-            return (False, "No accounts found")
+    accounts = await Account.get(session)
+    if not accounts:
+        return (False, "No accounts found")
 
-        order = await _build_order(session, side, qty, ticker, price)
-        await accounts[0].place_order(session, order, dry_run=True)
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    order = await _build_order(session, side, qty, ticker, price)
+    await accounts[0].place_order(session, order, dry_run=True)
+    return (True, "")
 
 
 async def tastyGetHoldings(session, ticker=None):

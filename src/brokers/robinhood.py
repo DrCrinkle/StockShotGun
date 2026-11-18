@@ -188,13 +188,10 @@ async def robinValidate(session, side, qty, ticker, price):
         (False, reason): Ticker not found
     """
 
-    try:
-        prices = await asyncio.to_thread(rh.get_latest_price, ticker)
-        if not prices or prices[0] is None:
-            return (False, "Ticker not found or not tradeable")
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    prices = await asyncio.to_thread(rh.get_latest_price, ticker)
+    if not prices or prices[0] is None:
+        return (False, "Ticker not found or not tradeable")
+    return (True, "")
 
 
 async def robinTrade(session, side, qty, ticker, price, account_id):

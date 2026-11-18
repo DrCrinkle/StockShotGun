@@ -744,29 +744,26 @@ async def webullValidate(session, side, qty, ticker, price):
     if not entry:
         return (None, "")
 
-    try:
-        profile = entry["profile"]
-        body = {
-            "account_id": entry["account_ids"][0],
-            "new_orders": [_build_order(side, qty, ticker, price, profile)],
-        }
-        response = await _request(
-            "POST",
-            "/openapi/trade/order/preview",
-            body=body,
-            access_token=entry["token"],
-            extra_headers={"category": "US_EQUITY"},
-            profile=profile,
-        )
-        if response.status_code != 200:
-            return (False, f"Preview failed (HTTP {response.status_code})")
+    profile = entry["profile"]
+    body = {
+        "account_id": entry["account_ids"][0],
+        "new_orders": [_build_order(side, qty, ticker, price, profile)],
+    }
+    response = await _request(
+        "POST",
+        "/openapi/trade/order/preview",
+        body=body,
+        access_token=entry["token"],
+        extra_headers={"category": "US_EQUITY"},
+        profile=profile,
+    )
+    if response.status_code != 200:
+        return (False, f"Preview failed (HTTP {response.status_code})")
 
-        payload = response.json()
-        if isinstance(payload, dict) and payload.get("error_code"):
-            return (False, str(payload.get("message") or payload["error_code"])[:100])
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    payload = response.json()
+    if isinstance(payload, dict) and payload.get("error_code"):
+        return (False, str(payload.get("message") or payload["error_code"])[:100])
+    return (True, "")
 
 
 async def webullTrade(session, side, qty, ticker, price):
