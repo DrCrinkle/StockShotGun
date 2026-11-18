@@ -19,18 +19,12 @@ from pathlib import Path
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from enforcement import AuditLog, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 
 @pytest.fixture
 def engine(tmp_path: Path) -> ExecutionEngine:
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     return ExecutionEngine(
         broker_servers={},
         core=core,
@@ -162,12 +156,7 @@ def test_engine_resolves_each_brokers_validate_fn_itself(tmp_path: Path):
     from the registry carries one validator per broker spec that has one."""
     from brokers import registry
 
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     engine = ExecutionEngine.from_all_brokers(core=core)
 
     expected = {s.name for s in registry.enabled_specs() if s.validate}

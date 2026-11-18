@@ -15,15 +15,9 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from agentic.router._server import build_router_fastmcp_server
-from enforcement import (
-    AuditLog,
-    EnforcementCore,
-    ProposalStore,
-)
-from enforcement.circuit_breaker import CircuitBreaker
 
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
+from harness import make_core
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
@@ -72,12 +66,7 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
     )
     store.close()
 
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     # Both brokers report 4 shares post-split (1:25 of 100) → both ARRIVED
     specs = [
         _holdings_spec("FakeA", {"TSLA": 4.0}),
@@ -156,12 +145,7 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
     )
     store.close()
 
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "p.sqlite"),
-        audit=AuditLog(tmp_path / "a.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     # FakeA still holds pre-split qty → AWAITING_SPLIT, not arrived
     spec = _holdings_spec("FakeA", {"WAIT": 100.0})
     router = ExecutionEngine(
@@ -195,12 +179,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     )
     store.close()
 
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "p.sqlite"),
-        audit=AuditLog(tmp_path / "a.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     # FakeA: 4 shares (100/25), FakeB: 2 shares (50/25) — both arrived, diff qtys
     specs = [
         _holdings_spec("FakeA", {"HET": 4.0}),
@@ -232,12 +211,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
 
 
 def _engine(tmp_path: Path, db_path: Path, specs: list[BrokerMCPSpec]) -> ExecutionEngine:
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "p.sqlite"),
-        audit=AuditLog(tmp_path / "a.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     return ExecutionEngine(
         broker_servers={s.name: InProcessBroker(s, core=core) for s in specs},
         core=core,
@@ -324,23 +298,3 @@ def test_sell_arrived_proposal_executes_end_to_end(
     )
     assert result["success_count"] == 2
     assert result["failure_count"] == 0
-
-
-def test_fastmcp_router_registers_sell_arrived():
-    """FastMCP router surface must expose `sell_arrived`."""
-    core = EnforcementCore(
-        proposal_store=ProposalStore(Path("/tmp/_sa_props.sqlite")),
-        audit=AuditLog(Path("/tmp/_sa_audit.jsonl")),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
-    r = ExecutionEngine(
-        broker_servers={},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path="/tmp/_sa_rsa.sqlite",
-    )
-    app = build_router_fastmcp_server(r)
-    tools = asyncio.run(app.list_tools())
-    names = {t.name for t in tools}
-    assert "sell_arrived" in names

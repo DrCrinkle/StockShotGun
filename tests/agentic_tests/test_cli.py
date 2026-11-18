@@ -20,8 +20,7 @@ import pytest
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from agentic.cli import run as cli_run
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from enforcement import AuditLog, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 
 def _fake_spec(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
@@ -40,12 +39,7 @@ def _fake_spec(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
 @pytest.fixture
 def router(tmp_path: Path) -> tuple[ExecutionEngine, list[Any]]:
     log: list[Any] = []
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     specs = [_fake_spec("FakeA", log), _fake_spec("FakeB", log)]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
     return ExecutionEngine(

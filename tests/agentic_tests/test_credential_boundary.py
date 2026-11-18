@@ -34,11 +34,9 @@ from agentic._base import build_fastmcp_server
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
-    AuditLog,
     EnforcementCore,
-    ProposalStore,
 )
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENTIC_DIR = ROOT / "src" / "agentic"
@@ -202,12 +200,7 @@ def _assert_no_credentials(payload: Any) -> None:
 
 @pytest.fixture
 def core(tmp_path: Path) -> EnforcementCore:
-    return EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    return make_core(tmp_path)
 
 
 def test_runtime_broker_health_check_does_not_leak(core: EnforcementCore):

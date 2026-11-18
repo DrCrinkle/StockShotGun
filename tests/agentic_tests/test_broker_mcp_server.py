@@ -10,17 +10,15 @@ import pytest
 from execution.in_process import BrokerMCPSpec, InProcessBroker, build_broker_mcp_spec
 from brokers import registry
 from enforcement import (
-    AuditLog,
     BrokerAccount,
     EnforcementCore,
     LiveOrderRequiresConfirmation,
     OrderIntent,
     OrderSide,
-    ProposalStore,
     gate_order,
     idempotency_key,
 )
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 
 class FakeProvider:
@@ -36,12 +34,7 @@ class FakeProvider:
 
 @pytest.fixture
 def core(tmp_path: Path) -> EnforcementCore:
-    return EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    return make_core(tmp_path)
 
 
 @pytest.mark.parametrize("broker_name", registry.all_names())

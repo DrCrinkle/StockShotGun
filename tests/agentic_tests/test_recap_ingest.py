@@ -15,8 +15,7 @@ from rsa_domain.recap import (  # type: ignore[import-untyped]
     AutomationRecapStore,
     parse_chat_recap,
 )
-from enforcement import AuditLog, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 
 SAMPLE_RECAP = """ -Stocks Back and Latest-
@@ -174,12 +173,7 @@ def test_mark_research_promoted_transitions_status(tmp_path: Path):
 
 @pytest.fixture
 def router(tmp_path: Path) -> ExecutionEngine:
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     return ExecutionEngine(
         broker_servers={},
         core=core,
@@ -199,11 +193,3 @@ def test_router_recap_ingest_returns_structured_summary(router: ExecutionEngine)
     # Spot-check one TBA entry preserves the embedded ratio
     enzn = next(t for t in out["tba"] if t["ticker"] == "ENZN")
     assert enzn["ratio"] == "1:100"
-
-
-def test_router_recap_ingest_is_registered_as_fastmcp_tool(router: ExecutionEngine):
-    from agentic.router._server import build_router_fastmcp_server
-
-    app = build_router_fastmcp_server(router)
-    tools = asyncio.run(app.list_tools())
-    assert "recap_ingest" in {t.name for t in tools}

@@ -16,14 +16,9 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from enforcement import (
-    AuditLog,
-    EnforcementCore,
-    ProposalStore,
-)
-from enforcement.circuit_breaker import CircuitBreaker
 
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
+from harness import make_core
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
@@ -66,12 +61,7 @@ def rsa_db(tmp_path: Path) -> tuple[Path, int, list[int]]:
 @pytest.fixture
 def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngine:
     db_path, _, _ = rsa_db
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     # FakeA: post-split share arrived (4 shares for 100 * 1/25). FakeB: still
     # holding pre-split (100 — AMBIGUOUS without date, SHARE_ARRIVED with).
     specs = [
@@ -161,12 +151,7 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
     )
     store.close()
 
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "p_amb.sqlite"),
-        audit=AuditLog(tmp_path / "a_amb.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     spec = _holdings_spec("FakeA", {"AMB": 10.0})
     r = ExecutionEngine(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
@@ -206,12 +191,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
     )
     store.close()
 
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "p2.sqlite"),
-        audit=AuditLog(tmp_path / "a2.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     router = ExecutionEngine(
         broker_servers={},  # NO brokers registered
         core=core,
@@ -223,28 +203,3 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
     assert out["summary"]["error"] >= 1
     ghost = next(c for c in out["classifications"] if c["broker"] == "GhostBroker")
     assert ghost["error"] == "broker_not_registered"
-
-
-def test_fastmcp_router_registers_rsa_tools():
-    """The router's FastMCP surface must expose `get_rsa_trade` + `run_sweep`."""
-    from agentic.router._server import build_router_fastmcp_server
-
-    db_path = Path("/tmp/_fmcp_rsa_test.sqlite")
-    db_path.unlink(missing_ok=True)
-    core = EnforcementCore(
-        proposal_store=ProposalStore(Path("/tmp/_fmcp_props.sqlite")),
-        audit=AuditLog(Path("/tmp/_fmcp_audit.jsonl")),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
-    r = ExecutionEngine(
-        broker_servers={},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
-    app = build_router_fastmcp_server(r)
-    tools = asyncio.run(app.list_tools())
-    names = {t.name for t in tools}
-    assert "get_rsa_trade" in names
-    assert "run_sweep" in names

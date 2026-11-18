@@ -21,21 +21,15 @@ from typing import Any
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from enforcement import AuditLog, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
 from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
 from rsa_domain.sweep import SweepStatus  # type: ignore[import-untyped]
+from harness import make_core
 
 
 @pytest.fixture
 def router_and_db(tmp_path: Path) -> tuple[ExecutionEngine, Path]:
     db_path = tmp_path / "automation.sqlite3"
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     router = ExecutionEngine(
         broker_servers={},
         core=core,

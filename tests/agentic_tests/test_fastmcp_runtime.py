@@ -11,15 +11,13 @@ from execution.in_process import BrokerMCPSpec, build_broker_mcp_spec
 from agentic._base import build_fastmcp_server
 from brokers import registry
 from enforcement import (
-    AuditLog,
     BrokerAccount,
     EnforcementCore,
     OrderIntent,
     OrderSide,
-    ProposalStore,
     gate_order,
 )
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 EXPECTED_TOOLS = {
     "place_at_broker",
@@ -54,12 +52,7 @@ def _fake_spec() -> BrokerMCPSpec:
 
 @pytest.fixture
 def core(tmp_path: Path) -> EnforcementCore:
-    return EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    return make_core(tmp_path)
 
 
 def test_fastmcp_server_registers_canonical_tools(core: EnforcementCore):

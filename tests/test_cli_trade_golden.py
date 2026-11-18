@@ -24,6 +24,7 @@ from cli.trade import run_trade
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from execution.engine import AccountTargetError
+from harness import make_core
 
 
 def _run(coro):
@@ -365,8 +366,6 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     """An order that placed nothing anywhere must never exit 0. With every
     broker dropped at account discovery the real gate has no target left and
     refuses at propose time, so nothing is minted or executed."""
-    from enforcement import AuditLog, EnforcementCore, ProposalStore
-    from enforcement.circuit_breaker import CircuitBreaker
     from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
     from execution.in_process import AccountDiscoveryError
 
@@ -376,12 +375,7 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
 
     engine = ExecutionEngine(
         broker_servers={"Public": _NoAccounts(), "Robinhood": _NoAccounts()},
-        core=EnforcementCore(
-            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-            audit=AuditLog(tmp_path / "audit.jsonl"),
-            breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-            proposal_ttl_seconds=60.0,
-        ),
+        core=make_core(tmp_path),
         provider=PermissiveAccountStatusProvider(),
         store_path=str(tmp_path / "automation.sqlite3"),
     )

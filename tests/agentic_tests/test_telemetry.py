@@ -18,11 +18,9 @@ from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.telemetry import configure_telemetry_log, reset_telemetry_log
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from enforcement import (
-    AuditLog,
     EnforcementCore,
-    ProposalStore,
 )
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 
 def _fake_spec(name: str) -> BrokerMCPSpec:
@@ -48,12 +46,7 @@ def telemetry_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def core(tmp_path: Path) -> EnforcementCore:
-    return EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    return make_core(tmp_path)
 
 
 @pytest.fixture

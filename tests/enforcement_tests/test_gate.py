@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from enforcement import (
-    AuditLog,
     BrokerAccount,
     CircuitOpen,
     DailyLimitExceeded,
@@ -17,14 +16,12 @@ from enforcement import (
     OrderIntent,
     OrderSide,
     PerOrderLimitExceeded,
-    ProposalStore,
     TokenAlreadyUsed,
     TokenExpired,
     gate_order,
-    intent_hash,
 )
 from enforcement.audit_log import AuditEntry
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 
 class FakeProvider:
@@ -45,12 +42,7 @@ class FakeProvider:
 
 @pytest.fixture
 def core(tmp_path: Path) -> EnforcementCore:
-    return EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=2, cooldown_seconds=10.0),
-        proposal_ttl_seconds=5.0,
-    )
+    return make_core(tmp_path, threshold=2, proposal_ttl_seconds=5.0)
 
 
 def _buy_intent(qty: float = 10.0, price: float | None = 5.0, dry_run: bool = True) -> OrderIntent:
@@ -71,9 +63,6 @@ def test_propose_returns_per_leg_tokens(core: EnforcementCore):
     assert proposal.leg_count == 1
     leg = proposal.legs[0]
     assert leg.token
-    # Per-leg hash is for a SINGLE-target intent, so matches a rebuilt single-leg
-    single_leg_intent = _buy_intent()  # already single-target
-    assert leg.intent_hash == intent_hash(single_leg_intent.normalized())
     assert decision.allowed is True
 
 

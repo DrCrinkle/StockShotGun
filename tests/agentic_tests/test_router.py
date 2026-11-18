@@ -12,11 +12,9 @@ from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from agentic.router._server import build_router_fastmcp_server
 from execution.in_process import _default_single_account
 from enforcement import (
-    AuditLog,
     EnforcementCore,
-    ProposalStore,
 )
-from enforcement.circuit_breaker import CircuitBreaker
+from harness import make_core
 
 EXPECTED_ROUTER_TOOLS = {
     "list_brokers",
@@ -55,12 +53,7 @@ def _fake_broker(name: str, trade_log: list[Any]) -> BrokerMCPSpec:
 
 @pytest.fixture
 def core(tmp_path: Path) -> EnforcementCore:
-    return EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    return make_core(tmp_path)
 
 
 @pytest.fixture

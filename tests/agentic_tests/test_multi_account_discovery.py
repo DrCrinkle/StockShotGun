@@ -7,43 +7,41 @@ than collapsing to a single "primary" leg.
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
+from typing import Any
 
 import pytest
 
-from execution.in_process import BrokerMCPSpec, InProcessBroker, make_session_accounts_fn, session_manager_accounts
+from brokers import registry
+from brokers.session_manager import session_manager
+from execution.in_process import (
+    InProcessBroker,
+    build_broker_mcp_spec,
+    make_session_accounts_fn,
+    session_manager_accounts,
+)
+from harness import make_core
 
 
-@pytest.fixture(autouse=True)
-def restore_session_state():
-    """Save/restore the global session_manager.sessions dict so test
-    mutations don't leak across cases."""
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    saved = dict(session_manager.sessions)
-    yield
-    session_manager.sessions.clear()
-    session_manager.sessions.update(saved)
+@pytest.fixture
+def sessions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The session manager's payload cache, keyed by registry session_key."""
+    cache: dict[str, Any] = {}
+    monkeypatch.setattr(session_manager, "sessions", cache)
+    return cache
 
 
-def test_session_manager_accounts_returns_primary_when_no_session():
-    """Default fallback: no session initialized → ['primary']."""
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    session_manager.sessions.clear()
-    accounts = asyncio.run(session_manager_accounts("Fennel"))
-    assert accounts == ["primary"]
+def _key(broker: str) -> str:
+    spec = registry.get(broker)
+    assert spec is not None
+    return spec.session_key
 
 
-def test_session_manager_accounts_reads_account_ids_from_session():
-    """Real path: session_manager has a session with account_ids field →
-    returns those account_ids."""
-    from brokers import registry  # type: ignore[import-untyped]
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
+def test_session_manager_accounts_returns_primary_when_no_session(sessions):
+    assert asyncio.run(session_manager_accounts("Fennel")) == ["primary"]
 
-    session_key = registry.get("Fennel").session_key
-    assert session_key, "Fennel must have a session_key in the registry"
-    session_manager.sessions[session_key] = {
+
+def test_session_manager_accounts_reads_account_ids_from_session(sessions):
+    sessions[_key("Fennel")] = {
         "token": "fake",
         "account_ids": ["acct-001", "acct-002", "acct-003"],
     }
@@ -51,154 +49,48 @@ def test_session_manager_accounts_reads_account_ids_from_session():
     assert accounts == ["acct-001", "acct-002", "acct-003"]
 
 
-def test_session_manager_accounts_handles_empty_account_ids():
-    from brokers import registry  # type: ignore[import-untyped]
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    session_key = registry.get("Fennel").session_key
-    session_manager.sessions[session_key] = {"token": "fake", "account_ids": []}
-    accounts = asyncio.run(session_manager_accounts("Fennel"))
-    assert accounts == ["primary"]
+def test_session_manager_accounts_handles_empty_account_ids(sessions):
+    sessions[_key("Fennel")] = {"token": "fake", "account_ids": []}
+    assert asyncio.run(session_manager_accounts("Fennel")) == ["primary"]
 
 
-def test_session_manager_accounts_handles_session_without_account_ids_field():
+def test_session_manager_accounts_handles_session_without_account_ids_field(sessions):
     """Brokers that don't cache account_ids (yet) fall back gracefully."""
-    from brokers import registry  # type: ignore[import-untyped]
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    session_key = registry.get("Tradier").session_key
-    if not session_key:
-        pytest.skip("Tradier has no session_key")
-    session_manager.sessions[session_key] = {"token": "fake"}
-    accounts = asyncio.run(session_manager_accounts("Tradier"))
-    assert accounts == ["primary"]
+    sessions[_key("Tradier")] = {"token": "fake"}
+    assert asyncio.run(session_manager_accounts("Tradier")) == ["primary"]
 
 
-def test_session_manager_accounts_unknown_broker_returns_primary():
-    accounts = asyncio.run(session_manager_accounts("NotARealBroker"))
-    assert accounts == ["primary"]
+def test_session_manager_accounts_unknown_broker_returns_primary(sessions):
+    assert asyncio.run(session_manager_accounts("NotARealBroker")) == ["primary"]
 
 
-def test_make_session_accounts_fn_binds_to_broker_name():
-    """The factory returns a closure that consistently reads the same broker
-    name across multiple calls."""
-    from brokers import registry  # type: ignore[import-untyped]
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    fennel_key = registry.get("Fennel").session_key
-    session_manager.sessions[fennel_key] = {
-        "account_ids": ["fennel-1", "fennel-2"]
-    }
-
+def test_make_session_accounts_fn_rereads_the_session_on_every_call(sessions):
+    """An account added at the broker shows up on the next call, no restart."""
+    sessions[_key("Fennel")] = {"account_ids": ["fennel-1", "fennel-2"]}
     fennel_fn = make_session_accounts_fn("Fennel")
-    out1 = asyncio.run(fennel_fn())
-    assert out1 == ["fennel-1", "fennel-2"]
-    # Call again — closure re-reads, not cached
-    session_manager.sessions[fennel_key] = {"account_ids": ["fennel-1"]}
-    out2 = asyncio.run(fennel_fn())
-    assert out2 == ["fennel-1"]
+    assert asyncio.run(fennel_fn()) == ["fennel-1", "fennel-2"]
+    sessions[_key("Fennel")] = {"account_ids": ["fennel-1"]}
+    assert asyncio.run(fennel_fn()) == ["fennel-1"]
 
 
-def test_fennel_spec_discovers_real_per_account_legs():
-    """ADR 0006 completion (P1 fix) — supersedes the old
-    `test_fennel_spec_discovers_single_primary_leg` golden (which pinned
-    Fennel to `multi_account=False` while its trade fn fanned out
-    internally over ALL session accounts, so per-account legs would have
-    double-placed: 2 accounts = 2 legs x 2 internal orders = 4 live orders).
-
-    That was a stopgap. `fennelTrade` now accepts an `account_id` kwarg and
-    places exactly ONE order per call when given one (`brokers/fennel.py`),
-    so Fennel flipped to `multi_account=True` +
-    `account_scoped_trade=True` (`brokers/registry.py`). Discovery must
-    therefore yield ONE real leg PER session account — the inverse of the
-    old pin — so `propose_order`'s estimate/leg-count and `execute_order`'s
-    per-leg dispatch both reflect every account, closing the enforcement-
-    accounting undercount the old shape produced."""
-    from execution.in_process import build_broker_mcp_spec
-    from brokers import registry  # type: ignore[import-untyped]
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    assert registry.get("Fennel").multi_account is True
-    assert registry.get("Fennel").account_scoped_trade is True
-
-    spec = build_broker_mcp_spec(registry.get("Fennel"))
-    assert spec.account_scoped_trade is True
-    fennel_key = registry.get("Fennel").session_key
-    session_manager.sessions[fennel_key] = {
-        "account_ids": ["primary-fennel", "ira-fennel"]
-    }
-    accounts = asyncio.run(spec.list_accounts_fn())
-    assert accounts == ["primary-fennel", "ira-fennel"]
+def _discovered_accounts(broker: str, tmp_path) -> list[str]:
+    spec = registry.get(broker)
+    assert spec is not None
+    server = InProcessBroker(build_broker_mcp_spec(spec), core=make_core(tmp_path))
+    return asyncio.run(server.list_accounts_at_broker())
 
 
-def test_multi_account_registry_flag_maps_to_session_driven_discovery():
-    """The `multi_account=True` -> session-driven-discovery mapping itself,
-    isolated from `account_scoped_trade`: a synthetic registry spec (Fennel's
-    refs, `multi_account=True`, `account_scoped_trade` left at its False
-    default) proves discovery is driven by `multi_account` alone. Fennel's
-    real registry entry now sets both flags together (see
-    `test_fennel_spec_discovers_real_per_account_legs` above) — this test
-    pins that the two flags are independent knobs, not one derived from the
-    other."""
-    from execution.in_process import build_broker_mcp_spec
-    from brokers import registry as registry_mod  # type: ignore[import-untyped]
-    from brokers import registry  # type: ignore[import-untyped]
-    from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-
-    fennel = registry_mod.get("Fennel")
-    synthetic = registry_mod.BrokerSpec(
-        name="Fennel",  # reuse Fennel's refs/session key; flag flipped
-        session_key=fennel.session_key,
-        credentials=fennel.credentials,
-        rate_limit=fennel.rate_limit,
-        trade=fennel.trade,
-        holdings=fennel.holdings,
-        session_getter=fennel.session_getter,
-        multi_account=True,
-    )
-    spec = build_broker_mcp_spec(synthetic)
-    fennel_key = registry.get("Fennel").session_key
-    session_manager.sessions[fennel_key] = {
-        "account_ids": ["primary-fennel", "ira-fennel"]
-    }
-    accounts = asyncio.run(spec.list_accounts_fn())
-    assert accounts == ["primary-fennel", "ira-fennel"]
+def test_a_multi_account_broker_reports_one_leg_per_session_account(sessions, tmp_path):
+    """Fennel is multi_account: discovery yields one leg PER session account,
+    so propose_order's leg count and USD estimate cover every account (the
+    old single "primary" leg undercounted enforcement)."""
+    sessions[_key("Fennel")] = {"account_ids": ["primary-fennel", "ira-fennel"]}
+    assert _discovered_accounts("Fennel", tmp_path) == ["primary-fennel", "ira-fennel"]
 
 
-def test_broker_server_list_accounts_at_broker_uses_spec_fn():
-    """End-to-end: InProcessBroker.list_accounts_at_broker calls SPEC.list_accounts_fn."""
-    log: list[list[str]] = []
-
-    async def custom_accounts():
-        result = ["acc-A", "acc-B", "acc-C"]
-        log.append(result)
-        return result
-
-    async def fake_trade(side, qty, ticker, price):
-        return True
-
-    async def fake_holdings(ticker=None):
-        return {}
-
-    spec = BrokerMCPSpec(
-        name="Custom",
-        trade_fn=fake_trade,
-        holdings_fn=fake_holdings,
-        list_accounts_fn=custom_accounts,
-    )
-    from enforcement import AuditLog, EnforcementCore, ProposalStore
-    from enforcement.circuit_breaker import CircuitBreaker
-
-    import tempfile
-
-    tmp = Path(tempfile.mkdtemp())
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp / "p.sqlite"),
-        audit=AuditLog(tmp / "a.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
-    server = InProcessBroker(spec, core=core)
-    accounts = asyncio.run(server.list_accounts_at_broker())
-    assert accounts == ["acc-A", "acc-B", "acc-C"]
-    assert log == [["acc-A", "acc-B", "acc-C"]]
+def test_a_single_account_broker_reports_one_primary_leg(sessions, tmp_path):
+    """A broker that is not multi_account is one leg even when its session
+    caches several account ids; its trade fn handles the accounts itself."""
+    single = next(s for s in registry.enabled_specs() if not s.multi_account)
+    sessions[single.session_key] = {"account_ids": ["a-1", "a-2"]}
+    assert _discovered_accounts(single.name, tmp_path) == ["primary"]

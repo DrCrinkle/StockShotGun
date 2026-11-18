@@ -30,8 +30,8 @@ import pytest
 
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from enforcement import AuditLog, BrokerAccount, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
+from enforcement import BrokerAccount
+from harness import make_core
 
 
 def _run(coro):
@@ -58,12 +58,7 @@ def _fake_spec(name: str, account_ids: list[str]) -> BrokerMCPSpec:
 
 @pytest.fixture
 def engine(tmp_path: Path) -> ExecutionEngine:
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     # "Public" reports a single account; "Robinhood" reports TWO — proving
     # propose_order discovers real per-broker accounts instead of minting one
     # synthetic "primary" leg per broker (the old bridge's behavior).

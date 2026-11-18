@@ -16,20 +16,14 @@ import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-from enforcement import AuditLog, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
 from rsa_domain.service import SignalSource  # type: ignore[import-untyped]
 from rsa_domain.signals.nasdaq import CalendarSignal
+from harness import make_core
 
 
 @pytest.fixture
 def engine(tmp_path: Path) -> ExecutionEngine:
-    core = EnforcementCore(
-        proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-        audit=AuditLog(tmp_path / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=3, cooldown_seconds=10.0),
-        proposal_ttl_seconds=60.0,
-    )
+    core = make_core(tmp_path)
     return ExecutionEngine(
         broker_servers={},
         core=core,
@@ -131,15 +125,6 @@ def test_promote_unknown_signal_errors_cleanly(engine: ExecutionEngine):
     result = asyncio.run(engine.promote_signal(signal_id=99999))
     assert result["ok"] is False
     assert "not found" in result["error"]
-
-
-def test_calendar_signal_tools_registered_as_fastmcp_tools(engine: ExecutionEngine):
-    from agentic.router._server import build_router_fastmcp_server
-
-    app = build_router_fastmcp_server(engine)
-    tools = asyncio.run(app.list_tools())
-    names = {t.name for t in tools}
-    assert {"scan_signals", "dismiss_signal", "promote_signal"} <= names
 
 
 def _fake(signals=None, error=None):

@@ -14,14 +14,13 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from enforcement import AuditLog, EnforcementCore, ProposalStore
-from enforcement.circuit_breaker import CircuitBreaker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from execution.in_process import (
     AccountDiscoveryError,
     BrokerMCPSpec,
     InProcessBroker,
 )
+from harness import make_core
 
 
 def run(coro):
@@ -64,11 +63,7 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         tmp_path = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
-        self.core = EnforcementCore(
-            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-            audit=AuditLog(tmp_path / "audit.jsonl"),
-            breaker=CircuitBreaker(),
-        )
+        self.core = make_core(tmp_path)
 
     def test_blind_broker_may_return_primary(self):
         async def accounts():
@@ -156,11 +151,7 @@ class DiscoverAccountsPropagationTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         tmp_path = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
-        self.core = EnforcementCore(
-            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-            audit=AuditLog(tmp_path / "audit.jsonl"),
-            breaker=CircuitBreaker(),
-        )
+        self.core = make_core(tmp_path)
 
     def _engine(self, servers: dict[str, _FakeBrokerServer]) -> ExecutionEngine:
         return ExecutionEngine(
@@ -252,11 +243,7 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         tmp_path = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
-        self.core = EnforcementCore(
-            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-            audit=AuditLog(tmp_path / "audit.jsonl"),
-            breaker=CircuitBreaker(),
-        )
+        self.core = make_core(tmp_path)
 
     def test_account_selection_on_a_spec_less_broker_raises_account_target_error(self):
         # "NotARealBroker" is absent from brokers.registry entirely, so
@@ -303,11 +290,7 @@ class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         tmp_path = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
-        self.core = EnforcementCore(
-            proposal_store=ProposalStore(tmp_path / "proposals.sqlite"),
-            audit=AuditLog(tmp_path / "audit.jsonl"),
-            breaker=CircuitBreaker(),
-        )
+        self.core = make_core(tmp_path)
 
     def _engine(self, servers):
         return ExecutionEngine(
