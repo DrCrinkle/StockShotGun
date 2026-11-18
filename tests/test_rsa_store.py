@@ -239,5 +239,30 @@ class RsaStoreSweepTests(unittest.TestCase):
         self.assertEqual(by_id[other_position]["broker"], "Public")
 
 
+class RsaStoreRecordTradeTests(unittest.TestCase):
+    def test_trade_and_positions_are_written_together(self) -> None:
+        store = RsaStore(":memory:")
+        trade_id = store.record_trade(
+            "AREB", "1:25", [("Fennel", "A1", 3), ("Public", "", 3)], expected_split_date="2026-05-15"
+        )
+        trade = store.load_trade(trade_id)
+        store.close()
+        assert trade is not None
+        self.assertEqual(
+            [(p.broker, p.account_id, p.pre_split_qty) for p in trade.positions],
+            [("Fennel", "A1", 3), ("Public", "", 3)],
+        )
+
+    def test_a_failed_position_leaves_no_trade_behind(self) -> None:
+        # The old create_trade + add_position committed one row at a time, so
+        # a failing position left a trade with only some of its positions.
+        store = RsaStore(":memory:")
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.record_trade("AREB", "1:25", [("Fennel", "A1", 3), ("Fennel", "A1", 3)])
+        self.assertEqual(store.list_trades(), [])
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM rsa_positions").fetchone()[0], 0)
+        store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

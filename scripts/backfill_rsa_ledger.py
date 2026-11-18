@@ -78,7 +78,10 @@ async def main():
         t, r = item.split("=", 1)
         overrides[t.strip().upper()] = r.strip()
 
-    from cli.common import get_engine, resolve_split_ratio
+    from datetime import date
+
+    from cli.common import get_engine
+    from rsa_domain.service import RsaService
 
     legs, skipped = load_ok_buy_legs(args.audit, args.date, set(args.exclude_broker))
     if not legs:
@@ -86,14 +89,16 @@ async def main():
         return 0
 
     engine = await get_engine()
-    store_path = engine.store_path
+    rsa = RsaService(engine.store_path)
 
     planned, blocked = [], []
     for ticker in sorted(legs):
         ratio = overrides.get(ticker)
         eff, signal_id = None, None
         if not ratio:
-            ratio, eff, signal_id = resolve_split_ratio(ticker, store_path)
+            terms = rsa.split_terms(ticker, date.today())
+            if terms is not None:
+                ratio, eff, signal_id = terms.ratio, terms.expected_split_date, terms.signal_id
         qty = next((l["qty"] for l in legs[ticker] if l.get("qty")), 1)
         row = (ticker, ratio, eff, signal_id, qty, legs[ticker])
         (planned if ratio else blocked).append(row)

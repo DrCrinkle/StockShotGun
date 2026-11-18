@@ -6,6 +6,7 @@ modules never need to import from each other in a way that creates a cycle.
 """
 
 import asyncio
+from datetime import date
 import settings
 import sys
 from typing import Any, NoReturn
@@ -15,6 +16,7 @@ from brokers.registry import broker_functions_map  # type: ignore[import-untyped
 
 # Per-broker functions derived from the broker registry (ADR 0004).
 BROKER_FUNCTIONS = broker_functions_map()
+from rsa_domain.service import RsaService  # type: ignore[import-untyped]
 from cli_runtime import (  # type: ignore[import-untyped]
     CliRuntimeError,
     ExitCode,
@@ -241,103 +243,6 @@ def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
-def _iso_split_date(value: str | None, today: Any = None) -> str | None:
-    """Normalise a buy signal's MM/DD target date to ISO YYYY-MM-DD.
-
-    `buy_signals.target_date` is stored MM/DD (that is how recaps write it) but
-    `record_rsa_trade` validates `expected_split_date` as ISO and rejects
-    anything else, so an unconverted signal date fails the whole ledger write.
-    `calendar_signals.effective_date` is already ISO and passes through.
-
-    The year is inferred: a MM/DD more than ~6 months behind today is read as
-    next year's date, so a January split resolved in December lands correctly.
-    """
-    if not value:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-
-    from datetime import date as _date, timedelta
-
-    try:  # already ISO
-        return _date.fromisoformat(text).isoformat()
-    except ValueError:
-        pass
-
-    parts = text.split("/")
-    if len(parts) != 2:
-        return None
-    try:
-        month, day = int(parts[0]), int(parts[1])
-    except ValueError:
-        return None
-
-    now = today or _date.today()
-    for year in (now.year, now.year + 1):
-        try:
-            candidate = _date(year, month, day)
-        except ValueError:
-            return None
-        if candidate >= now - timedelta(days=180):
-            return candidate.isoformat()
-    return None
-
-
-def resolve_split_ratio(ticker: str, store_path: str) -> tuple[str | None, str | None, int | None]:
-    """Look up a pending buy signal's split ratio for ``ticker``.
-
-    The CLI knows the ticker and quantity but not the split terms, and
-    ``rsa_trades.split_ratio`` is NOT NULL. Recap-ingested buy signals already
-    carry ratio + target date, so a staged signal supplies them without asking
-    the operator to retype what the recap said.
-
-    Returns ``(split_ratio, expected_split_date, signal_id)``; all None when no
-    pending signal matches.
-    """
-    try:
-        from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-    except ImportError:
-        return (None, None, None)
-
-    store = None
-    try:
-        store = AutomationRecapStore(store_path)
-        row = store.conn.execute(
-            "SELECT id, ratio, target_date FROM buy_signals "
-            "WHERE UPPER(ticker) = ? AND status = 'pending' "
-            "ORDER BY id DESC LIMIT 1",
-            (ticker.strip().upper(),),
-        ).fetchone()
-        if row is not None and row["ratio"]:
-            return (row["ratio"], _iso_split_date(row["target_date"]), row["id"])
-
-        # Second source: the Nasdaq calendar scan. A ticker can be bought
-        # straight off a calendar signal without ever being promoted to a buy
-        # signal, and calendar_signals.ratio is NOT NULL, so it is a reliable
-        # fallback. signal_id is NOT returned here — rsa_trades.signal_id is a
-        # buy_signals reference, and pointing it at a calendar_signals row
-        # would corrupt that relation.
-        calendar = store.conn.execute(
-            "SELECT ratio, effective_date FROM calendar_signals "
-            "WHERE UPPER(ticker) = ? AND status = 'new' "
-            "ORDER BY id DESC LIMIT 1",
-            (ticker.strip().upper(),),
-        ).fetchone()
-        if calendar is not None and calendar["ratio"]:
-            return (calendar["ratio"], _iso_split_date(calendar["effective_date"]), None)
-
-        return (None, None, None)
-    except Exception:
-        return (None, None, None)
-    finally:
-        if store is not None:
-            try:
-                store.close()
-            except Exception:
-                pass
-
-
 async def capture_rsa_trade(
     engine: Any,
     *,
@@ -354,8 +259,10 @@ async def capture_rsa_trade(
     ``rsa_trades``/``rsa_positions`` empty and the sweep could not see the play
     (``status`` reported "No RSA trades on record" after a day of real fills).
 
-    Never silent: if the ledger is skipped, say why and say how to fix it.
-    Returns the engine's result dict, or None when nothing was attempted.
+    Without ``split_ratio`` the terms come from a staged signal
+    (`RsaService.split_terms`). Never silent: if the ledger is skipped, say
+    why and say how to fix it. Never raises: the order is already placed.
+    Returns the engine's result dict, or None when nothing was recorded.
     """
     if action != "buy":
         return None
@@ -366,21 +273,23 @@ async def capture_rsa_trade(
 
     resolved_date = None
     signal_id = None
-    if not split_ratio:
-        split_ratio, resolved_date, signal_id = resolve_split_ratio(
-            ticker, engine.store_path
-        )
-
-    if not split_ratio:
-        respond(
-            f"⚠ {ticker} NOT recorded in the RSA ledger: no split ratio. "
-            f"The sweep cannot sell what it cannot see. "
-            f"Re-run with --split-ratio (e.g. --split-ratio 1:100), or ingest "
-            f"the recap so a buy signal supplies it."
-        )
-        return None
-
     try:
+        if not split_ratio:
+            terms = RsaService(engine.store_path).split_terms(ticker, date.today())
+            if terms is not None:
+                split_ratio = terms.ratio
+                resolved_date = terms.expected_split_date
+                signal_id = terms.signal_id
+
+        if not split_ratio:
+            respond(
+                f"⚠ {ticker} NOT recorded in the RSA ledger: no split ratio. "
+                f"The sweep cannot sell what it cannot see. "
+                f"Re-run with --split-ratio (e.g. --split-ratio 1:100), or ingest "
+                f"the recap so a buy signal supplies it."
+            )
+            return None
+
         result = await engine.record_rsa_trade(
             ticker=ticker,
             split_ratio=split_ratio,
@@ -398,5 +307,5 @@ async def capture_rsa_trade(
             f"{split_ratio} with {result.get('position_count', 0)} position(s)"
         )
     else:
-        respond(f"⚠ {ticker} not added to the RSA ledger: {result.get('reason')}")
+        respond(f"⚠ {ticker} not added to the RSA ledger: {result.get('error')}")
     return result

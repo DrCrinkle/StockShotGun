@@ -27,7 +27,12 @@ classification to `sweep_state`. This is a real state-changing call even though 
 places an order.
 
 Per-position `resolved_status` values: `share_arrived`, `processing`, `ambiguous`,
-`awaiting_split`, `fractional_pending`, `error`.
+`awaiting_split`, `fractional_pending`, `skipped` (the broker has no session, so nothing
+was read), `error` (the read failed; see `error`). Neither `skipped` nor `error` is
+written to `sweep_state`. `symbol` is where the shares were seen: the ticker, or its
+temporary `<ticker>D` symbol during reorganisation. `sell_arrived` never proposes a sale
+under the temporary symbol (the freeze list matches the exact ticker); it lists those
+legs under `not_proposed` for the operator to decide.
 
 ## Step 3 — Judge each position against its own clearing tier
 

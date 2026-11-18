@@ -166,26 +166,16 @@ def recap_file(tmp_path):
     return str(path)
 
 
-@pytest.fixture
-def stub_recap_parsing(monkeypatch):
-    """Feed one due buy signal through parse_chat_recap + AutomationRecapStore
-    without touching sqlite disk state beyond a tmp db path."""
-
-    def fake_parse_chat_recap(text):
-        return [], []
-
-    monkeypatch.setattr(automate_mod, "parse_chat_recap", fake_parse_chat_recap)
-
-
 class _FakeStore:
+    """Stands in for the due-buy / sell-trigger queue. The recap itself is
+    ingested for real (RsaService) into the test's tmp db; `recap_file`
+    holds no signal lines, so ingestion adds nothing."""
+
     def __init__(self, db_path):
         self.db_path = db_path
         self.closed = False
         self.marked_buys: list[int] = []
         self.marked_sells: list[int] = []
-
-    def record_recap(self, recap_text, upcoming, stock_back, now):
-        return {"recap_id": 1}
 
     def get_due_buy_signals(self, today_date):
         return [{"id": 1, "ticker": "TSLA"}]
@@ -263,7 +253,7 @@ def _args(recap_file, db_path):
 # --------------------------------------------------------------------------
 def test_automate_proposes_and_executes_due_buy_on_the_engine(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     engine = _StubEngine(
         proposals=[_proposal("p1")],
@@ -295,7 +285,7 @@ def test_automate_proposes_and_executes_due_buy_on_the_engine(
 # --------------------------------------------------------------------------
 def test_automate_aborts_wholesale_on_first_gate_rejection(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     gate_err = GateError("frozen ticker")
     gate_err.reason = "frozen_ticker"  # type: ignore[attr-defined]
@@ -321,7 +311,7 @@ def test_automate_aborts_wholesale_on_first_gate_rejection(
 # --------------------------------------------------------------------------
 def test_automate_execute_rejection_raises_full_broker_failure(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     rejection = {
         "proposal_id": "p1",
@@ -355,7 +345,7 @@ def test_automate_execute_rejection_raises_full_broker_failure(
 # --------------------------------------------------------------------------
 def test_automate_dry_run_is_full_pipeline_rehearsal(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     engine = _StubEngine(
         proposals=[_proposal("p1")],
@@ -419,7 +409,7 @@ def test_automate_dry_run_is_full_pipeline_rehearsal(
 # --------------------------------------------------------------------------
 def test_automate_marks_completed_signal_before_mid_batch_abort(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store_two_buys, recap_file, monkeypatch,
+    fake_store_two_buys, recap_file, monkeypatch,
 ):
     rejection = {
         "proposal_id": "p2",
@@ -470,7 +460,7 @@ def test_automate_marks_completed_signal_before_mid_batch_abort(
 # --------------------------------------------------------------------------
 def test_automate_dry_run_banner_prints_once_in_text_mode(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch, capsys,
+    fake_store, recap_file, monkeypatch, capsys,
 ):
     engine = _StubEngine(
         proposals=[_proposal("p1")],
@@ -518,7 +508,7 @@ def test_automate_dry_run_banner_prints_once_in_text_mode(
 # --------------------------------------------------------------------------
 def test_automate_marks_signal_executed_when_legs_carry_real_account_ids(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     """Multi-account fan-out: both of Public's legs succeed under real
     account ids. The buy signal MUST be marked executed — the broker
@@ -550,7 +540,7 @@ def test_automate_marks_signal_executed_when_legs_carry_real_account_ids(
 
 def test_automate_does_not_mark_signal_when_all_real_account_legs_failed(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     """Inverse: every leg failed → the broker did NOT complete → the signal
     must stay pending (it should re-execute on the next automate run)."""
@@ -580,7 +570,7 @@ def test_automate_does_not_mark_signal_when_all_real_account_legs_failed(
 
 def test_automate_marks_signal_when_at_least_one_leg_succeeded(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch,
+    fake_store, recap_file, monkeypatch,
 ):
     """Decided semantics (final-review C2): a broker counts as completed when
     >= 1 of its legs succeeded — parity with the old internal-fan-out
@@ -613,7 +603,7 @@ def test_automate_marks_signal_when_at_least_one_leg_succeeded(
 # --------------------------------------------------------------------------
 def test_automate_marks_all_signals_executed_on_full_success(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store_two_buys, recap_file, monkeypatch,
+    fake_store_two_buys, recap_file, monkeypatch,
 ):
     engine = _StubEngine(
         proposals=[_proposal("p1"), _proposal("p2")],
@@ -659,9 +649,9 @@ class _PendingSellFakeStore(_FakeStore):
 
 @pytest.fixture
 def one_broker_with_position(monkeypatch):
-    """`one_broker`'s holdings stub returns `{ticker: 5}`, which
-    `_sum_holdings_quantity` reads as zero shares (it iterates each account's
-    POSITION LIST). A sell leg is only generated when the sum is > 0, so this
+    """`one_broker`'s holdings stub returns `{ticker: 5}`, which the holdings
+    reader (`brokers.holdings`) reads as zero shares: it reads each account's
+    POSITION LIST. A sell leg is only generated when the total is > 0, so this
     fixture returns the real per-account position shape."""
 
     async def _holdings_with_position(ticker=None):
@@ -703,7 +693,7 @@ def _discovery_proposal(pid: str, broker: str = "Fennel") -> dict:
 
 def test_automate_surfaces_discovery_skip_on_a_sell_leg(
     tmp_path, one_broker_with_position, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store_pending_sell, recap_file, monkeypatch,
+    fake_store_pending_sell, recap_file, monkeypatch,
 ):
     engine = _StubEngine(
         proposals=[_discovery_proposal("p1")],
@@ -742,7 +732,7 @@ def test_automate_surfaces_discovery_skip_on_a_sell_leg(
 
 def test_automate_discovery_skip_reaches_stdout_in_text_mode(
     tmp_path, one_broker, stub_session_init, stub_default_brokers,
-    stub_recap_parsing, fake_store, recap_file, monkeypatch, capsys,
+    fake_store, recap_file, monkeypatch, capsys,
 ):
     """A text-mode unattended run has no JSON envelope; the line has to print
     so a redirected stdout/cron mail carries it."""
@@ -766,3 +756,44 @@ def test_automate_discovery_skip_reaches_stdout_in_text_mode(
     out = capsys.readouterr().out
     assert "[discovery] ⚠ Fennel skipped" in out
     assert "no real account_ids" in out
+
+
+# --------------------------------------------------------------------------
+# The recap goes through the same ingestion as the MCP `recap_ingest` tool:
+# research and TBA lines are stored, not dropped (they were, before the CLI
+# and the engine shared RsaService.ingest_recap).
+# --------------------------------------------------------------------------
+WATCHLIST_RECAP = """\
+-RESEARCH POSTED-
+-09/02-
+ABCD - filed 8-K
+-TBA-
+ENZN - OTC - 1:100 merger
+"""
+
+
+def test_automate_stores_every_recap_tier(tmp_path, stub_default_brokers):
+    from rsa_domain.recap import AutomationRecapStore
+
+    recap = tmp_path / "recap.txt"
+    recap.write_text(WATCHLIST_RECAP, encoding="utf-8")
+    db_path = str(tmp_path / "automation.sqlite")
+
+    exit_code, data = _run(
+        _run_automate_from_recap(_args(str(recap), db_path), parser=None, context=_ctx())
+    )
+
+    assert exit_code == ExitCode.SUCCESS
+    assert data["generated_orders"] == 0
+    assert data["ingestion"] == {
+        "new_buy_signals": 0,
+        "new_sell_triggers": 0,
+        "new_research": 1,
+        "new_tba": 1,
+    }
+    store = AutomationRecapStore(db_path)
+    assert [r["ticker"] for r in store.get_active_research_signals()] == ["ABCD"]
+    assert [(r["ticker"], r["ratio"]) for r in store.get_active_tba_candidates()] == [
+        ("ENZN", "1:100")
+    ]
+    store.close()

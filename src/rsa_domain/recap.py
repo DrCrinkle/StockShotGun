@@ -9,7 +9,11 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from rsa_domain.dates import next_on_or_after, parse_mmdd
+from rsa_domain.ratio import find_ratio, parse_ratio
 
+# Broker nicknames used in chat recaps -> registry names (a test holds the
+# values to `brokers.registry.enabled_names()`).
 BROKER_ALIAS_MAP = {
     "rh": "Robinhood",
     "robinhood": "Robinhood",
@@ -81,7 +85,7 @@ class TBACandidate:
 
 @dataclass(slots=True)
 class RecapParseResult:
-    """Full result of `parse_chat_recap_full` — all four signal tiers."""
+    """Everything `parse_chat_recap` reads from a recap: all four signal tiers."""
 
     upcoming: list[UpcomingBuy]
     stock_back: list[StockBackItem]
@@ -93,60 +97,21 @@ def _line_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _parse_mmdd(value: str | None) -> tuple[int, int] | None:
-    if not value or not re.fullmatch(r"\d{2}/\d{2}", value):
-        return None
-
-    month, day = (int(part) for part in value.split("/", 1))
-    try:
-        date(2000, month, day)
-    except ValueError:
-        return None
-    return month, day
-
-
-def _resolve_target_date(created_date: date, month: int, day: int) -> date | None:
-    for year in range(created_date.year, created_date.year + 8):
-        try:
-            candidate = date(year, month, day)
-        except ValueError:
-            continue
-        if candidate >= created_date:
-            return candidate
-    return None
-
-
 def _is_due_buy_signal(created_at: str, target_mmdd: str | None, today: date) -> bool:
+    """A buy with no date is due now; a dated one is due from the first
+    occurrence of its MM/DD on or after the day it was recorded. A date that
+    cannot be read is never due: buying on a guess is worse than not buying."""
     if not target_mmdd:
         return True
-
-    parsed_target = _parse_mmdd(target_mmdd)
-    if parsed_target is None:
-        return False
-
     try:
+        month, day = parse_mmdd(target_mmdd)
         created_date = datetime.fromisoformat(created_at).date()
     except ValueError:
         return False
-
-    month, day = parsed_target
-    target_date = _resolve_target_date(created_date, month, day)
-    if target_date is None:
-        return False
-
-    return target_date <= today
+    return next_on_or_after(month, day, created_date) <= today
 
 
-def parse_chat_recap(text: str) -> tuple[list[UpcomingBuy], list[StockBackItem]]:
-    """Legacy 2-tuple signature — used by main.py's automate path. Returns only
-    the actionable buy signals + stock-back state. For the full 4-tier parse
-    (upcoming + stock_back + research + tba), call `parse_chat_recap_full`.
-    """
-    result = parse_chat_recap_full(text)
-    return result.upcoming, result.stock_back
-
-
-def parse_chat_recap_full(text: str) -> RecapParseResult:
+def parse_chat_recap(text: str) -> RecapParseResult:
     """Parse all four signal tiers from a chat recap.
 
     Section grammar:
@@ -181,15 +146,16 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
         if line.startswith("*"):
             continue
 
+        parts = [part.strip() for part in line.split(" - ")]
+        ticker = parts[0].upper()
+        fields = parts[1:]
+        ratio: str | None = None
+
         if section == "upcoming buys":
-            parts = [part.strip() for part in line.split(" - ")]
-            ticker = parts[0].upper()
-            ratio = None
             round_num = None
             notes = ""
-
-            for part in parts[1:]:
-                if re.fullmatch(r"\d+:\d+", part):
+            for part in fields:
+                if _is_ratio(part):
                     ratio = part
                     continue
                 round_match = re.search(r"round\s*(\d+)", part, re.IGNORECASE)
@@ -197,7 +163,6 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
                     round_num = int(round_match.group(1))
                     continue
                 notes = f"{notes} | {part}" if notes else part
-
             upcoming.append(
                 UpcomingBuy(
                     ticker=ticker,
@@ -208,49 +173,37 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
                     raw_line=line,
                 )
             )
-            continue
 
-        if section == "stocks back and latest":
-            parts = [part.strip() for part in line.split(" - ")]
-            ticker = parts[0].upper()
-            detail = " - ".join(parts[1:]) if len(parts) > 1 else ""
-            brokers = _extract_brokers(detail)
+        elif section == "stocks back and latest":
+            detail = " - ".join(fields)
             stock_back.append(
                 StockBackItem(
                     ticker=ticker,
                     detail=detail,
-                    brokers=brokers,
+                    brokers=_extract_brokers(detail),
                     raw_line=line,
                 )
             )
 
-        if section == "research posted":
-            parts = [part.strip() for part in line.split(" - ")]
-            ticker = parts[0].upper()
-            notes = " | ".join(parts[1:]) if len(parts) > 1 else ""
+        elif section == "research posted":
             research.append(
                 ResearchSignal(
                     ticker=ticker,
                     date_mmdd=active_date,
-                    notes=notes,
+                    notes=" | ".join(fields),
                     raw_line=line,
                 )
             )
 
-        if section == "tba":
-            parts = [part.strip() for part in line.split(" - ")]
-            ticker = parts[0].upper()
-            ratio: str | None = None
+        elif section == "tba":
             note_parts: list[str] = []
-            for part in parts[1:]:
+            for part in fields:
                 # Find the ratio anywhere in the segment — TBA entries like
                 # "ENZN - OTC - 1:100 merger" carry the ratio embedded in notes.
-                ratio_match = re.search(r"\b(\d+:\d+)\b", part)
-                if ratio is None and ratio_match:
-                    ratio = ratio_match.group(1)
-                    remainder = part.replace(ratio_match.group(1), "").strip()
-                    if remainder:
-                        note_parts.append(remainder)
+                found = find_ratio(part) if ratio is None else None
+                if found is not None:
+                    ratio = found[1]
+                    note_parts.append(part.replace(ratio, "").strip())
                 else:
                     note_parts.append(part)
             tba.append(
@@ -268,6 +221,14 @@ def parse_chat_recap_full(text: str) -> RecapParseResult:
         research=research,
         tba=tba,
     )
+
+
+def _is_ratio(text: str) -> bool:
+    try:
+        parse_ratio(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _extract_brokers(detail: str) -> list[str]:
@@ -418,33 +379,45 @@ class AutomationRecapStore:
         )
         self.conn.commit()
 
+    def _insert_new(self, sql: str, params: tuple[Any, ...]) -> bool:
+        """Run an `INSERT ... ON CONFLICT(<unique key>) DO NOTHING`; True when
+        a row was written. The one dedupe idiom for every keyed table: only a
+        clash on the named key is ignored, any other constraint error raises."""
+        return self.conn.execute(sql, params).rowcount == 1
+
     def record_recap(
-        self,
-        raw_text: str,
-        upcoming: list[UpcomingBuy],
-        stock_back: list[StockBackItem],
-        now: datetime,
+        self, raw_text: str, result: RecapParseResult, now: datetime
     ) -> dict[str, int]:
+        """Store one parsed recap, all four tiers, in one transaction.
+
+        Upcoming buys become pending `buy_signals`; a stock-back line that is
+        new or changed since the last recap becomes a pending sell trigger;
+        research and TBA lines become active watchlist rows. Replaying a recap
+        writes nothing new. Returns how many rows each tier added.
+        """
         now_iso = now.isoformat()
-        recap_hash = _line_hash(raw_text)
-        self.conn.execute(
-            "INSERT INTO recap_snapshots(created_at, recap_hash, raw_text) VALUES (?, ?, ?)",
-            (now_iso, recap_hash, raw_text),
-        )
-
-        new_buy = 0
-        new_sell = 0
-
-        for signal in upcoming:
-            key = _line_hash(
-                f"{signal.ticker}|{signal.date_mmdd}|{signal.ratio}|{signal.round_num}|{signal.raw_line}"
+        counts = {
+            "new_buy_signals": 0,
+            "new_sell_triggers": 0,
+            "new_research": 0,
+            "new_tba": 0,
+        }
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO recap_snapshots(created_at, recap_hash, raw_text) VALUES (?, ?, ?)",
+                (now_iso, _line_hash(raw_text), raw_text),
             )
-            try:
-                self.conn.execute(
+
+            for signal in result.upcoming:
+                key = _line_hash(
+                    f"{signal.ticker}|{signal.date_mmdd}|{signal.ratio}|{signal.round_num}|{signal.raw_line}"
+                )
+                counts["new_buy_signals"] += self._insert_new(
                     """
                     INSERT INTO buy_signals(
                         ticker, target_date, ratio, round_num, notes, signal_key, status, created_at
                     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+                    ON CONFLICT(signal_key) DO NOTHING
                     """,
                     (
                         signal.ticker,
@@ -456,116 +429,68 @@ class AutomationRecapStore:
                         now_iso,
                     ),
                 )
-                new_buy += 1
-            except sqlite3.IntegrityError:
-                pass
 
-        for item in stock_back:
-            detail_hash = _line_hash(item.detail)
-            existing = self.conn.execute(
-                "SELECT detail_hash FROM stock_back_state WHERE ticker = ?",
-                (item.ticker,),
-            ).fetchone()
-
-            should_trigger = existing is None or existing["detail_hash"] != detail_hash
-            self.conn.execute(
-                """
-                INSERT INTO stock_back_state(ticker, detail_hash, detail_text, brokers_json, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(ticker) DO UPDATE SET
-                    detail_hash=excluded.detail_hash,
-                    detail_text=excluded.detail_text,
-                    brokers_json=excluded.brokers_json,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    item.ticker,
-                    detail_hash,
-                    item.detail,
-                    json.dumps(item.brokers),
-                    now_iso,
-                ),
-            )
-
-            if should_trigger:
-                reason = "new" if existing is None else "changed"
-                source_hash = _line_hash(f"{item.ticker}|{reason}|{detail_hash}")
-                try:
-                    self.conn.execute(
-                        """
-                        INSERT INTO pending_sell_triggers(
-                            ticker, reason, brokers_json, source_hash, status, created_at
-                        ) VALUES (?, ?, ?, ?, 'pending', ?)
-                        """,
-                        (
-                            item.ticker,
-                            reason,
-                            json.dumps(item.brokers),
-                            source_hash,
-                            now_iso,
-                        ),
-                    )
-                    new_sell += 1
-                except sqlite3.IntegrityError:
-                    pass
-
-        self.conn.commit()
-        return {"new_buy_signals": new_buy, "new_sell_triggers": new_sell}
-
-    def record_recap_extended(
-        self,
-        raw_text: str,
-        result: RecapParseResult,
-        now: datetime,
-    ) -> dict[str, int]:
-        """Extended record_recap: also persists research signals + TBA candidates.
-
-        Returns a dict with `new_buy`, `new_research`, `new_tba` counts (plus
-        whatever `record_recap` returns from its existing logic).
-        """
-        base = self.record_recap(raw_text, result.upcoming, result.stock_back, now)
-        now_iso = now.isoformat()
-
-        new_research = 0
-        for sig in result.research:
-            key = _line_hash(
-                f"research|{sig.ticker}|{sig.date_mmdd}|{sig.raw_line}"
-            )
-            try:
+            for item in result.stock_back:
+                detail_hash = _line_hash(item.detail)
+                existing = self.conn.execute(
+                    "SELECT detail_hash FROM stock_back_state WHERE ticker = ?",
+                    (item.ticker,),
+                ).fetchone()
                 self.conn.execute(
+                    """
+                    INSERT INTO stock_back_state(ticker, detail_hash, detail_text, brokers_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(ticker) DO UPDATE SET
+                        detail_hash=excluded.detail_hash,
+                        detail_text=excluded.detail_text,
+                        brokers_json=excluded.brokers_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (item.ticker, detail_hash, item.detail, json.dumps(item.brokers), now_iso),
+                )
+                if existing is not None and existing["detail_hash"] == detail_hash:
+                    continue
+                reason = "new" if existing is None else "changed"
+                counts["new_sell_triggers"] += self._insert_new(
+                    """
+                    INSERT INTO pending_sell_triggers(
+                        ticker, reason, brokers_json, source_hash, status, created_at
+                    ) VALUES (?, ?, ?, ?, 'pending', ?)
+                    ON CONFLICT(source_hash) DO NOTHING
+                    """,
+                    (
+                        item.ticker,
+                        reason,
+                        json.dumps(item.brokers),
+                        _line_hash(f"{item.ticker}|{reason}|{detail_hash}"),
+                        now_iso,
+                    ),
+                )
+
+            for research in result.research:
+                key = _line_hash(f"research|{research.ticker}|{research.date_mmdd}|{research.raw_line}")
+                counts["new_research"] += self._insert_new(
                     """
                     INSERT INTO research_signals(
                         ticker, target_date, notes, signal_key, status, created_at
                     ) VALUES (?, ?, ?, ?, 'active', ?)
+                    ON CONFLICT(signal_key) DO NOTHING
                     """,
-                    (sig.ticker, sig.date_mmdd, sig.notes, key, now_iso),
+                    (research.ticker, research.date_mmdd, research.notes, key, now_iso),
                 )
-                new_research += 1
-            except sqlite3.IntegrityError:
-                pass
 
-        new_tba = 0
-        for cand in result.tba:
-            key = _line_hash(
-                f"tba|{cand.ticker}|{cand.ratio}|{cand.raw_line}"
-            )
-            try:
-                self.conn.execute(
+            for candidate in result.tba:
+                key = _line_hash(f"tba|{candidate.ticker}|{candidate.ratio}|{candidate.raw_line}")
+                counts["new_tba"] += self._insert_new(
                     """
                     INSERT INTO tba_candidates(
                         ticker, ratio, notes, signal_key, status, created_at
                     ) VALUES (?, ?, ?, ?, 'active', ?)
+                    ON CONFLICT(signal_key) DO NOTHING
                     """,
-                    (cand.ticker, cand.ratio, cand.notes, key, now_iso),
+                    (candidate.ticker, candidate.ratio, candidate.notes, key, now_iso),
                 )
-                new_tba += 1
-            except sqlite3.IntegrityError:
-                pass
-
-        self.conn.commit()
-        base["new_research"] = new_research
-        base["new_tba"] = new_tba
-        return base
+        return counts
 
     def get_active_research_signals(self) -> list[sqlite3.Row]:
         return list(
@@ -592,7 +517,7 @@ class AutomationRecapStore:
         self.conn.execute(
             f"UPDATE research_signals SET status = 'promoted', "
             f"promoted_at = ? WHERE id IN ({placeholders})",
-            [now.isoformat()] + signal_ids,
+            (now.isoformat(), *signal_ids),
         )
         self.conn.commit()
 
@@ -603,7 +528,7 @@ class AutomationRecapStore:
         self.conn.execute(
             f"UPDATE tba_candidates SET status = 'promoted', "
             f"promoted_at = ? WHERE id IN ({placeholders})",
-            [now.isoformat()] + signal_ids,
+            (now.isoformat(), *signal_ids),
         )
         self.conn.commit()
 
@@ -616,6 +541,34 @@ class AutomationRecapStore:
             for row in rows
             if _is_due_buy_signal(row["created_at"], row["target_date"], today)
         ]
+
+    def split_terms(self, ticker: str) -> tuple[str, str | None, int | None] | None:
+        """`(ratio, split date as stored, buy_signal id)` for the newest staged
+        signal on `ticker`, or None.
+
+        The newest pending buy signal wins when it carries a ratio. Next is a
+        'new' calendar signal: a ticker can be bought straight off a scan
+        without being promoted. Its id is not returned, because
+        `rsa_trades.signal_id` refers to buy_signals.
+        """
+        key = ticker.strip().upper()
+        buy = self.conn.execute(
+            "SELECT id, ratio, target_date FROM buy_signals "
+            "WHERE UPPER(ticker) = ? AND status = 'pending' "
+            "ORDER BY id DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        if buy is not None and buy["ratio"]:
+            return buy["ratio"], buy["target_date"], buy["id"]
+        calendar = self.conn.execute(
+            "SELECT ratio, effective_date FROM calendar_signals "
+            "WHERE UPPER(ticker) = ? AND status = 'new' "
+            "ORDER BY id DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        if calendar is not None:
+            return calendar["ratio"], calendar["effective_date"], None
+        return None
 
     def get_pending_sell_triggers(self) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -656,30 +609,19 @@ class AutomationRecapStore:
         'new'; existing rows (any status) only bump last_seen — terminal
         states (dismissed/promoted/expired) are never resurrected."""
         now_iso = now.isoformat()
-        new = 0
-        seen = 0
-        for signal in signals:
-            key = _line_hash(
-                f"{source}|{signal.ticker}|{signal.ratio}|{signal.effective_date}"
-            )
-            # SELECT-then-INSERT (not ON CONFLICT) because the new/seen count
-            # split needs to know existence up front; fine at calendar scale.
-            exists = self.conn.execute(
-                "SELECT 1 FROM calendar_signals WHERE signal_key = ?", (key,)
-            ).fetchone()
-            if exists:
-                self.conn.execute(
-                    "UPDATE calendar_signals SET last_seen = ? WHERE signal_key = ?",
-                    (now_iso, key),
+        counts = {"new": 0, "seen": 0}
+        with self.conn:
+            for signal in signals:
+                key = _line_hash(
+                    f"{source}|{signal.ticker}|{signal.ratio}|{signal.effective_date}"
                 )
-                seen += 1
-            else:
-                self.conn.execute(
+                inserted = self._insert_new(
                     """
                     INSERT INTO calendar_signals(
                         ticker, ratio, effective_date, source, raw_json,
                         signal_key, status, first_seen, last_seen
                     ) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)
+                    ON CONFLICT(signal_key) DO NOTHING
                     """,
                     (
                         signal.ticker,
@@ -692,9 +634,13 @@ class AutomationRecapStore:
                         now_iso,
                     ),
                 )
-                new += 1
-        self.conn.commit()
-        return {"new": new, "seen": seen}
+                if not inserted:
+                    self.conn.execute(
+                        "UPDATE calendar_signals SET last_seen = ? WHERE signal_key = ?",
+                        (now_iso, key),
+                    )
+                counts["new" if inserted else "seen"] += 1
+        return counts
 
     def list_calendar_signals(self, status: str | None = None) -> list[sqlite3.Row]:
         if status is None:
@@ -803,23 +749,16 @@ class AutomationRecapStore:
         rows get status 'new'; existing rows (any status) only bump last_seen,
         so a dismissed lead is never resurrected by a re-scan."""
         now_iso = now.isoformat()
-        new = 0
-        seen = 0
+        counts = {"new": 0, "seen": 0}
         with self.conn:
             for filing in filings:
-                cursor = self.conn.execute(
-                    "UPDATE edgar_leads SET last_seen = ? WHERE accession = ?",
-                    (now_iso, filing.accession),
-                )
-                if cursor.rowcount:
-                    seen += 1
-                    continue
-                self.conn.execute(
+                inserted = self._insert_new(
                     """
                     INSERT INTO edgar_leads(
                         accession, ticker, cik, company, form, file_date, items,
                         url, raw_json, status, first_seen, last_seen
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)
+                    ON CONFLICT(accession) DO NOTHING
                     """,
                     (
                         filing.accession,
@@ -835,8 +774,13 @@ class AutomationRecapStore:
                         now_iso,
                     ),
                 )
-                new += 1
-        return {"new": new, "seen": seen}
+                if not inserted:
+                    self.conn.execute(
+                        "UPDATE edgar_leads SET last_seen = ? WHERE accession = ?",
+                        (now_iso, filing.accession),
+                    )
+                counts["new" if inserted else "seen"] += 1
+        return counts
 
     def list_edgar_leads(self, status: str | None = "new") -> list[sqlite3.Row]:
         """Leads newest-filed first, each with `calendar_signal_count`: how

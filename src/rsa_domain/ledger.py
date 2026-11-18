@@ -1,10 +1,54 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from rsa_domain.sweep import SweepStatus
+
+
+@dataclass(frozen=True)
+class LedgerPosition:
+    """One account's holding in a trade, with its latest sweep observation
+    (all None until the position is first swept)."""
+
+    id: int
+    trade_id: int
+    broker: str
+    account_id: str  # "" or "primary" when the broker fans out internally
+    pre_split_qty: int
+    created_at: str
+    status: str | None
+    observed_qty: float | None
+    expected_post_qty: int | None
+    first_checked: str | None
+    last_checked: str | None
+    sold_at: str | None
+
+    @property
+    def is_sold(self) -> bool:
+        return self.sold_at is not None
+
+
+@dataclass(frozen=True)
+class LedgerTrade:
+    """An RSA play: one ticker bought ahead of one split, and every position
+    holding it. The one reading of `rsa_trades` + `rsa_positions` rows."""
+
+    id: int
+    ticker: str
+    split_ratio: str
+    expected_split_date: str | None  # ISO
+    signal_id: int | None
+    notes: str | None
+    created_at: str
+    positions: tuple[LedgerPosition, ...]
+
+    @property
+    def is_open(self) -> bool:
+        """Some position is not sold yet."""
+        return not all(p.is_sold for p in self.positions)
 
 
 class RsaStore:
@@ -70,6 +114,39 @@ class RsaStore:
         notes: str | None = None,
         now: datetime | None = None,
     ) -> int:
+        with self.conn:
+            return self._insert_trade(
+                ticker, split_ratio, expected_split_date, signal_id, notes, now
+            )
+
+    def record_trade(
+        self,
+        ticker: str,
+        split_ratio: str,
+        positions: list[tuple[str, str, int]],
+        expected_split_date: str | None = None,
+        signal_id: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """A trade and its `(broker, account_id, pre_split_qty)` positions,
+        written together or not at all."""
+        with self.conn:
+            trade_id = self._insert_trade(
+                ticker, split_ratio, expected_split_date, signal_id, None, now
+            )
+            for broker, account_id, pre_split_qty in positions:
+                self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
+        return trade_id
+
+    def _insert_trade(
+        self,
+        ticker: str,
+        split_ratio: str,
+        expected_split_date: str | None,
+        signal_id: int | None,
+        notes: str | None,
+        now: datetime | None,
+    ) -> int:
         created_at = (now or datetime.now()).isoformat()
         cursor = self.conn.execute(
             """
@@ -78,7 +155,6 @@ class RsaStore:
             """,
             (ticker, split_ratio, expected_split_date, signal_id, notes, created_at),
         )
-        self.conn.commit()
         trade_id = cursor.lastrowid
         assert trade_id is not None
         return trade_id
@@ -91,6 +167,17 @@ class RsaStore:
         pre_split_qty: int,
         now: datetime | None = None,
     ) -> int:
+        with self.conn:
+            return self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
+
+    def _insert_position(
+        self,
+        trade_id: int,
+        broker: str,
+        account_id: str | None,
+        pre_split_qty: int,
+        now: datetime | None,
+    ) -> int:
         created_at = (now or datetime.now()).isoformat()
         cursor = self.conn.execute(
             """
@@ -99,7 +186,6 @@ class RsaStore:
             """,
             (trade_id, broker, account_id or "", pre_split_qty, created_at),
         )
-        self.conn.commit()
         position_id = cursor.lastrowid
         assert position_id is not None
         return position_id
@@ -187,6 +273,22 @@ class RsaStore:
             """,
             (trade_id,),
         ).fetchall()
+
+    def load_trade(self, trade_id: int) -> LedgerTrade | None:
+        row = self.get_trade(trade_id)
+        return None if row is None else self._trade(row)
+
+    def load_trades(self) -> list[LedgerTrade]:
+        """Every trade, newest first."""
+        return [self._trade(row) for row in self.list_trades()]
+
+    def _trade(self, row: sqlite3.Row) -> LedgerTrade:
+        # One positions query per trade: fine at RSA scale (a handful open).
+        positions = tuple(
+            LedgerPosition(**{key: p[key] for key in p.keys()})
+            for p in self.list_positions(row["id"])
+        )
+        return LedgerTrade(**{key: row[key] for key in row.keys()}, positions=positions)
 
     def close(self) -> None:
         self.conn.close()
