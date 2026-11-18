@@ -1254,3 +1254,19 @@ async def get_wellsfargo_session(session_manager):
         session_manager._initialized.add("wellsfargo")
 
     return session_manager.sessions.get("wellsfargo")
+
+
+async def wellsfargoAuthenticate(session, progress=None):
+    """Log the session's browser client in now, so later calls reuse it."""
+    client = session.get("client")
+    if client is None:
+        return False, "WellsFargo client not initialized"
+    if client._is_authenticated:
+        return True, ""
+    if progress:
+        progress("Authenticating WellsFargo...")
+    try:
+        await client._ensure_authenticated()
+    except Exception as exc:
+        return False, f"WellsFargo auth failed: {exc}"
+    return True, ""

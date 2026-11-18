@@ -893,3 +893,11 @@ async def webullTrade(side, qty, ticker, price):
                 )
 
     return success_count > 0
+
+
+async def webullAuthenticate(session, progress=None):
+    """Ready once a verified trade token exists. There is no in-app re-auth:
+    tokens are minted out-of-band by `./stockshotgun webull-token` (SMS)."""
+    if str(session.get("token") or "").strip():
+        return True, ""
+    return False, "Webull needs a verified trade token — run `./stockshotgun webull-token`"

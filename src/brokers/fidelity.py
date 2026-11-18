@@ -1878,3 +1878,22 @@ async def fidelity_interactive_login(headless: bool = False) -> bool:
 
     broker_event("✓ Fidelity session context cached; ready for HTTP-only use", logger=logger)
     return True
+
+
+async def fidelityAuthenticate(session, progress=None):
+    """Probe the cached session; NEVER log in automatically.
+
+    Fidelity's login answers an MFA challenge no headless browser can satisfy,
+    and a silent fall-through surfaces as an empty holdings list, which the
+    post-split sweep reads as a state to act on. Hand back the one command
+    that fixes it instead.
+    """
+    if progress:
+        progress("Checking Fidelity session...")
+    try:
+        ok, reason = await fidelityValidate()
+    except Exception as exc:
+        return False, f"Fidelity auth check failed: {exc}"
+    if ok is False:
+        return False, reason or "Fidelity session expired; run `./stockshotgun fidelity-login`"
+    return True, ""

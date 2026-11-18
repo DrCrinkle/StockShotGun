@@ -1112,3 +1112,19 @@ async def get_chase_session(session_manager):
         session_manager._initialized.add("chase")
 
     return session_manager.sessions.get("chase")
+
+
+async def chaseAuthenticate(session, progress=None):
+    """Log the session's browser client in now, so later calls reuse it."""
+    client = session.get("client")
+    if client is None:
+        return False, "Chase client not initialized"
+    if client._is_authenticated:
+        return True, ""
+    if progress:
+        progress("Authenticating Chase...")
+    try:
+        await client._ensure_authenticated()
+    except Exception as exc:
+        return False, f"Chase auth failed: {exc}"
+    return True, ""

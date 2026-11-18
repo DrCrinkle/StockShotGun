@@ -832,3 +832,15 @@ async def get_sofi_session(session_manager):
         session_manager._initialized.add("sofi")
 
     return session_manager.sessions.get("sofi")
+
+
+async def sofiAuthenticate(session, progress=None):
+    """Drive the login and keep the cookie jar. Completes unattended when the
+    OTP step can be answered from SOFI_TOTP."""
+    if progress:
+        progress("Authenticating SoFi...")
+    try:
+        cookies = await _sofi_get_cookies(session)
+    except Exception as exc:
+        return False, f"SoFi auth failed: {exc}"
+    return (True, "") if cookies else (False, "SoFi auth failed")

@@ -489,3 +489,9 @@ def broker_functions_map(
             entry["validate"] = _resolve(spec.validate)
         out[spec.name] = entry
     return out
+
+
+def resolve_authenticate(name: str) -> Optional[Callable[..., Awaitable[tuple[bool, str]]]]:
+    """Resolve a broker's interactive-auth hook, or ``None`` if it needs none."""
+    ref = _spec_or_raise(name).authenticate
+    return _resolve(ref) if ref else None

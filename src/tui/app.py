@@ -736,21 +736,21 @@ def run_tui():
         so it can be tested without urwid; this closure only selects, loops and
         renders.
         """
-        from brokers.session_manager import session_manager
         from tui.broker_auth import (
-            BROWSER_AUTH_BROKERS,
+            interactive_auth_brokers,
             FAILED,
             READY,
             authenticate_broker,
         )
 
         selected = current_order["selected_brokers"]
-        browser_brokers = [b for b in BROWSER_AUTH_BROKERS if b in selected]
+        auth_brokers = interactive_auth_brokers()
+        browser_brokers = [b for b in auth_brokers if b in selected]
 
         if not browser_brokers:
             response_box.add_response(
                 "No browser brokers selected. Select "
-                f"{', '.join(BROWSER_AUTH_BROKERS)} first.",
+                f"{', '.join(auth_brokers)} first.",
                 force_redraw=True,
             )
             return

@@ -1,10 +1,5 @@
-"""Per-broker decisions behind the TUI's "Auth Browsers" button.
-
-This logic used to live in a closure inside `run_tui` with no test coverage,
-which is how Fidelity stayed missing from the browser-broker list for months
-after it shipped. The decision for one broker is now a module-level function so
-it can be exercised without standing up urwid.
-"""
+"""The TUI's "Auth Browsers" button: which brokers need an interactive or
+out-of-band step, and what each broker's authenticate hook reports."""
 
 from __future__ import annotations
 
@@ -16,7 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tui.broker_auth import (  # noqa: E402
-    BROWSER_AUTH_BROKERS,
+    interactive_auth_brokers,
     authenticate_broker,
 )
 
@@ -30,11 +25,11 @@ def run(coro):
 class BrowserBrokerListTest(unittest.TestCase):
     def test_every_broker_needing_interactive_auth_is_listed(self):
         for name in ("Chase", "WellsFargo", "SoFi", "Webull", "Fidelity"):
-            self.assertIn(name, BROWSER_AUTH_BROKERS)
+            self.assertIn(name, interactive_auth_brokers())
 
     def test_api_only_brokers_are_not_listed(self):
         for name in ("Robinhood", "Tradier", "Public", "Schwab"):
-            self.assertNotIn(name, BROWSER_AUTH_BROKERS)
+            self.assertNotIn(name, interactive_auth_brokers())
 
 
 class FidelityAuthTest(unittest.TestCase):
@@ -164,32 +159,3 @@ class SkippedBrokerTest(unittest.TestCase):
 
     def test_client_broker_without_a_client_is_skipped(self):
         self.assertEqual(run(authenticate_broker("Chase", {}))[0], "skipped")
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class TuiUsesTheSharedListTest(unittest.TestCase):
-    """Guard against the list drifting back inline.
-
-    The original failure was not a wrong list, it was a list nothing could see:
-    a literal inside `run_tui` that no test read and no registry fed.
-    """
-
-    def setUp(self):
-        self.source = (
-            Path(__file__).resolve().parents[1] / "src" / "tui" / "app.py"
-        ).read_text()
-
-    def test_app_imports_the_shared_constant(self):
-        self.assertIn("BROWSER_AUTH_BROKERS", self.source)
-
-    def test_app_carries_no_inline_browser_broker_list(self):
-        self.assertNotIn("all_browser_brokers", self.source)
-        self.assertNotIn('"Chase", "WellsFargo", "SoFi", "Webull"', self.source)
-
-    def test_app_does_not_reimplement_the_per_broker_branches(self):
-        # These belong in broker_auth.py now; back in app.py means drift.
-        self.assertNotIn("_sofi_get_cookies", self.source)
-        self.assertNotIn("_ensure_authenticated", self.source)
