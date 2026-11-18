@@ -7,11 +7,12 @@ fills (2026-08-28).
 """
 
 import asyncio
-from datetime import datetime
+from datetime import date, datetime
 
-import pytest
 
-from cli.common import capture_rsa_trade, resolve_split_ratio
+from cli.common import capture_rsa_trade
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.service import RsaService
 
 
 def _run(coro):
@@ -119,47 +120,39 @@ def test_ledger_failure_does_not_hide_that_the_order_was_placed():
     assert any("placed but RSA ledger write failed" in m for m in messages)
 
 
-def test_engine_refusal_reason_is_surfaced():
-    engine = FakeEngine(result={"ok": False, "reason": "duplicate_open_trade"})
+def test_engine_refusal_is_surfaced():
+    # The engine refuses with an `error` message (record_rsa_trade's shape).
+    engine = FakeEngine(result={"ok": False, "error": "duplicate: open trade #3"})
     out, messages = _capture(engine)
     assert out["ok"] is False
-    assert any("duplicate_open_trade" in m for m in messages)
+    assert any("duplicate: open trade #3" in m for m in messages)
 
 
-def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
-    from rsa_domain.recap import AutomationRecapStore
+def test_an_unreadable_signal_store_is_reported_not_raised(tmp_path):
+    # The order is already placed: a store that cannot be opened must say so
+    # through respond, never raise, and never pass for "no split ratio".
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    engine = FakeEngine(store_path=str(blocker / "automation.sqlite3"))
+    out, messages = _capture(engine, split_ratio=None)
+    assert out is None
+    assert engine.calls == []
+    assert any("placed but RSA ledger write failed" in m for m in messages)
+    assert not any("no split ratio" in m for m in messages)
 
-    db = tmp_path / "automation.sqlite3"
+
+def _seed_buy(db, ticker, target, ratio, key):
     store = AutomationRecapStore(str(db))
     store.conn.execute(
         "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
         " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        ("ARTL", "09/02", "1:150", 1, "", "k-artl-1", "pending",
-         datetime.now().isoformat()),
+        (ticker, target, ratio, 1, "", key, "pending", datetime.now().isoformat()),
     )
     store.conn.commit()
     store.close()
 
-    ratio, target_date, signal_id = resolve_split_ratio("artl", str(db))
-    assert ratio == "1:150"
-    # MM/DD is normalised to ISO for record_rsa_trade's validator.
-    assert target_date is not None and target_date.endswith("-09-02")
-    assert isinstance(signal_id, int)
-
-    # And the capture path should use it without an explicit flag.
-    engine = FakeEngine(store_path=str(db))
-    out, _ = _capture(engine, split_ratio=None)
-    assert out["ok"] is True
-    assert engine.calls[0]["split_ratio"] == "1:150"
-    assert str(engine.calls[0]["expected_split_date"]).endswith("-09-02")
-
-
-def test_resolve_split_ratio_is_safe_when_there_is_no_store():
-    assert resolve_split_ratio("ARTL", "/nonexistent/path.sqlite3") == (None, None, None)
-
 
 def _seed_calendar(db, ticker, ratio, eff):
-    from rsa_domain.recap import AutomationRecapStore
     store = AutomationRecapStore(str(db))
     now = datetime.now().isoformat()
     store.conn.execute(
@@ -172,65 +165,68 @@ def _seed_calendar(db, ticker, ratio, eff):
     store.close()
 
 
+def _terms(db, ticker):
+    return RsaService(str(db)).split_terms(ticker, date.today())
+
+
+def test_split_ratio_resolves_from_a_pending_buy_signal(tmp_path):
+    db = tmp_path / "automation.sqlite3"
+    _seed_buy(db, "ARTL", "09/02", "1:150", "k-artl-1")
+
+    terms = _terms(db, "artl")
+    assert terms is not None
+    assert terms.ratio == "1:150"
+    # MM/DD is normalised to ISO for record_rsa_trade's validator.
+    assert terms.expected_split_date is not None
+    assert terms.expected_split_date.endswith("-09-02")
+    date.fromisoformat(terms.expected_split_date)
+    assert isinstance(terms.signal_id, int)
+
+    # And the capture path should use it without an explicit flag.
+    engine = FakeEngine(store_path=str(db))
+    out, _ = _capture(engine, split_ratio=None)
+    assert out["ok"] is True
+    assert engine.calls[0]["split_ratio"] == "1:150"
+    assert str(engine.calls[0]["expected_split_date"]).endswith("-09-02")
+    assert engine.calls[0]["signal_id"] == terms.signal_id
+
+
 def test_ratio_falls_back_to_a_calendar_signal(tmp_path):
     # KAPA was bought straight off a calendar scan with no buy_signal, so
     # buy_signals-only resolution silently found nothing (2026-08-28).
     db = tmp_path / "automation.sqlite3"
     _seed_calendar(db, "KAPA", "1:7", "2026-09-01")
-    ratio, eff, signal_id = resolve_split_ratio("kapa", str(db))
-    assert ratio == "1:7"
-    assert eff == "2026-09-01"
+    terms = _terms(db, "kapa")
+    assert terms is not None
+    assert (terms.ratio, terms.expected_split_date) == ("1:7", "2026-09-01")
     # rsa_trades.signal_id references buy_signals; a calendar id must not leak in.
-    assert signal_id is None
+    assert terms.signal_id is None
 
 
 def test_a_pending_buy_signal_wins_over_a_calendar_signal(tmp_path):
-    from rsa_domain.recap import AutomationRecapStore
     db = tmp_path / "automation.sqlite3"
     _seed_calendar(db, "KAPA", "1:7", "2026-09-01")
-    store = AutomationRecapStore(str(db))
-    store.conn.execute(
-        "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
-        " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        ("KAPA", "09/01", "1:8", 1, "", "k-kapa", "pending", datetime.now().isoformat()),
-    )
-    store.conn.commit()
-    store.close()
-    ratio, _, signal_id = resolve_split_ratio("KAPA", str(db))
-    assert ratio == "1:8"
-    assert isinstance(signal_id, int)
+    _seed_buy(db, "KAPA", "09/01", "1:8", "k-kapa")
+    terms = _terms(db, "KAPA")
+    assert terms is not None
+    assert terms.ratio == "1:8"
+    assert isinstance(terms.signal_id, int)
+
+
+def test_a_ratio_less_buy_signal_falls_through_to_the_calendar(tmp_path):
+    db = tmp_path / "automation.sqlite3"
+    _seed_calendar(db, "KAPA", "1:7", "2026-09-01")
+    _seed_buy(db, "KAPA", "09/01", None, "k-kapa")
+    terms = _terms(db, "KAPA")
+    assert terms is not None
+    assert (terms.ratio, terms.signal_id) == ("1:7", None)
 
 
 def test_dismissed_calendar_signals_are_ignored(tmp_path):
-    from rsa_domain.recap import AutomationRecapStore
     db = tmp_path / "automation.sqlite3"
     _seed_calendar(db, "ZZZZ", "1:9", "2026-09-01")
     store = AutomationRecapStore(str(db))
     store.conn.execute("UPDATE calendar_signals SET status='dismissed'")
     store.conn.commit()
     store.close()
-    assert resolve_split_ratio("ZZZZ", str(db)) == (None, None, None)
-
-
-# ------------------------------------------------------------------ MM/DD dates
-# The MM/DD -> ISO rule itself is tested in tests/test_rsa_dates.py.
-from datetime import date as _date
-
-
-def test_normalised_date_survives_the_full_resolution_path(tmp_path):
-    from rsa_domain.recap import AutomationRecapStore
-
-    db = tmp_path / "automation.sqlite3"
-    store = AutomationRecapStore(str(db))
-    store.conn.execute(
-        "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
-        " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        ("OMH", "08/28", "1:50", None, "", "k-omh", "pending",
-         datetime.now().isoformat()),
-    )
-    store.conn.commit()
-    store.close()
-
-    _ratio, target_date, _sid = resolve_split_ratio("OMH", str(db))
-    assert target_date is not None
-    _date.fromisoformat(target_date)  # must not raise — record_rsa_trade requires ISO
+    assert _terms(db, "ZZZZ") is None

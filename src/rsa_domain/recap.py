@@ -597,6 +597,34 @@ class AutomationRecapStore:
             if _is_due_buy_signal(row["created_at"], row["target_date"], today)
         ]
 
+    def split_terms(self, ticker: str) -> tuple[str, str | None, int | None] | None:
+        """`(ratio, split date as stored, buy_signal id)` for the newest staged
+        signal on `ticker`, or None.
+
+        The newest pending buy signal wins when it carries a ratio. Next is a
+        'new' calendar signal: a ticker can be bought straight off a scan
+        without being promoted. Its id is not returned, because
+        `rsa_trades.signal_id` refers to buy_signals.
+        """
+        key = ticker.strip().upper()
+        buy = self.conn.execute(
+            "SELECT id, ratio, target_date FROM buy_signals "
+            "WHERE UPPER(ticker) = ? AND status = 'pending' "
+            "ORDER BY id DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        if buy is not None and buy["ratio"]:
+            return buy["ratio"], buy["target_date"], buy["id"]
+        calendar = self.conn.execute(
+            "SELECT ratio, effective_date FROM calendar_signals "
+            "WHERE UPPER(ticker) = ? AND status = 'new' "
+            "ORDER BY id DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        if calendar is not None:
+            return calendar["ratio"], calendar["effective_date"], None
+        return None
+
     def get_pending_sell_triggers(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM pending_sell_triggers WHERE status = 'pending' ORDER BY id ASC"
