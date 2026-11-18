@@ -119,31 +119,27 @@ def test_timeout_is_skipped(engine: ExecutionEngine):
 
 
 def test_validations_run_concurrently(engine: ExecutionEngine):
-    # Two validators that each sleep; total wall time should be ~one sleep,
-    # not the sum, proving concurrency.
-    order_seen = []
+    # Each validator only returns once BOTH have started. Run one after the
+    # other, the first would wait out the timeout and be skipped.
+    async def run_both():
+        both_started = asyncio.Barrier(2)
 
-    async def slowish(name):
         async def fn(*a):
-            await asyncio.sleep(0.15)
-            order_seen.append(name)
+            await both_started.wait()
             return (True, "")
 
-        return fn
-
-    async def build_and_run():
-        vf = {"A": await slowish("A"), "B": await slowish("B")}
-        engine.validators = vf
+        engine.validators = {"A": fn, "B": fn}
         return await engine.validate_targets(
             selected_brokers=["A", "B"],
             action="buy",
             quantity=1,
             ticker="TSLA",
             price=None,
+            timeout=2.0,
         )
 
-    validated, skipped = asyncio.run(build_and_run())
-    assert set(validated) == {"A", "B"}
+    validated, skipped = asyncio.run(run_both())
+    assert validated == ["A", "B"]
     assert skipped == []
 
 
