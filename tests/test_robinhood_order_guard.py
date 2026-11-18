@@ -24,9 +24,13 @@ class FakeResponse:
 
 
 @pytest.fixture
-def guard(monkeypatch: pytest.MonkeyPatch):
+def sleeps() -> list[float]:
+    return []
+
+
+@pytest.fixture
+def guard(monkeypatch: pytest.MonkeyPatch, sleeps: list[float]):
     """Install the guard over a scripted request_post; returns the call log."""
-    sleeps: list[float] = []
     monkeypatch.setattr(robinhood.time, "sleep", sleeps.append)
     monkeypatch.setattr(robinhood, "_ORDER_POST_MIN_INTERVAL", 0.0)
     monkeypatch.setattr(orders, "_ssg_order_guard", False, raising=False)
@@ -42,32 +46,31 @@ def guard(monkeypatch: pytest.MonkeyPatch):
         robinhood._install_order_post_guard()
         return calls
 
-    install.sleeps = sleeps
     return install
 
 
 ACCEPTED = {"id": "ord-1", "state": "queued"}
 
 
-def test_429_is_retried_then_accepted(guard):
+def test_429_is_retried_then_accepted(guard, sleeps):
     calls = guard([FakeResponse(429, headers={"Retry-After": "7"}), FakeResponse(201, ACCEPTED)])
     assert orders.request_post("u", {"x": 1}, json=True) == ACCEPTED
     assert len(calls) == 2
     assert all(c["jsonify_data"] is False for c in calls)
-    assert guard.sleeps == [7.0]  # honored Retry-After
+    assert sleeps == [7.0]  # honored Retry-After
 
 
-def test_429_without_retry_after_backs_off_exponentially(guard):
+def test_429_without_retry_after_backs_off_exponentially(guard, sleeps):
     calls = guard([FakeResponse(429)] * 3 + [FakeResponse(201, ACCEPTED)])
     assert orders.request_post("u") == ACCEPTED
     assert len(calls) == 4
-    assert guard.sleeps == [5.0, 10.0, 20.0]
+    assert sleeps == [5.0, 10.0, 20.0]
 
 
 def test_persistent_429_returns_none_after_bounded_attempts(guard):
     calls = guard([FakeResponse(429)])
     assert orders.request_post("u") is None
-    assert len(calls) == robinhood._ORDER_RETRY_ATTEMPTS
+    assert len(calls) == 4
 
 
 @pytest.mark.parametrize("status", [500, 503])

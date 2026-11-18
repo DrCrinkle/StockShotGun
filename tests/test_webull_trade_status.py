@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
-from urllib.parse import quote
 
 from brokers import webull
 
@@ -17,70 +13,54 @@ from brokers import webull
 _ENV = {"WEBULL_APP_KEY": "us.testkey", "WEBULL_APP_SECRET": "testsecret"}
 
 
+class _FixedClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+
 class WebullSignatureTest(unittest.TestCase):
     """The signed request must match Webull's wire format exactly.
 
     Webull's published docs advertise HMAC-SHA1 with an MD5 body digest, but
     their SDK unconditionally overrides the signer to HMAC-SHA256 with a
-    SHA256 body digest, and the server only accepts the latter. This locks in
-    the format that actually authenticates.
+    SHA256 body digest, and the server only accepts the latter. The expected
+    signatures are known-answer vectors computed outside Python with openssl:
+    HMAC-SHA256 keyed by "testsecret&" over the percent-encoded string
+    "<uri>&host=api.webull.com&x-app-key=us.testkey&x-signature-algorithm=
+    HMAC-SHA256&x-signature-nonce=fixed-nonce&x-signature-version=1.0&
+    x-timestamp=2026-01-02T03:04:05Z", plus "&<SHA256(body) uppercase hex>"
+    when a body is sent.
     """
 
-    def _recompute(self, headers, uri, raw_body, query=None):
-        sign_params = {
-            k.lower(): v
-            for k, v in headers.items()
-            if k.lower()
-            in {
-                "x-app-key",
-                "x-timestamp",
-                "x-signature-version",
-                "x-signature-algorithm",
-                "x-signature-nonce",
-            }
-        }
-        sign_params["host"] = "api.webull.com"
-        for key, value in (query or {}).items():
-            sign_params[key] = str(value)
-        string_to_sign = uri + "&" + "&".join(
-            f"{k}={v}" for k, v in sorted(sign_params.items())
-        )
-        if raw_body is not None:
-            string_to_sign += (
-                "&" + hashlib.sha256(raw_body.encode()).hexdigest().upper()
-            )
-        return base64.b64encode(
-            hmac.new(
-                (_ENV["WEBULL_APP_SECRET"] + "&").encode(),
-                quote(string_to_sign, safe="").encode(),
-                hashlib.sha256,
-            ).digest()
-        ).decode()
+    def _sign(self, uri, **kwargs):
+        with mock.patch.dict("os.environ", _ENV, clear=False), mock.patch.object(
+            webull, "_nonce", lambda: "fixed-nonce"
+        ), mock.patch.object(webull, "datetime", _FixedClock):
+            return webull._sign(uri, **kwargs)
 
     def test_signature_uses_sha256_not_the_documented_sha1(self):
-        with mock.patch.dict("os.environ", _ENV, clear=False):
-            headers, raw_body = webull._sign("/openapi/account/list", query={})
+        headers, raw_body = self._sign("/openapi/account/list", query={})
 
         self.assertEqual(headers["x-signature-algorithm"], "HMAC-SHA256")
         self.assertEqual(headers["x-version"], "v2")
         self.assertIsNone(raw_body)
         self.assertEqual(
-            headers["x-signature"],
-            self._recompute(headers, "/openapi/account/list", None),
+            headers["x-signature"], "5y46GCWNPQNqFsswSR03tJrWoqWLeKgZledwAREzMaE="
         )
 
     def test_body_is_signed_exactly_as_transmitted(self):
         """The returned body string must be the one that was hashed."""
         body = {"account_id": "A1", "new_orders": [{"symbol": "TSLA"}]}
-        with mock.patch.dict("os.environ", _ENV, clear=False):
-            headers, raw_body = webull._sign("/openapi/trade/order/place", body=body)
+        headers, raw_body = self._sign("/openapi/trade/order/place", body=body)
 
         # Compact separators, no spaces — re-serializing with defaults would
         # change the bytes and invalidate the signature.
-        self.assertEqual(raw_body, json.dumps(body, separators=(",", ":")))
         self.assertEqual(
-            headers["x-signature"],
-            self._recompute(headers, "/openapi/trade/order/place", raw_body),
+            raw_body, '{"account_id":"A1","new_orders":[{"symbol":"TSLA"}]}'
+        )
+        self.assertEqual(
+            headers["x-signature"], "8QQ0RDkR9uhD4+q0LIYxR58KiyO4RwU213jSk4s98fI="
         )
 
     def test_missing_credentials_raise_rather_than_sign_blank(self):
