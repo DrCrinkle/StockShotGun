@@ -9,10 +9,8 @@ import uuid
 from brokers.browser_utils import BrowserBrokerClient, create_browser, headless_from_env, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
 from brokers.base import broker_event, format_qty
 
-# Chase API base
 _SVC = "https://secure.chase.com/svc/wr/dwm/secure/gateway/investments"
 
-# Holdings endpoints
 POSITIONS_URL = f"{_SVC}/servicing/inquiry-maintenance/digital-investment-positions/v2/positions"
 ACCOUNT_OPTIONS_URL = "https://secure.chase.com/svc/rr/accounts/secure/v2/portfolio/account/options/list2"
 
@@ -62,12 +60,10 @@ class ChaseClient(BrowserBrokerClient):
     async def _authenticate(self):
         """Authenticate with Chase using browser automation."""
         try:
-            # Start browser
             self._browser = await create_browser(
                 headless=self._headless, user_agent=None
             )
 
-            # Navigate directly to Chase login page
             self._page = await self._browser.get(
                 "https://secure.chase.com/web/auth/?fromOrigin=https://secure.chase.com"
             )
@@ -191,7 +187,6 @@ class ChaseClient(BrowserBrokerClient):
                 await username_input.send_keys(self._username)
                 await asyncio.sleep(0.5)
 
-            # Enter password
             if not use_js_login:
                 password_input = None
                 password_selectors = [
@@ -217,7 +212,6 @@ class ChaseClient(BrowserBrokerClient):
                 await password_input.send_keys(self._password)
                 await asyncio.sleep(0.5)
 
-            # Click sign in button
             if not use_js_login:
                 signin_button = None
                 signin_selectors = [
@@ -268,7 +262,6 @@ class ChaseClient(BrowserBrokerClient):
                 )
                 await asyncio.sleep(5)
 
-            # Check for 2FA or security verification
             current_url = await get_page_url(self._page)
             page_text = await self._page.evaluate("document.body?.innerText || ''")
 
@@ -277,7 +270,6 @@ class ChaseClient(BrowserBrokerClient):
                 f"Post-login page preview: {page_text[:300]}...", logger=logger
             )
 
-            # Check for 2FA - look at both URL and page content
             url_lower = current_url.lower()
             text_lower = page_text.lower()
             needs_verification = (
@@ -294,7 +286,6 @@ class ChaseClient(BrowserBrokerClient):
             )
 
             if needs_verification:
-                # Auto-select "Send a notification to my phone" and click Next
                 clicked_notify = await self._page.evaluate("""
                     (() => {
                         // Strategy 1: Click the radio input directly
@@ -341,7 +332,6 @@ class ChaseClient(BrowserBrokerClient):
                     )
                     await asyncio.sleep(2)
 
-                    # Click the "Next" button to confirm
                     clicked_next = await self._page.evaluate("""
                         (() => {
                             const btns = Array.from(document.querySelectorAll('button'));
@@ -360,13 +350,11 @@ class ChaseClient(BrowserBrokerClient):
 
                     await asyncio.sleep(3)
 
-                    # Log page state after clicking Next for debugging
                     post_next_text = await self._page.evaluate("document.body?.innerText || ''")
                     post_next_url = await get_page_url(self._page)
                     logger.debug("Post-Next URL: %s", post_next_url)
                     logger.debug("Post-Next page text: %s", post_next_text[:500])
 
-                    # Check if notification was actually sent (step 2 page)
                     step2_lower = post_next_text.lower()
                     if "we sent" in step2_lower or "check your" in step2_lower or "approve" in step2_lower:
                         broker_event("Push notification sent, waiting for approval...", logger=logger)
@@ -395,18 +383,13 @@ class ChaseClient(BrowserBrokerClient):
                 # for the dashboard/overview page or absence of verification page text.
                 async def _check_verification_done():
                     url = (await get_page_url(self._page)).lower()
-                    # If URL has moved to dashboard/overview, we're done
                     if "dashboard" in url or "overview" in url:
                         return True
-                    # If URL no longer has auth/verification markers, we're done
                     if "recognizeuser" not in url and "authenticate" not in url and "verification" not in url:
                         return True
-                    # Still on verification page — check page text for step 2 completion
                     text = (await self._page.evaluate("document.body?.innerText || ''") or "").lower()
-                    # Step 2 text means still waiting
                     if "we sent" in text or "check your" in text or "push notification" in text:
                         return False
-                    # Step 1 text means still stuck
                     if "send a notification" in text or "how should we" in text:
                         return False
                     # No verification text found — likely moved past it
@@ -415,14 +398,12 @@ class ChaseClient(BrowserBrokerClient):
                 if await poll_for_condition(_check_verification_done, timeout=120, interval=2):
                     broker_event("✓ Verification completed successfully", logger=logger)
 
-            # Wait for post-login processing page to complete
             async def _check_processing_done():
                 url = (await get_page_url(self._page)).lower()
                 return "processstatus" not in url
 
             await poll_for_condition(_check_processing_done, timeout=60, interval=2)
 
-            # Navigate to dashboard overview (shows investment account summaries)
             broker_event("Navigating to Chase dashboard...", logger=logger)
             await self._page.get(
                 "https://secure.chase.com/web/auth/dashboard#/dashboard/overview"
@@ -434,10 +415,8 @@ class ChaseClient(BrowserBrokerClient):
 
             await poll_for_condition(_check_dashboard_loaded, timeout=15, interval=1)
 
-            # Verify login success
             current_url = await get_page_url(self._page)
 
-            # Check if we're logged in
             if "logon" in current_url.lower() or "signin" in current_url.lower():
                 broker_event(
                     "✗ Chase login failed - still on login page",
@@ -478,7 +457,6 @@ class ChaseClient(BrowserBrokerClient):
         body_js = json.dumps(body) if body else "undefined"
         stash_key = f"__chaseApi_{uuid.uuid4().hex[:8]}"
 
-        # Fire the fetch and stash result on window
         fire_js = f"""
             (function() {{
                 window['{stash_key}'] = null;
@@ -512,7 +490,6 @@ class ChaseClient(BrowserBrokerClient):
 
         await self._page.evaluate(fire_js)
 
-        # Poll for the result
         async def _check_result():
             result = await self._page.evaluate(f"window['{stash_key}']")
             return result is not None
@@ -523,7 +500,6 @@ class ChaseClient(BrowserBrokerClient):
 
         result = await self._page.evaluate(f"window['{stash_key}']")
 
-        # Clean up
         await self._page.evaluate(f"delete window['{stash_key}']")
 
         return result
@@ -624,7 +600,6 @@ class ChaseClient(BrowserBrokerClient):
                 )
                 return holdings
 
-            # Parse equity positions
             for pos in api_response.get("positions", []):
                 try:
                     sec_detail = pos.get("securityIdDetail", {})
@@ -653,7 +628,6 @@ class ChaseClient(BrowserBrokerClient):
                     logger.debug("Error parsing position: %s", e)
                     continue
 
-            # Parse cash sweep positions
             cash_summary = api_response.get("cashSweepPositionSummary", {})
             for pos in cash_summary.get("positions", []):
                 try:
@@ -691,7 +665,8 @@ class ChaseClient(BrowserBrokerClient):
             ticker: Optional ticker symbol to filter holdings
 
         Returns:
-            Dictionary of account holdings or None if error
+            ``{account: [position, ...]}``; ``{}`` when nothing is held. Raises
+            ``RuntimeError`` when holdings cannot be read.
         """
         await self._ensure_authenticated()
 
@@ -708,7 +683,6 @@ class ChaseClient(BrowserBrokerClient):
             for account_id in account_ids:
                 holdings = await self._fetch_holdings_json(account_id)
 
-                # Filter by ticker if specified
                 if ticker:
                     holdings = [
                         h for h in holdings if h["symbol"].upper() == ticker.upper()
@@ -760,7 +734,6 @@ class ChaseClient(BrowserBrokerClient):
         await self._page.get(TRADE_ENTRY_URL)
         await asyncio.sleep(3)
 
-        # ── Step 1: Get quote (market price + eligibility flags) ─────────────
         quote_url = (
             f"{QUOTE_URL}?security-symbol-code={ticker.upper()}"
             f"&security-validate-indicator=true&dollar-based-trading-include-indicator=true"
@@ -838,7 +811,6 @@ class ChaseClient(BrowserBrokerClient):
                     )
                     continue
 
-                # Check for trade errors in validation response
                 val_errors = validation.get("tradeErrorMessages", [])
                 if val_errors:
                     broker_event(
@@ -854,7 +826,6 @@ class ChaseClient(BrowserBrokerClient):
                     broker_event(f"Warnings: {'; '.join(warnings)}", level="warning", logger=logger)
                 broker_event(f"Validated (FIX: {(fix_id or '')[:8]}...)", logger=logger)
 
-                # ── Step 3: Submit order ──────────────────────────────────────
                 submit_body_dict = {
                     "accountIdentifier": int(account_id),
                     "orderQuantity": int(qty),
@@ -881,7 +852,6 @@ class ChaseClient(BrowserBrokerClient):
                     )
                     continue
 
-                # Check for trade errors in submit response
                 submit_errors = order_result.get("tradeErrorMessages", [])
                 if submit_errors:
                     broker_event(
@@ -902,7 +872,6 @@ class ChaseClient(BrowserBrokerClient):
 
                 broker_event(f"Order submitted: {order_id}", logger=logger)
 
-                # ── Step 4: Poll status ───────────────────────────────────────
                 status_url = (
                     f"{ORDER_STATUS_URL}"
                     f"?account-identifier={account_id}&order-identifier={order_id}"

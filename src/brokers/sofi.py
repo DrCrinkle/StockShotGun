@@ -263,7 +263,6 @@ async def _sofi_authenticate(session_info):
     try:
         browser = await create_browser()
 
-        # Try to load existing cookies
         try:
             cookies_path = session_info["cookies_path"]
             await browser.cookies.load(cookies_path)
@@ -289,12 +288,10 @@ async def _sofi_authenticate(session_info):
         except Exception as exc:
             print(f"Warning: could not clear SoFi cookies before login: {exc}")
 
-        # Fresh login
         page = await browser.get("https://www.sofi.com/wealth/app")
         page.add_handler(cdp_network.ResponseReceivedExtraInfo, collector.handle_response_extra_info)
         await wait_for_ready_state(page)
 
-        # Check if already logged in
         current_url = await get_page_url(page)
         if current_url and "overview" in current_url:
             return await _collect_all_cookies(browser, page, collector)
@@ -604,7 +601,6 @@ async def sofiValidate(session, side, qty, ticker, price):
     Returns:
         (True, ""): Ticker is valid and tradeable
         (False, reason): Ticker not found
-        (None, ""): No credentials
     """
 
     try:
@@ -622,7 +618,6 @@ async def sofiTrade(session, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials (broker skipped)
     """
 
     try:

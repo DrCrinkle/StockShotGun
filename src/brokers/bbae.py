@@ -19,7 +19,6 @@ async def bbaeTrade(broker, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials supplied
     """
 
     success_count = 0
@@ -86,7 +85,6 @@ async def bbaeValidate(broker, side, qty, ticker, price):
     Returns:
         (True, ""): Order is valid
         (False, reason): Order would fail
-        (None, ""): No credentials
     """
 
     try:

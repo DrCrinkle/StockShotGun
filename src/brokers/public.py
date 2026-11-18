@@ -8,12 +8,10 @@ import uuid
 from brokers.base import http_client, retry_operation, format_qty
 
 
-# Token cache file location
 TOKEN_CACHE_FILE = settings.TOKENS_DIR / "public_token.json"
 
 # Token validity in minutes (24 hours)
 TOKEN_VALIDITY_MINUTES = 1440
-# Refresh token if it expires within this many minutes
 TOKEN_REFRESH_BUFFER_MINUTES = 5
 
 
@@ -26,15 +24,12 @@ def _load_cached_token():
                 access_token = data.get("access_token")
                 expires_at = data.get("expires_at")
 
-                # Check if token exists and is not expired (with buffer)
                 if access_token and expires_at:
                     current_time = time.time()
-                    # Refresh if expired or within buffer period
                     if current_time < (
                         expires_at - (TOKEN_REFRESH_BUFFER_MINUTES * 60)
                     ):
                         return access_token
-                    # Token expired or about to expire
                     return None
                 elif access_token:
                     # Legacy token without expiration - treat as invalid
@@ -48,7 +43,6 @@ def _save_token(access_token):
     """Save access token to cache file with expiration timestamp."""
     TOKEN_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
     try:
-        # Calculate expiration timestamp (current time + validity period)
         expires_at = time.time() + (TOKEN_VALIDITY_MINUTES * 60)
 
         with open(TOKEN_CACHE_FILE, "w") as f:
@@ -89,10 +83,8 @@ async def _refresh_token_if_needed(session):
     if not PUBLIC_API_SECRET:
         return None
 
-    # Check if token is expired
     cached_token = _load_cached_token()
     if not cached_token:
-        # Generate new token
         new_token = await _generate_access_token(PUBLIC_API_SECRET)
         if new_token:
             session["access_token"] = new_token
@@ -113,14 +105,12 @@ async def _get_accounts(access_token):
     try:
         response = await http_client.get(url, headers=headers)
 
-        # Handle token expiration (401 Unauthorized)
         if response.status_code == 401:
             raise Exception("Token expired or invalid")
 
         response.raise_for_status()
         data = response.json()
 
-        # Extract account IDs from response
         # Response format: {"accounts": [{"accountId": "...", ...}, ...]}
         accounts = data.get("accounts", [])
         account_ids = [acc.get("accountId") for acc in accounts if acc.get("accountId")]
@@ -150,16 +140,13 @@ async def publicTrade(session, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials (broker skipped)
     """
 
-    # Refresh token if needed before trading
     access_token = await _refresh_token_if_needed(session)
     if not access_token:
         print("Failed to refresh Public access token")
         return False
 
-    # Update session with potentially refreshed token
     session["access_token"] = access_token
     account_ids = session["account_ids"]
 
@@ -172,14 +159,12 @@ async def publicTrade(session, side, qty, ticker, price):
         "Content-Type": "application/json",
     }
 
-    # Prepare order payload according to Public.com API spec
     order_type = "MARKET" if price is None else "LIMIT"
     order_side = "BUY" if side.lower() == "buy" else "SELL"
 
     success_count = 0
     failure_count = 0
 
-    # Place order on each account with unique orderId per account
     for account_id in account_ids:
         # Generate unique orderId for each account to avoid deduplication conflicts
         order_id = str(uuid.uuid4())
@@ -193,22 +178,18 @@ async def publicTrade(session, side, qty, ticker, price):
             "expiration": {"timeInForce": "DAY"},
         }
 
-        # Add quantity or amount based on order type
         if isinstance(qty, (int, float)) and qty > 0:
             payload["quantity"] = format_qty(qty)
         else:
-            # If qty is not a valid number, skip this account
             print(f"Invalid quantity for {ticker}: {qty}")
             continue
 
-        # Add limit price for limit orders
         if price is not None:
             payload["limitPrice"] = str(price)
         try:
             url = f"https://api.public.com/userapigateway/trading/{account_id}/order"
             response = await http_client.post(url, headers=headers, json=payload)
 
-            # Handle token expiration - refresh and retry once
             if response.status_code == 401:
                 print(f"Token expired, refreshing and retrying order for {ticker}...")
                 new_token = await _refresh_token_if_needed(session)
@@ -244,19 +225,16 @@ async def publicTrade(session, side, qty, ticker, price):
             )
             failure_count += 1
 
-    # Return True if at least one account succeeded
     return success_count > 0
 
 
 async def publicGetHoldings(session, ticker=None):
     """Get holdings from Public across all accounts."""
 
-    # Refresh token if needed before fetching holdings
     access_token = await _refresh_token_if_needed(session)
     if not access_token:
         raise RuntimeError("Failed to refresh Public access token")
 
-    # Update session with potentially refreshed token
     session["access_token"] = access_token
     account_ids = session["account_ids"]
 
@@ -275,7 +253,6 @@ async def publicGetHoldings(session, ticker=None):
             url = f"https://api.public.com/userapigateway/trading/{account_id}/portfolio/v2"
             response = await http_client.get(url, headers=headers)
 
-            # Handle token expiration - refresh and retry once
             if response.status_code == 401:
                 print("Token expired, refreshing and retrying holdings fetch...")
                 new_token = await _refresh_token_if_needed(session)
@@ -290,20 +267,16 @@ async def publicGetHoldings(session, ticker=None):
             response.raise_for_status()
             data = response.json()
 
-            # Parse positions from response
             positions = data.get("positions", [])
             formatted_positions = []
 
             for position in positions:
-                # Extract position details
                 instrument = position.get("instrument", {})
                 symbol = instrument.get("symbol", "")
 
-                # Skip if filtering by ticker and doesn't match
                 if ticker and symbol.upper() != ticker.upper():
                     continue
 
-                # Extract values from API response structure
                 quantity = float(position.get("quantity", 0) or 0)
                 current_value = float(position.get("currentValue", 0) or 0)
 

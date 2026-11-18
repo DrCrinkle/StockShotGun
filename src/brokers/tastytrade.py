@@ -21,7 +21,6 @@ async def tastyTrade(session, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials supplied
     """
 
     success_count = 0
@@ -32,7 +31,6 @@ async def tastyTrade(session, side, qty, ticker, price):
         symbol = await Equity.get(session, ticker)
         action = OrderAction.BUY_TO_OPEN if side == "buy" else OrderAction.SELL_TO_CLOSE
 
-        # Build the order
         leg = symbol.build_leg(Decimal(qty), action)
         order_type = OrderType.LIMIT if price else OrderType.MARKET
         price_value = (
@@ -86,7 +84,6 @@ async def tastyValidate(session, side, qty, ticker, price):
     Returns:
         (True, ""): Order is valid
         (False, reason): Order would fail
-        (None, ""): No credentials
     """
 
     try:
@@ -131,7 +128,6 @@ async def tastyGetHoldings(session, ticker=None):
 
         formatted_positions = []
         for position in positions:
-            # Skip if filtering by ticker and doesn't match
             if ticker and position.symbol != ticker:
                 continue
 

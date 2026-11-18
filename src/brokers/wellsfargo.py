@@ -150,34 +150,27 @@ class WellsFargoClient(BrowserBrokerClient):
     async def _authenticate(self):
         """Authenticate with Wells Fargo using browser automation."""
         try:
-            # Start browser
             self._browser = await create_browser(headless=self._headless)
 
-            # Try restoring previous session from cookies
             if await self._try_restore_cookies():
                 return
 
-            # Navigate to Wells Fargo Advisors login
             self._page = await self._browser.get("https://www.wellsfargoadvisors.com/")
             page = self._page
             await wait_for_ready_state(page)
 
-            # Enter username
             username_input = await page.select("input[id=j_username]")
             await username_input.click()
             await username_input.clear_input()
             await username_input.send_keys(self._username)
 
-            # Enter password
             password_input = await page.select("input[id=j_password]")
             await password_input.send_keys(self._password)
 
-            # Click sign on button
             sign_on_button = await page.select(".button.button--login.button--signOn")
             await sign_on_button.click()
             broker_event("Waiting for login to process...", logger=logger)
 
-            # Wait and check multiple times for navigation
             login_verified = False
             needs_additional_verification = False
             current_url = page.url
@@ -211,7 +204,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     logger=logger,
                 )
 
-            # Check if we got an error (anti-bot check or CAPTCHA)
             if not login_verified and not needs_additional_verification:
                 broker_event(
                     "Login not completing - please check the browser window for CAPTCHA/puzzle and log in manually",
@@ -246,14 +238,11 @@ class WellsFargoClient(BrowserBrokerClient):
             current_url = await cast(Awaitable[str], get_page_url(page))
             page_title = await cast(Awaitable[str], get_page_title(page))
 
-            # Check if we're already on the overview/accounts page
             already_on_overview = _shows_overview(current_url, page_title)
 
             if "login" in current_url.lower() and not already_on_overview:
                 raise Exception(f"Wells Fargo login failed - still on login page: {current_url}")
 
-            # Navigate to accounts overview page to enable account discovery
-            # This ensures we have the accounts table available
             broker_event(
                 "Login successful! Loading account information...", logger=logger
             )
@@ -314,7 +303,6 @@ class WellsFargoClient(BrowserBrokerClient):
         """
         assert self._page is not None
         try:
-            # Ensure we're on the accounts overview page; if not, navigate there and wait
             current_url = await get_page_url(self._page)
 
             if "brokoverview" not in (current_url or "").lower():
@@ -328,7 +316,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 # Give the overview table a moment to populate after login
                 await asyncio.sleep(2)
 
-            # Poll for the accounts table to populate before parsing to capture all accounts
             account_rows = []
             for attempt in range(6):
                 raw_count = await self._page.evaluate(
@@ -345,14 +332,12 @@ class WellsFargoClient(BrowserBrokerClient):
 
                 await asyncio.sleep(2)
 
-            # Extract x parameter from URL
             x_param = await self._extract_x_param()
             broker_event(
                 f"Extracted x_param: {x_param[:50] if x_param else 'None'}...",
                 logger=logger,
             )
 
-            # If still no rows found, fall back to parsing whatever content is available
             if not account_rows:
                 html = await self._page.get_content()
                 tree = HTMLParser(html)
@@ -367,7 +352,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     continue
 
                 try:
-                    # Get account name from rowheader
                     name_elem = row.css_first('[role="rowheader"] .ellipsis')
                     account_name = (
                         name_elem.text(strip=True)
@@ -375,7 +359,6 @@ class WellsFargoClient(BrowserBrokerClient):
                         else f"Account {account_index}"
                     )
 
-                    # Get account number
                     number_elem = row.css_first("div:not(.ellipsis-container)")
                     account_number = ""
                     if number_elem:
@@ -383,12 +366,10 @@ class WellsFargoClient(BrowserBrokerClient):
                             "*", ""
                         )
 
-                    # Get balance from last td with data-sort-value
                     balance_cells = row.css("td[data-sort-value]")
                     balance = 0.0
                     if balance_cells:
                         balance_text = balance_cells[-1].text(strip=True)
-                        # Remove currency symbols and commas
                         balance_text = balance_text.replace("$", "").replace(",", "")
                         try:
                             balance = float(balance_text)
@@ -398,7 +379,7 @@ class WellsFargoClient(BrowserBrokerClient):
                     accounts.append(
                         {
                             "index": account_index,  # Use separate counter, not enumerate idx
-                            "data_p_account": account_attr,  # Store the actual attribute value too
+                            "data_p_account": account_attr,
                             "name": account_name,
                             "number": account_number,
                             "balance": balance,
@@ -427,7 +408,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     level="warning",
                     logger=logger,
                 )
-                # Fallback: return single account with index 0
                 accounts = [
                     {
                         "index": 0,
@@ -442,7 +422,6 @@ class WellsFargoClient(BrowserBrokerClient):
 
         except Exception as e:
             logger.error("Error discovering accounts: %s", e, exc_info=e)
-            # Fallback to single account
             x_param = await self._extract_x_param() if self._page else ""
             return [
                 {
@@ -459,7 +438,6 @@ class WellsFargoClient(BrowserBrokerClient):
         tree = HTMLParser(html)
         holdings = []
 
-        # Find holdings rows using exact selector: tbody > tr.level1
         rows = tree.css("tbody > tr.level1")
 
         for row in rows:
@@ -482,7 +460,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 )
                 name = name_elem.text(strip=True) if name_elem else "N/A"
 
-                # Quantity and Price: td.datanumeric cells
                 data_cells = row.css("td.datanumeric")
                 if len(data_cells) < 3:
                     continue
@@ -503,7 +480,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 current_value = quantity * price
                 cost_basis = None
 
-                # Only add if quantity > 0
                 if quantity > 0:
                     holdings.append(
                         {
@@ -548,12 +524,12 @@ class WellsFargoClient(BrowserBrokerClient):
             ticker: Optional ticker symbol to filter holdings
 
         Returns:
-            Dictionary of account holdings or None if error
+            ``{account: [position, ...]}``; ``{}`` when nothing is held. Raises
+            ``RuntimeError`` when holdings cannot be read.
         """
         await self._ensure_authenticated()
         assert self._page is not None
 
-        # Use cached accounts or discover them
         if self._accounts:
             accounts = self._accounts
             broker_event(f"Using {len(accounts)} cached Wells Fargo account(s)", logger=logger)
@@ -565,7 +541,6 @@ class WellsFargoClient(BrowserBrokerClient):
 
         all_holdings = {}
 
-        # Iterate through each account
         for account in accounts:
             account_name = account["name"]
             account_number = account["number"]
@@ -575,10 +550,8 @@ class WellsFargoClient(BrowserBrokerClient):
             broker_event(f"Fetching holdings for: {account_name}", logger=logger)
 
             try:
-                # Navigate to holdings page for this account
                 await self._goto_holdings(account_index, x_param)
 
-                # Check if we got an error page
                 page_content = await self._page.get_content()
                 page_content_lower = page_content.lower()
 
@@ -594,20 +567,16 @@ class WellsFargoClient(BrowserBrokerClient):
                 if any(marker in page_content_lower for marker in cloudflare_markers):
                     raise RuntimeError(f"Error page detected for {account_name}")
 
-                # Reuse previously fetched HTML
                 html = page_content
 
-                # Parse holdings
                 holdings = await self._parse_holdings_table(html)
 
-                # Filter by ticker if specified
                 if ticker:
                     holdings = [
                         h for h in holdings if h["symbol"].upper() == ticker.upper()
                     ]
 
                 if holdings:
-                    # Use account number or name as key
                     account_key = account_number if account_number else account_name
                     all_holdings[account_key] = holdings
                     broker_event(
@@ -627,7 +596,6 @@ class WellsFargoClient(BrowserBrokerClient):
         return all_holdings
 
     async def _trade_impl(self, side, qty, ticker, price):
-        # Save original price parameter (user-specified price, if any)
         user_specified_price = price
 
         await self._ensure_authenticated()
@@ -644,10 +612,8 @@ class WellsFargoClient(BrowserBrokerClient):
 
         success_count = 0
 
-        # Trade on all accounts
         for account in accounts:
             account_name = account["name"]
-            # Use data_p_account if available, otherwise fall back to index
             account_param = account.get("data_p_account", account["index"])
             x_param = account["x_param"]
 
@@ -657,7 +623,6 @@ class WellsFargoClient(BrowserBrokerClient):
             broker_event(f"Trading on: {account_name}", logger=logger)
 
             try:
-                # Navigate to trade page for this account WITH symbol pre-filled
                 await self._goto_trade_form(account_param, ticker, side, x_param)
 
                 await self._page.wait_for("body", timeout=10)
@@ -692,7 +657,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 except Exception:
                     pass
 
-                # Set buy/sell action
                 action_text = "Buy" if side == "buy" else "Sell"
                 try:
                     _raw = await self._page.evaluate(f"""
@@ -718,7 +682,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 except Exception as e:
                     logger.warning("Could not set BuySell: %s", e)
 
-                # Wait for quote to load
                 await asyncio.sleep(2)
                 try:
                     _raw_quote = await self._page.evaluate(
@@ -732,7 +695,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 except Exception as e:
                     logger.debug("Error checking quote: %s", e)
 
-                # Enter quantity
                 try:
                     _raw_qty = await self._page.evaluate(f"""
                         (function() {{
@@ -757,7 +719,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     logger.warning("Error setting quantity: %s", e)
                     continue
 
-                # Get last price from page for limit orders
                 if not price_for_account:
                     try:
                         _raw_price = await self._page.evaluate(
@@ -782,7 +743,6 @@ class WellsFargoClient(BrowserBrokerClient):
                         continue
                     logger.debug("Current stock price: $%s", price_for_account)
 
-                # Determine order type
                 use_limit_order = False
                 limit_reason = ""
 
@@ -815,7 +775,6 @@ class WellsFargoClient(BrowserBrokerClient):
 
                     await asyncio.sleep(0.5)
 
-                    # Calculate limit price
                     if user_specified_price:
                         adjusted_price = round(user_specified_price, 2)
                         logger.debug("Using user-specified price $%s", adjusted_price)
@@ -868,7 +827,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     except Exception as e:
                         logger.warning("Could not set order type: %s", e)
 
-                # Set time in force to Day
                 logger.debug("Setting time in force to DAY")
                 try:
                     _raw = await self._page.evaluate("""
@@ -891,7 +849,6 @@ class WellsFargoClient(BrowserBrokerClient):
 
                 await asyncio.sleep(1)
 
-                # Click continue button
                 logger.debug("Clicking continue button")
                 continue_button = await self._page.select(
                     "button[id=actionbtnContinue]", timeout=5
@@ -903,7 +860,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     logger.warning("Could not find continue button for %s", account_name)
                     continue
 
-                # Check for errors on preview page
                 try:
                     _raw_texts = await self._page.evaluate("document.body.textContent || ''")
                     error_texts = _raw_texts if isinstance(_raw_texts, str) else ""
@@ -932,7 +888,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 except Exception as ex:
                     logger.debug("Error checking for validation errors: %s", ex)
 
-                # Find confirm button
                 confirm_button = None
                 try:
                     confirm_button = await self._page.select(
@@ -966,7 +921,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     )
                     continue
 
-                # Check dry-run
                 dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
                 if dry_run:
                     broker_event(
@@ -976,12 +930,10 @@ class WellsFargoClient(BrowserBrokerClient):
                     success_count += 1
                     continue
 
-                # Submit order
                 logger.debug("Submitting order")
                 await confirm_button.click()
                 await wait_for_ready_state(self._page)
 
-                # Check for success
                 try:
                     _raw_page = await self._page.evaluate("(document.body && document.body.textContent) || ''")
                     page_text = _raw_page if isinstance(_raw_page, str) else ""
@@ -990,7 +942,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     final_url = await get_page_url(self._page)
                     is_success = _wellsfargo_trade_succeeded(page_text, final_url)
 
-                    # Log for debugging what's on the page
                     logger.debug(
                         "Success check for %s: url=%s, text_snippet=%s, is_success=%s",
                         account_name, final_url,
@@ -1011,7 +962,6 @@ class WellsFargoClient(BrowserBrokerClient):
                             level="warning",
                             logger=logger,
                         )
-                        # Log URL and text snippet to help diagnose
                         broker_event(f"  URL: {final_url}", level="warning", logger=logger)
                         text_preview = page_text_lower[:300] if page_text_lower else "(empty)"
                         broker_event(f"  Page text: {text_preview}", level="warning", logger=logger)
@@ -1052,7 +1002,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 )
                 continue
 
-        # Return True if at least one account succeeded, False if all failed
         return success_count > 0
 
 

@@ -10,10 +10,8 @@ async def tradierTrade(session, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials supplied
     """
 
-    # Extract token and cached account IDs
     token = session.get("token")
     account_ids = session.get("account_ids", [])
 
@@ -29,7 +27,6 @@ async def tradierTrade(session, side, qty, ticker, price):
         "Accept": "application/json",
     }
 
-    # Order placement
     order_type = "limit" if price else "market"
     price_data = {"price": f"{price}"} if price else {}
 
@@ -71,7 +68,6 @@ async def tradierValidate(session, side, qty, ticker, price):
     Returns:
         (True, ""): Ticker is valid and tradeable
         (False, reason): Ticker not found
-        (None, ""): No credentials
     """
 
     try:
@@ -109,7 +105,6 @@ async def tradierValidate(session, side, qty, ticker, price):
 async def tradierGetHoldings(session, ticker=None):
     """Get holdings from Tradier."""
 
-    # Extract token and cached account IDs
     token = session.get("token")
     account_ids = session.get("account_ids", [])
 
@@ -123,7 +118,6 @@ async def tradierGetHoldings(session, ticker=None):
 
     holdings_data = {}
 
-    # Get holdings for each account
     for account_id in account_ids:
         response = await http_client.get(
             f"https://api.tradier.com/v1/accounts/{account_id}/positions",
@@ -144,7 +138,6 @@ async def tradierGetHoldings(session, ticker=None):
                 continue
             positions = data.get("positions", {}).get("position", [])
         except (ValueError, AttributeError) as e:
-            # Handle JSON decode errors or unexpected response types
             print(
                 f"Error parsing Tradier response for account {account_id}: {e}. Response: {response.text[:200]}"
             )
@@ -159,11 +152,9 @@ async def tradierGetHoldings(session, ticker=None):
         if isinstance(positions, dict):
             positions = [positions]
 
-        # If ticker is specified, filter for that ticker only
         if ticker:
             positions = [pos for pos in positions if pos.get("symbol") == ticker]
 
-        # Get current quotes for all symbols (filter to non-None strings for join)
         symbols = [s for pos in positions if isinstance(s := pos.get("symbol"), str)]
         if symbols:
             quotes_response = await http_client.get(

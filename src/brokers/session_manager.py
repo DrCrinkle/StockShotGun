@@ -17,16 +17,11 @@ logger = logging.getLogger(__name__)
 class BrokerSessionManager:
     """Manages authentication sessions for all brokers to avoid repeated logins."""
 
-    # Broker identity + the per-broker `get_<x>_session` getter now live in
-    # `brokers.registry` (ADR 0004). Session getters are resolved lazily, so
-    # this manager no longer imports all broker modules at load time — a single
-    # broker's session can be initialized without importing the other twelve.
-
     def __init__(self):
         self.sessions = {}
         self._initialized = set()
-        self._session_locks = {}  # Prevent concurrent session creation for same broker
-        self._lock = threading.Lock()  # Thread-safe access to shared state
+        self._session_locks = {}
+        self._lock = threading.Lock()
 
     def _get_session_lock(self, broker_name: str) -> asyncio.Lock:
         """Get or create a lock for a specific broker to prevent concurrent initialization."""
@@ -54,9 +49,6 @@ class BrokerSessionManager:
         if key in self._initialized:
             return self.sessions.get(key)
 
-        # Resolve the broker's session getter lazily from the registry. This is
-        # where the broker module gets imported (on first use), not at manager
-        # import time.
         try:
             session_getter = registry.resolve_session_getter(broker_name)
         except (KeyError, AttributeError, ImportError) as e:
@@ -95,7 +87,6 @@ class BrokerSessionManager:
             f"🔐 Initializing sessions for selected brokers: {', '.join(broker_names)}"
         )
 
-        # Initialize only selected brokers using dynamic session getter
         tasks = []
         for broker_name in broker_names:
             if registry.get(broker_name) is not None:
@@ -109,7 +100,6 @@ class BrokerSessionManager:
                 if isinstance(result, interaction.InteractionRequired):
                     raise result
 
-        # Report which sessions are now active
         active_sessions = []
         for broker_name in broker_names:
             session_key = registry.BROKERS[broker_name].session_key
@@ -131,14 +121,13 @@ class BrokerSessionManager:
 
     def cleanup(self):
         """Clean up broker sessions (safe to call multiple times)."""
-        # Clear session references - http_client stays open for reuse
+        # http_client stays open for reuse
         with self._lock:
             self.sessions.clear()
             self._initialized.clear()
 
     async def shutdown(self):
         """Shutdown browser clients and close HTTP client (call only on application exit)."""
-        # Close any browser-based broker clients
         with self._lock:
             session_items = list(self.sessions.items())
 
@@ -165,9 +154,7 @@ class BrokerSessionManager:
             logger.warning("Error closing shared HTTP client", exc_info=e)
             print(f"Warning: Error closing HTTP client: {e}")
 
-        # Also clear sessions
         self.cleanup()
 
 
-# Global session manager instance
 session_manager = BrokerSessionManager()

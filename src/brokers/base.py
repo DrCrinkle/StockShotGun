@@ -1,7 +1,7 @@
 """
 Base infrastructure for broker integrations.
 
-This module contains shared utilities, session management, and configuration
+Shared HTTP client, rate limiter, response cache, retry and quantity helpers
 used across all broker implementations.
 
 Free-threaded Python 3.14 Compatibility:
@@ -19,7 +19,6 @@ from typing import Optional, Any
 from brokers.registry import BROKERS as _REGISTRY
 
 
-# Global HTTP client with connection pooling
 http_client = httpx.AsyncClient(
     timeout=30.0,
     limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
@@ -56,14 +55,12 @@ class RateLimiter:
             else:
                 wait_time = 0
 
-            # Update the last call time before releasing lock
             self.last_call_time[broker_name] = current_time + wait_time
 
         if wait_time > 0:
             await asyncio.sleep(wait_time)
 
 
-# Global rate limiter
 rate_limiter = RateLimiter()
 
 
@@ -109,9 +106,8 @@ class APICache:
                 return None
             value, timestamp = entry
             if time.time() - timestamp < self.ttl:
-                self._cache.move_to_end(key)  # mark as most-recently-used
+                self._cache.move_to_end(key)
                 return value
-            # Expired, remove
             del self._cache[key]
             return None
 
@@ -122,10 +118,9 @@ class APICache:
                 self._cache.move_to_end(key)
             self._cache[key] = (value, time.time())
             if len(self._cache) > self.max_size:
-                self._cache.popitem(last=False)  # evict least-recently-used
+                self._cache.popitem(last=False)
 
 
-# Global API cache
 api_cache = APICache()
 
 
@@ -139,7 +134,7 @@ async def retry_operation(operation, max_attempts=RETRY_ATTEMPTS, delay=RETRY_DE
         except Exception as e:
             last_exception = e
             if attempt < max_attempts - 1:
-                await asyncio.sleep(delay * (2**attempt))  # Exponential backoff
+                await asyncio.sleep(delay * (2**attempt))
             continue
 
     if last_exception:

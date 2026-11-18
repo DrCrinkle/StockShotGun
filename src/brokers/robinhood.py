@@ -186,7 +186,6 @@ async def robinValidate(session, side, qty, ticker, price):
     Returns:
         (True, ""): Ticker is valid and tradeable
         (False, reason): Ticker not found
-        (None, ""): No credentials
     """
 
     try:
@@ -202,21 +201,13 @@ async def robinTrade(session, side, qty, ticker, price, account_id=None):
     """Execute a trade on Robinhood.
 
     Args:
-        account_id: when given (the engine's account-scoped dispatch path),
-            place exactly ONE order for that account and return that single
-            call's result. When None, fall back to the historical blind
-            behaviour of fanning out over every account on the login.
-
-            The `None` default is load-bearing: adding this parameter changes
-            nothing until the spec's `multi_account` + `account_scoped_trade`
-            flags flip, because `place_at_broker` only passes `account_id`
-            for a spec that declares `account_scoped_trade=True`
-            (`specs/account-scoped-brokers.md`, step 1 of 3).
+        account_id: when given (the engine's account-scoped dispatch), place
+            exactly ONE order for that account and return that single call's
+            result. When None, fan out over every account on the login.
 
     Returns:
         True: Trade executed successfully on at least one targeted account
         False: Trade failed on all targeted accounts
-        None: No credentials (broker skipped)
     """
 
     all_accounts = await _get_robinhood_accounts()
@@ -272,7 +263,6 @@ async def robinTrade(session, side, qty, ticker, price, account_id=None):
     task_results = await asyncio.gather(*order_tasks, return_exceptions=True)
     success_count = sum(result is True for result in task_results)
 
-    # Return True if at least one account succeeded
     return success_count > 0
 
 

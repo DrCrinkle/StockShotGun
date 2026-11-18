@@ -19,7 +19,6 @@ async def schwabTrade(c, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials supplied
     """
 
     success_count = 0
@@ -43,7 +42,6 @@ async def schwabTrade(c, side, qty, ticker, price):
         for account in accounts.json():
             account_hash = account["hashValue"]
             try:
-                # Limit orders take (ticker, qty, price); market orders take (ticker, qty)
                 order_spec = (
                     order_function(ticker, qty, price)  # type: ignore[call-arg]
                     if price
@@ -84,7 +82,6 @@ async def schwabValidate(c, side, qty, ticker, price):
     Returns:
         (True, ""): Order is valid
         (False, reason): Order would fail
-        (None, ""): No credentials
     """
 
     try:
@@ -108,7 +105,6 @@ async def schwabValidate(c, side, qty, ticker, price):
         if not order_function:
             return (False, "Invalid side/price combination")
 
-        # Limit orders take (ticker, qty, price); market orders take (ticker, qty)
         order_spec = (
             order_function(ticker, qty, price)  # type: ignore[call-arg]
             if price
@@ -153,7 +149,6 @@ async def schwabGetHoldings(c, ticker=None):
             )
             continue
 
-        # Update parsing logic based on the data structure
         positions_data = positions_response.json()
         securities_account = positions_data.get("securitiesAccount", {})
         positions = securities_account.get("positions", [])

@@ -14,7 +14,6 @@ async def firstradeTrade(ft_ss, side, qty, ticker, price):
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials (broker skipped)
     """
 
     ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
@@ -102,7 +101,6 @@ async def firstradeTrade(ft_ss, side, qty, ticker, price):
             )
             failure_count += 1
 
-    # Return True if at least one account succeeded
     return success_count > 0
 
 
@@ -112,7 +110,6 @@ async def firstradeValidate(ft_ss, side, qty, ticker, price):
     Returns:
         (True, ""): Order is valid
         (False, reason): Order would fail
-        (None, ""): No credentials
     """
 
     try:
@@ -143,7 +140,6 @@ async def firstradeValidate(ft_ss, side, qty, ticker, price):
             dry_run=True,
         )
 
-        # Check for error responses
         if isinstance(order_conf, dict):
             if order_conf.get("error"):
                 msg = order_conf["error"]

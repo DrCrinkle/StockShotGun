@@ -9,12 +9,10 @@ broker SDKs: trade/holdings/validate/session-getter references are stored as
 Two properties fall out of that:
 
 * A single-broker process (the agentic generic entrypoint
-  ``python -m agentic.broker <name>``) can resolve only its own broker instead
-  of importing all thirteen — the per-broker isolation ADR 0003 promised.
-* It sidesteps the ``base.py`` <-> broker-module circular import that the old
-  five-registry duplication existed to dodge: the registry never imports the
-  broker modules at module load, so it can live alongside ``BrokerConfig``
-  without a cycle.
+  ``python -m agentic.broker <name>``) resolves only its own broker instead
+  of importing all thirteen.
+* The registry never imports the broker modules at module load, so it can live
+  alongside ``BrokerConfig`` without a ``base.py`` <-> broker-module cycle.
 
 Every other broker enumeration in the codebase (``BrokerConfig``, the session
 manager, the TUI broker map, the agentic router's spec loader) derives from
@@ -68,35 +66,19 @@ class BrokerSpec:
     health: Optional[str] = None
     requires_mfa: bool = False
     supports_fractional: bool = False
-    # True only for brokers whose TRADE FN can place on one specific account
-    # per leg AND whose session payload exposes real per-account ids for
-    # fan-out. The execution layer maps this flag to the
-    # session_manager_accounts discovery closure (one leg per account_id);
-    # everyone else fans out a single "primary" leg. Pair this with
-    # `account_scoped_trade=True` (below) — a trade fn that is still
-    # account-blind (`TradeFn(side, qty, ticker, price)`, no account
-    # parameter) must NOT be paired with `multi_account=True`: per-account
-    # legs on an account-blind fn multiply orders (N accounts -> N legs x
-    # internal fan-out = N^2 live orders; final-review C1). Fennel is the
-    # first (and, today, only) broker with both flags True — see its entry
-    # below. Kept as a flag so this module imports no execution internals.
+    # True only for brokers whose trade fn can place on one specific account
+    # per leg AND whose session payload exposes real per-account ids. The
+    # execution layer maps it to per-account leg discovery; everyone else fans
+    # out a single "primary" leg. Always pair it with `account_scoped_trade=True`:
+    # per-account legs against a trade fn that still fans out internally place
+    # N accounts x N legs = N^2 live orders.
     multi_account: bool = False
-    # True only when the resolved TRADE FN accepts an `account_id: str`
-    # keyword arg and, when given one, places exactly ONE order for that
-    # account (no internal fan-out over other accounts). The execution
-    # layer (`execution/in_process.py:place_at_broker`) passes
-    # `account_id=<leg's account>` to the trade fn ONLY when this flag is
-    # True — every other (blind) trade fn is still called
-    # `trade_fn(side, qty, ticker, price)` with no account kwarg, so
-    # flipping this on for a broker whose trade fn doesn't accept the kwarg
-    # is a hard TypeError at dispatch time, not a silent double-buy. A real
-    # (non-"primary") account-id leg on a spec with this flag False fails
-    # loudly instead of dispatching blind
-    # (`reason="account_scoped_dispatch_unsupported"`). Fennel completed
-    # this migration (ADR 0006 completion, P1 fix) — its trade fn now takes
-    # an optional `account_id` kwarg and places a single order per call when
-    # given one. Every other broker's trade fn remains account-blind, so
-    # this stays False for all of them until they migrate the same way.
+    # True only when the trade fn accepts an `account_id: str` keyword and,
+    # when given one, places exactly ONE order for that account (no internal
+    # fan-out). `place_at_broker` passes `account_id` only when this is True, so
+    # setting it for a trade fn without the kwarg is a TypeError at dispatch,
+    # not a silent double-buy. A real (non-"primary") account-id leg on a spec
+    # with this False fails loudly (`reason="account_scoped_dispatch_unsupported"`).
     account_scoped_trade: bool = False
     enabled: bool = True
     notes: str = ""
@@ -113,9 +95,8 @@ class BrokerSpec:
         return [v for v in self.env_vars if not getenv(v)]
 
 
-# Canonical broker order — matches the historical order across the old
-# registries (BrokerConfig.BROKERS, ALL_BROKER_SUBPACKAGES). Insertion order is
-# preserved by dict, so this list defines the order the router fans out in.
+# Canonical broker order. Dict insertion order carries it, so this tuple is the
+# order the router fans out in.
 _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Robinhood",
@@ -131,18 +112,12 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.robinhood:get_robinhood_session",
         rate_limit=5,  # conservative
         requires_mfa=True,
-        # Step 3 of specs/account-scoped-brokers.md -- THE SWITCH. Both flags
-        # flip together, never singly: `multi_account=True` alone against an
-        # account-blind trade fn would place N accounts x N legs = N**2 live
-        # orders (final-review C1). Preconditions met 2026-09-03:
-        #   step 1 -- `robinTrade` takes `account_id` and places exactly one
-        #             order for it, refusing an id absent from the login
-        #             rather than falling back to a blind fan-out;
-        #   step 2 -- `get_robinhood_session` publishes real `account_ids`
-        #             (was the bare bool `True`, which failed
-        #             `session_manager_accounts`' isinstance(dict) guard and
-        #             silently degraded to the "primary" placeholder).
-        # Revert by deleting these two lines.
+        # Both flags flip together, never singly: `multi_account=True` alone
+        # against a trade fn that fans out internally places N^2 live orders.
+        # `robinTrade` takes `account_id`, places exactly one order for it and
+        # refuses an id absent from the login; `get_robinhood_session` publishes
+        # real `account_ids` (a bare bool fails `session_manager_accounts`'
+        # isinstance(dict) guard and degrades to the "primary" placeholder).
         multi_account=True,
         account_scoped_trade=True,
         notes="Username/password + MFA; account-scoped dispatch (ADR 0007)",
@@ -213,20 +188,9 @@ _SPECS: tuple[BrokerSpec, ...] = (
         holdings="brokers.fennel:fennelGetHoldings",
         session_getter="brokers.fennel:get_fennel_session",
         rate_limit=10,
-        # ADR 0006 completion (P1 fix): `fennelTrade` now accepts an
-        # optional `account_id` kwarg (`brokers/fennel.py`) and, when given
-        # one, places exactly ONE order for that account instead of looping
-        # over every session account_id. That closes the enforcement-
-        # accounting gap where `propose_order` gated ONE "primary" leg while
-        # the broker call placed N live orders (N = account count) — every
-        # safety number (estimate, per-order/daily limits, audit) was
-        # understated by N. `multi_account=True` now drives real per-account
-        # leg discovery (`make_session_accounts_fn`) and
-        # `account_scoped_trade=True` tells `place_at_broker` to dispatch
-        # each leg with its own `account_id` — one gated leg per live order,
-        # 1:1. (Previously pinned `multi_account=False` + internal fan-out
-        # as a stopgap; that shape is retired — see
-        # `test_multi_account_discovery.py`'s superseded golden.)
+        # `fennelTrade` takes an optional `account_id` and, when given one,
+        # places exactly ONE order for that account, so each leg is one gated,
+        # audited live order.
         multi_account=True,
         account_scoped_trade=True,
         notes="Personal access token",
@@ -342,19 +306,13 @@ _SPECS: tuple[BrokerSpec, ...] = (
         health="brokers.fidelity:fidelityHealth",
         requires_mfa=True,  # login only, not per-order
         supports_fractional=True,  # metadata only; RSA buys 1 whole share
-        # DELIBERATE v1 CHOICE, not an oversight
-        # (`specs/fidelity-broker-integration.md` -> "Registry entry (ADR
-        # 0004)"): Fidelity IS a genuine multi-account broker at the order
-        # layer — `placeOrder` carries a per-request `acctNum`, so one order
-        # targets exactly one account — and `multi_account=True` +
-        # `account_scoped_trade=True` is the correct end state. But the
-        # holdings read takes every account in ONE body and `fidelityTrade`
-        # is account-blind in the registry's terms (no `account_id` kwarg),
-        # so the two flags must migrate together, exactly as Fennel's did.
-        # Flipping only `multi_account` on an account-blind trade fn is the
-        # documented N^2 live-order hazard described on those fields above.
-        # Both stay False until the trade fn takes an `account_id` kwarg and
-        # places a single order per call.
+        # Deliberately False: Fidelity is a genuine multi-account broker at the
+        # order layer (`placeOrder` carries a per-request `acctNum`), but the
+        # holdings read takes every account in ONE body and `fidelityTrade` has
+        # no `account_id` kwarg. Both flags stay False until it takes one and
+        # places a single order per call; flipping only `multi_account` is the
+        # N^2 live-order hazard described on those fields above
+        # (`specs/fidelity-broker-integration.md`).
         multi_account=False,
         account_scoped_trade=False,
         notes=(

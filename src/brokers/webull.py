@@ -1,10 +1,7 @@
 """Webull OpenAPI broker integration (official signed-key API).
 
-This replaced the legacy tedchou12 fork, which drove Webull with credentials
-scraped from a browser extension. It speaks the REST API directly over the
-shared ``http_client`` and takes no new dependency: Webull's own SDK claims
-the top-level ``webull`` package, exactly as the retired fork did, so the two
-could never coexist in one virtualenv anyway.
+It speaks the REST API directly over the shared ``http_client`` and takes no
+dependency on Webull's own SDK, which claims the top-level ``webull`` package.
 
 Auth is a two-part scheme, per login:
 

@@ -11,11 +11,8 @@ API_BASE = "https://api.fennel.com"
 async def _fennel_submit_order(access_token, account_id, side, qty, ticker, price):
     """POST one order to `/order/create` for exactly ONE Fennel account_id.
 
-    The single SDK call shared by both the account-scoped path
-    (`fennelTrade(..., account_id=...)`) and the legacy blind loop below —
-    same headers, same enum mapping, same endpoint. Never raises; returns
-    True/False so callers can tally success without duplicating
-    error-handling.
+    Shared by the account-scoped path and the fan-out loop in `fennelTrade`.
+    Never raises; returns True/False so callers can tally success.
     """
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -23,11 +20,10 @@ async def _fennel_submit_order(access_token, account_id, side, qty, ticker, pric
         "Content-Type": "application/json",
     }
 
-    # Map side and type to API enums
     # side: 1=BUY, 2=SELL
     # order_type: 1=MARKET, 2=LIMIT
     side_enum = 1 if side.lower() == "buy" else 2
-    order_type = 1 if not price else 2  # Market if no price, Limit if price given
+    order_type = 1 if not price else 2
 
     order_data = {
         "account_id": account_id,
@@ -74,39 +70,25 @@ async def fennelTrade(fennel_session, side, qty, ticker, price, account_id=None)
     """Execute a trade on Fennel using official API.
 
     Args:
-        account_id: when given (the engine's account-scoped dispatch path —
-            see `brokers/registry.py`'s Fennel `BrokerSpec.account_scoped_trade`
-            and `execution/in_process.py:place_at_broker`), places exactly
-            ONE order for that account and returns a bool for that single
-            call. No internal loop runs in this branch.
-
-            When omitted (`None`), falls back to the legacy blind behavior:
-            fans out over every account_id cached in the session. Nothing in
-            this codebase calls `fennelTrade` this way anymore — the
-            registry now marks Fennel `account_scoped_trade=True`, so
-            `place_at_broker` always supplies `account_id` — but the branch
-            is kept for any direct/legacy caller so it still behaves as
-            documented rather than raising.
+        account_id: when given (the engine's account-scoped dispatch, see
+            `BrokerSpec.account_scoped_trade`), places exactly ONE order for
+            that account. When omitted, fans out over every account_id cached
+            in the session.
 
     Returns:
-        True: Trade executed successfully (on the given account, or on at
-            least one account in the legacy fan-out)
-        False: Trade failed (on the given account, or on every account in
-            the legacy fan-out)
-        None: No credentials (broker skipped)
+        True: the order was placed (on the given account, or on at least one
+            account in the fan-out)
+        False: the order failed (on the given account, or on every account in
+            the fan-out)
     """
 
     access_token = fennel_session["access_token"]
 
     if account_id is not None:
-        # Account-scoped dispatch: one call, one account, one live order.
-        # The old internal loop below never runs on this path.
         return await _fennel_submit_order(
             access_token, account_id, side, qty, ticker, price
         )
 
-    # Legacy blind path — no account_id supplied. Fans out internally over
-    # every session account, same as before ADR 0006 completion.
     account_ids = fennel_session["account_ids"]
 
     success_count = 0
@@ -119,7 +101,6 @@ async def fennelTrade(fennel_session, side, qty, ticker, price, account_id=None)
         else:
             failure_count += 1
 
-    # Return True if at least one account succeeded
     return success_count > 0
 
 
@@ -139,7 +120,6 @@ async def fennelGetHoldings(fennel_session, ticker=None):
         holdings_data = {}
 
         for account_id in account_ids:
-            # Get positions for this account
             response = await http_client.post(
                 f"{API_BASE}/portfolio/positions",
                 headers=headers,

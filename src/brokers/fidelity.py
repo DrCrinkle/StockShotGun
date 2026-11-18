@@ -1038,7 +1038,7 @@ class FidelityClient:
         return data if isinstance(data, dict) else None
 
     async def validate(self, ticker: Optional[str] = None) -> tuple[Optional[bool], str]:
-        """Pre-flight check. ``(True, "")`` / ``(False, reason)`` / ``(None, "")``.
+        """Pre-flight check. ``(True, "")`` / ``(False, reason)``.
 
         With a ticker: confirm Fidelity quotes it. Without one: confirm the
         cached session still authenticates, which is the only meaningful
