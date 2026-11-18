@@ -61,7 +61,7 @@ def test_execute_works_on_fresh_router_with_no_in_memory_state(tmp_path: Path):
     executor = _router(core, log_b)
     result = asyncio.run(
         executor.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
 
     assert result["success_count"] == 2
     assert result["failure_count"] == 0
@@ -87,7 +87,7 @@ def test_execute_dry_run_mismatch_is_rejected(tmp_path: Path):
     )
     result = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     assert result["rejected"] is True
     assert result["reason"] == "dry_run_mismatch"
     assert log == []  # never reached the broker

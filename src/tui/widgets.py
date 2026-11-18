@@ -36,11 +36,9 @@ class ResponseBox(urwid.WidgetWrap):
         super().__init__(self.pile)
 
     def set_loop(self, loop):
-        """Set the urwid main loop for triggering redraws."""
         self._loop = loop
 
     def _detect_style(self, message):
-        """Detect message style from content."""
         if not message:
             return None
         for marker in ("✅", "✓", "Success", "successfully", "Bought", "Sold"):
@@ -58,7 +56,6 @@ class ResponseBox(urwid.WidgetWrap):
         return None
 
     def add_separator(self, label=""):
-        """Add a visual separator line."""
         sep = f"── {label} ──" if label else "─" * 40
         text_widget = urwid.Text(("log_separator", sep))
         self.walker.append(text_widget)
@@ -93,13 +90,11 @@ class ResponseBox(urwid.WidgetWrap):
             self._loop.draw_screen()
 
     def clear(self):
-        """Clear all responses."""
         self.walker.clear()
         self.responses.clear()
         self.add_response("Response log cleared.")
 
     def _copy_to_clipboard(self, text):
-        """Copy text to system clipboard."""
         for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
             try:
                 subprocess.run(cmd, input=text.encode(), check=True, timeout=2)
@@ -109,7 +104,6 @@ class ResponseBox(urwid.WidgetWrap):
         return False
 
     def copy_line(self):
-        """Copy the currently focused line to clipboard."""
         if not self.walker:
             return False
         try:
@@ -124,7 +118,6 @@ class ResponseBox(urwid.WidgetWrap):
         return False
 
     def copy_all(self):
-        """Copy entire log to clipboard."""
         if not self.responses:
             return False
         text = "\n".join(self.responses)

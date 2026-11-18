@@ -1,10 +1,12 @@
 """In-process broker runtime.
 
 Each broker is described by a `BrokerMCPSpec` (built from the registry's pure-data
-`BrokerSpec`). `InProcessBroker` wraps the broker's `brokers.<broker>.{Trade,
-GetHoldings}` functions with: (a) per-broker rate limiting, (b) enforcement-leg
-validation (intent-binding + token check), (c) per-broker circuit-breaker
-success/failure recording, (d) audit-log emission via EnforcementCore.
+`BrokerSpec`). `InProcessBroker` wraps the broker's registry-resolved trade and
+holdings functions (which already carry the session lookup and the broker's
+one rate-limit slot, `brokers.registry`) with: (a) enforcement-leg validation
+(intent-binding + token check), (b) per-broker circuit-breaker success/failure
+recording, (c) audit-log emission via EnforcementCore, (d) credential
+stripping on every holdings read.
 
 Defense in depth: the engine has already called `EnforcementCore.propose_order`
 and minted a token. `InProcessBroker` receives that token and re-validates it via
@@ -21,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from brokers import registry
+from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
 from enforcement import (
     BrokerAccount,
     EnforcementCore,
@@ -30,6 +33,7 @@ from enforcement import (
 )
 from enforcement.limits import leg_usd
 from execution.ports import PlaceResult
+from execution.redaction import strip_credentials
 from execution.telemetry import logged_tool
 
 # Blind shape: (side, qty, ticker, price), the contract every trade fn satisfies.
@@ -45,66 +49,38 @@ ListAccountsFn = Callable[[], Awaitable[list[str]]]
 class AccountDiscoveryError(RuntimeError):
     """A multi-account broker produced no real account ids.
 
-    `session_manager_accounts` falls back to `["primary"]` whenever a session
-    has no `account_ids` field. For an account-blind broker that placeholder is
-    correct. For one whose spec claims `multi_account=True` it means the session
-    initializer never published real ids, and continuing would dispatch a leg
-    addressed to "primary" that `place_at_broker` then rejects as
+    `session_manager_accounts` falls back to the blind placeholder whenever a
+    session has no `account_ids` field. For an account-blind broker that
+    placeholder is correct. For one whose spec claims `multi_account=True` it
+    means the session initializer never published real ids, and continuing
+    would dispatch a placeholder leg that `place_at_broker` then rejects as
     `account_scoped_dispatch_unsupported`, a message that blames the trade fn
     rather than the session. Fail here instead, where the cause is visible.
     """
 
 
 async def _default_single_account() -> list[str]:
-    """Default `list_accounts_fn` — single-account placeholder.
-
-    A broker SPEC that doesn't override this gets one synthetic account named
-    `"primary"`. Brokers with real multi-account support (Robinhood IRA +
-    taxable) supply their own coroutine that queries `brokers.session_manager`
-    and returns the discovered account_ids.
-    """
-    return ["primary"]
+    """Default `list_accounts_fn`: one blind leg. Multi-account brokers
+    discover their real ids from the session instead."""
+    return [BLIND_ACCOUNT_ID]
 
 
 async def session_manager_accounts(broker_name: str) -> list[str]:
-    """Read `account_ids` from the broker's cached session dict.
+    """The `account_ids` the broker's session published, else the blind
+    placeholder: the broker is unknown, its session is not up yet or is not
+    a dict (Schwab's is a client object), or it published no ids.
 
-    Five broker session initializers populate a `session["account_ids"]` field
-    during `initialize_selected_sessions`: **Fennel, Tradier, Public, Webull,
-    Robinhood** (checked against each initializer). This helper surfaces that
-    list so multi-account fan-out works without each broker needing its own
-    discovery code.
-
-    A session that is not a dict (e.g. Schwab's client object) fails the
-    `isinstance(session, dict)` guard below and falls through to `["primary"]`
-    silently.
-
-    Returns `["primary"]` (default placeholder) when:
-      - The broker is not in the registry
-      - The session hasn't been initialized yet
-      - The session dict has no `account_ids` field
-      - `account_ids` is empty
-
-    `["primary"]` keeps `propose_order` working with a default leg even when
-    real account discovery hasn't run — the agent's first call typically
-    initializes the session, populating account_ids for subsequent calls.
+    The placeholder keeps `propose_order` working with one blind leg before
+    real discovery has run; `list_accounts_at_broker` refuses it for a
+    `multi_account` broker (`AccountDiscoveryError`).
     """
-    try:
-        from brokers.session_manager import session_manager  # type: ignore[import-untyped]
-    except ImportError:
-        return ["primary"]
+    from brokers.session_manager import session_manager
 
     spec = registry.get(broker_name)
-    session_key = spec.session_key if spec else None
-    if not session_key:
-        return ["primary"]
-    session = session_manager.sessions.get(session_key)
-    if not session or not isinstance(session, dict):
-        return ["primary"]
-    account_ids = session.get("account_ids", [])
-    if not account_ids:
-        return ["primary"]
-    return [str(a) for a in account_ids]
+    session = session_manager.sessions.get(spec.session_key) if spec else None
+    if not isinstance(session, dict) or not session.get("account_ids"):
+        return [BLIND_ACCOUNT_ID]
+    return [str(a) for a in session["account_ids"]]
 
 
 def make_session_accounts_fn(broker_name: str) -> ListAccountsFn:
@@ -152,7 +128,7 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
     Resolving the function refs imports the broker module — so building one
     spec imports only that broker, not all thirteen. The registry's
     ``multi_account`` flag maps to the session-manager-backed account discovery
-    closure; everyone else fans out a single ``"primary"`` leg.
+    closure; everyone else fans out a single blind leg.
 
     ``account_scoped_trade``, ``multi_account`` and ``rate_limit`` thread straight
     through from the registry spec.
@@ -177,20 +153,18 @@ def build_broker_mcp_spec(spec: "registry.BrokerSpec") -> BrokerMCPSpec:
 
 
 class InProcessBroker:
-    """In-process per-broker runtime.
-
-    A thin layer wrapping the existing `brokers.<broker>.{Trade,GetHoldings}`
-    functions with: (a) per-broker rate limiting, (b) enforcement-leg
-    validation (intent-binding + token check), (c) per-broker circuit-breaker
-    success/failure recording, (d) audit-log emission via EnforcementCore.
-
-    Satisfies `execution.ports.BrokerPort`. The FastMCP/stdio transport that
-    exposes these methods as MCP tools lives in `agentic/_base.py`.
-    """
+    """One broker, in this process, as an `execution.ports.BrokerPort` (see
+    the module docstring for what it adds around the broker's functions).
+    The FastMCP/stdio transport that exposes it as MCP tools lives in
+    `agentic/_base.py`."""
 
     def __init__(self, spec: BrokerMCPSpec, core: EnforcementCore | None = None):
         self.spec = spec
         self.core = core or EnforcementCore.from_default_paths()
+
+    @property
+    def account_scoped_trade(self) -> bool:
+        return self.spec.account_scoped_trade
 
     @logged_tool(tool="health_check")
     async def health_check(self) -> dict[str, Any]:
@@ -198,8 +172,7 @@ class InProcessBroker:
 
         Read-only. The engine calls this when populating `list_brokers()`.
         """
-        state = self.core.breaker._states.get(self.spec.name)  # noqa: SLF001 — same module pkg
-        breaker_open = state.opened_at is not None if state else False
+        breaker_open = self.core.breaker.is_open(self.spec.name)
         return {
             "broker": self.spec.name,
             "ok": not breaker_open,
@@ -211,18 +184,20 @@ class InProcessBroker:
 
     @logged_tool(tool="get_holdings_at_broker")
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
-        return await self.spec.holdings_fn(ticker)
+        # ISC-16: every holdings read, whichever surface asked, leaves with
+        # credential-shaped keys scrubbed from the broker SDK payload.
+        return strip_credentials(await self.spec.holdings_fn(ticker))
 
     @logged_tool(tool="list_accounts_at_broker")
     async def list_accounts_at_broker(self) -> list[str]:
         """Return the account_ids this broker exposes for fan-out.
 
-        Single-account brokers return `["primary"]` (the default). Multi-account
+        Single-account brokers return the blind placeholder (the default). Multi-account
         brokers override by supplying a `list_accounts_fn` in their SPEC, and
         must yield real ids — see AccountDiscoveryError.
         """
         accounts = await self.spec.list_accounts_fn()
-        if self.spec.multi_account and (not accounts or accounts == ["primary"]):
+        if self.spec.multi_account and all(is_blind(a) for a in accounts):
             raise AccountDiscoveryError(
                 f"{self.spec.name}: spec sets multi_account=True but account "
                 f"discovery returned {accounts!r}. Its session initializer must "
@@ -257,13 +232,13 @@ class InProcessBroker:
         is the SAME for in-process and subprocess callers.
         """
         # Account-scoped dispatch guard. A leg addressed to a REAL account (not
-        # the "primary" placeholder every single-account discovery path assigns)
+        # the blind placeholder every single-account discovery path assigns)
         # cannot be honored by an account-blind trade_fn: the fn can't target
         # that account, and internally-fanning fns would place once per session
         # account PER LEG — N accounts x N legs = N^2 live orders. Fail the leg
         # loudly instead. Applies to dry-run legs too so rehearsals predict
         # live behavior.
-        if account_id and account_id != "primary" and not self.spec.account_scoped_trade:
+        if not is_blind(account_id) and not self.spec.account_scoped_trade:
             return PlaceResult(
                 ok=False,
                 broker=self.spec.name,

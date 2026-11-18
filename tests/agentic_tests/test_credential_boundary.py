@@ -267,7 +267,7 @@ def test_runtime_router_execute_response_has_no_credentials(core: EnforcementCor
     )
     out = asyncio.run(
         router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+    ).as_dict()
     _assert_no_credentials(out)
 
 

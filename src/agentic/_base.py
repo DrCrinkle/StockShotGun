@@ -8,24 +8,6 @@ from typing import Any
 
 import interaction
 from execution.in_process import BrokerMCPSpec, InProcessBroker
-from execution.ports import PlaceResult
-
-
-def _result_to_dict(r: PlaceResult) -> dict[str, Any]:
-    """PlaceResult → JSON-RPC-safe dict. Used at the MCP tool boundary because
-    dataclass instances don't serialize cleanly over the wire.
-    """
-    return {
-        "ok": r.ok,
-        "broker": r.broker,
-        "account_id": r.account_id,
-        "idempotency_key": r.idempotency_key,
-        "dry_run": r.dry_run,
-        "reason": r.reason,
-        "detail": r.detail,
-        "fill_qty": r.fill_qty,
-        "fill_price": r.fill_price,
-    }
 
 
 def build_fastmcp_server(
@@ -68,7 +50,7 @@ def build_fastmcp_server(
             dry_run=dry_run,
             confirmation_token=confirmation_token,
         )
-        return _result_to_dict(result)
+        return result.as_dict()
 
     @app.tool()
     async def get_holdings_at_broker(ticker: str | None = None) -> dict[str, Any]:
@@ -89,15 +71,17 @@ def build_fastmcp_server(
     return app
 
 
-def run_stdio(spec: BrokerMCPSpec) -> None:
-    """Entrypoint each broker's `__main__.py` calls.
+def smoke_only() -> bool:
+    """`SSG_AGENTIC_SMOKE_ONLY=1`: an MCP entrypoint prints its health and
+    exits instead of serving stdio, a module-loads-cleanly probe for CI that
+    does not hang on stdin."""
+    return os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1"
 
-    Default transport is stdio (Claude Desktop, most MCP clients). Set
-    `SSG_AGENTIC_SMOKE_ONLY=1` to skip starting the server and just print
-    the health-check dict — useful for module-loads-cleanly probes in CI
-    without hanging on stdin.
-    """
-    if os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1":
+
+def run_stdio(spec: BrokerMCPSpec) -> None:
+    """`python -m agentic.broker <Name>`: serve one broker over stdio, or
+    print its health under `smoke_only()`."""
+    if smoke_only():
         asyncio.run(_smoke_health(spec))
         return
     interaction.set_unattended(True)

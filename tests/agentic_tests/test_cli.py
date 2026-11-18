@@ -1,7 +1,7 @@
 """Gated CLI tests — verify every order path routes through enforcement.
 
 Tests use an injected ExecutionEngine built on fake broker SPECs so we exercise the
-full CLI → ExecutionEngine → InProcessBroker → gate_order chain without spawning
+full CLI → ExecutionEngine → InProcessBroker → enforcement chain without spawning
 real broker SDKs. A static-check test scans the CLI module for any direct
 broker-SDK invocation (which would bypass the gate); if any appears, it fails.
 """

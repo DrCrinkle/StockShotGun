@@ -49,3 +49,22 @@ def test_enforcement_modules_do_not_import_agentic():
     for path in sorted(ENFORCEMENT_DIR.glob("*.py")):
         offenders.extend(_find_agentic_imports(path))
     assert offenders == [], f"enforcement/ must not import agentic/: {offenders}"
+
+
+def _imports_of(directory: pathlib.Path, package: str) -> list[str]:
+    pattern = re.compile(rf"^\s*(?:from|import)\s+{package}\b", re.MULTILINE)
+    return [
+        f"{path.name}: {m.group(0).strip()}"
+        for path in sorted(directory.glob("*.py"))
+        for m in pattern.finditer(path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_the_tui_does_not_import_the_cli():
+    # Both are surfaces over `orders`; neither depends on the other.
+    assert _imports_of(ROOT / "tui", "cli") == []
+
+
+def test_execution_does_not_import_the_rsa_domain():
+    # The engine executes orders; the RSA tools sit on it in the router.
+    assert _imports_of(EXEC_DIR, "rsa_domain") == []

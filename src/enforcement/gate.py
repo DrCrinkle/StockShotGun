@@ -8,6 +8,7 @@ from enforcement.account_checks import (
     check_reconciliation,
     filter_eligible_accounts,
 )
+from enforcement import safety_settings
 from enforcement.audit_log import AuditEntry, AuditLog
 from enforcement.circuit_breaker import CircuitBreaker
 from enforcement.errors import (
@@ -56,6 +57,7 @@ class EnforcementCore:
 
     @classmethod
     def from_default_paths(cls) -> "EnforcementCore":
+        safety_settings.check_all()
         d = settings.state_dir()
         d.mkdir(parents=True, exist_ok=True)
         return cls(
@@ -207,8 +209,6 @@ class EnforcementCore:
         result: str,
         reason: str | None = None,
         usd_amount: float | None = None,
-        fill_qty: float | None = None,
-        fill_price: float | None = None,
     ) -> None:
         normalized = intent.normalized()
         is_success = result == "ok"
@@ -233,30 +233,6 @@ class EnforcementCore:
                     "qty": normalized.qty,
                     "idempotency_key": idempotency_key_value,
                     "usd_amount": usd_amount,
-                    "fill_qty": fill_qty,
-                    "fill_price": fill_price,
                 },
             )
         )
-
-
-def gate_order(
-    core: EnforcementCore,
-    intent: OrderIntent,
-    provider: AccountStatusProvider,
-    *,
-    ref_price: float,
-    stored_qty_by_account: dict[BrokerAccount, float] | None = None,
-    force_reconcile: bool = False,
-) -> tuple[Proposal, GateDecision]:
-    """Module-level convenience: equivalent to `core.propose_order(...)`.
-
-    The ExecutionEngine calls THIS function before every broker call.
-    """
-    return core.propose_order(
-        intent,
-        provider,
-        ref_price=ref_price,
-        stored_qty_by_account=stored_qty_by_account,
-        force_reconcile=force_reconcile,
-    )

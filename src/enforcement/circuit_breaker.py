@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import settings
 import threading
 import time
 from dataclasses import dataclass
 
+from enforcement import safety_settings
 from enforcement.errors import CircuitOpen
-
-DEFAULT_CONSECUTIVE_ERROR_THRESHOLD = 3
-DEFAULT_COOLDOWN_SECONDS = 600.0
 
 
 @dataclass
@@ -33,14 +30,12 @@ class CircuitBreaker:
         cooldown_seconds: float | None = None,
     ):
         self.threshold = (
-            threshold
-            if threshold is not None
-            else settings.env_number("SSG_CIRCUIT_THRESHOLD", DEFAULT_CONSECUTIVE_ERROR_THRESHOLD)
+            threshold if threshold is not None else safety_settings.circuit_threshold()
         )
         self.cooldown = (
             cooldown_seconds
             if cooldown_seconds is not None
-            else settings.env_number("SSG_CIRCUIT_COOLDOWN_S", DEFAULT_COOLDOWN_SECONDS)
+            else safety_settings.circuit_cooldown_seconds()
         )
         self._lock = threading.Lock()
         self._states: dict[str, _BrokerState] = {}
@@ -71,6 +66,13 @@ class CircuitBreaker:
             s.consecutive_errors = 0
             s.last_reason = None
 
+    def is_open(self, broker: str) -> bool:
+        """Whether the broker's breaker has tripped (cooldown not considered:
+        `check` is what lets a probe through once it has elapsed)."""
+        with self._lock:
+            state = self._states.get(broker)
+            return state is not None and state.opened_at is not None
+
     def record_success(self, broker: str) -> None:
         with self._lock:
             s = self._state(broker)
@@ -87,6 +89,7 @@ class CircuitBreaker:
                 s.opened_at = time.time()
 
     def force_reset(self, broker: str) -> None:
-        """Operator-only reset. CLI command surfaces this; agents must not."""
+        """Operator-only reset (ISA ISC-43); agents must not call it. No
+        command exposes it yet."""
         with self._lock:
             self._states.pop(broker, None)

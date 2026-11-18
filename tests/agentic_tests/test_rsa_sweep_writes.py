@@ -16,8 +16,8 @@ import pytest
 from execution.in_process import BrokerMCPSpec, InProcessBroker
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 
-from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-from harness import holdings_spec, make_core
+from rsa_domain.ledger import RsaStore
+from harness import holdings_spec, make_core, rsa_router
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> BrokerMCPSpec:
@@ -52,7 +52,7 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
         _holdings_spec("FakeB", {"TSLA": 4.0}),
     ]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    router = ExecutionEngine(
+    router = rsa_router(
         broker_servers=servers,
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -127,7 +127,7 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
     core = make_core(tmp_path)
     # FakeA still holds pre-split qty → AWAITING_SPLIT, not arrived
     spec = _holdings_spec("FakeA", {"WAIT": 100.0})
-    router = ExecutionEngine(
+    router = rsa_router(
         broker_servers={spec.name: InProcessBroker(spec, core=core)},
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -165,7 +165,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
         _holdings_spec("FakeB", {"HET": 2.0}),
     ]
     servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    router = ExecutionEngine(
+    router = rsa_router(
         broker_servers=servers,
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -191,7 +191,7 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
 
 def _engine(tmp_path: Path, db_path: Path, specs: list[BrokerMCPSpec]) -> ExecutionEngine:
     core = make_core(tmp_path)
-    return ExecutionEngine(
+    return rsa_router(
         broker_servers={s.name: InProcessBroker(s, core=core) for s in specs},
         core=core,
         provider=PermissiveAccountStatusProvider(),
@@ -273,7 +273,7 @@ def test_sell_arrived_proposal_executes_end_to_end(
     proposal = out["proposals"][0]
     assert proposal["ok"]
     result = asyncio.run(
-        router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
-    )
+        router.engine.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
+    ).as_dict()
     assert result["success_count"] == 2
     assert result["failure_count"] == 0

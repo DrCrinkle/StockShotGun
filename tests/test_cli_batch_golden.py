@@ -22,6 +22,7 @@ from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from enforcement import GateError
+from execution.ports import ExecutionResult, PlaceResult
 
 BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
 
@@ -55,32 +56,23 @@ def _order(action, ticker, brokers=("Public",)):
 
 
 def _failed(pid, ticker, side, broker="Public"):
-    return {
-        "proposal_id": pid,
-        "ticker": ticker,
-        "side": side,
-        "qty": 1,
-        "dry_run": False,
-        "results": [
-            {"broker": broker, "account_id": "primary", "ok": False, "dry_run": False,
-             "idempotency_key": f"k-{pid}", "reason": "boom", "detail": "broker error"}
-        ],
-        "success_count": 0,
-        "failure_count": 1,
-    }
+    return ExecutionResult(
+        proposal_id=pid,
+        dry_run=False,
+        ticker=ticker,
+        side=side,
+        qty=1,
+        legs=(
+            PlaceResult(broker=broker, account_id="primary", ok=False, dry_run=False,
+                        idempotency_key=f"k-{pid}", reason="boom", detail="broker error"),
+        ),
+    )
 
 
 def _rejection(pid):
-    return {
-        "proposal_id": pid,
-        "dry_run": False,
-        "results": [],
-        "success_count": 0,
-        "failure_count": 0,
-        "rejected": True,
-        "reason": "proposal_not_found",
-        "detail": f"no proposal with id {pid}",
-    }
+    return ExecutionResult.rejected(
+        pid, False, "proposal_not_found", f"no proposal with id {pid}"
+    )
 
 
 def _discovery_skip(broker, detail):

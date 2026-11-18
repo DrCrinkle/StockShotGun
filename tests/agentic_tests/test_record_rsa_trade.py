@@ -22,16 +22,16 @@ from typing import Any
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-from rsa_domain.sweep import SweepStatus  # type: ignore[import-untyped]
-from harness import make_core
+from rsa_domain.ledger import RsaStore
+from rsa_domain.sweep import SweepStatus
+from harness import make_core, rsa_router
 
 
 @pytest.fixture
 def router_and_db(tmp_path: Path) -> tuple[ExecutionEngine, Path]:
     db_path = tmp_path / "automation.sqlite3"
     core = make_core(tmp_path)
-    router = ExecutionEngine(
+    router = rsa_router(
         broker_servers={},
         core=core,
         provider=PermissiveAccountStatusProvider(),

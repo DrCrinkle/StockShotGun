@@ -1,19 +1,23 @@
-"""FastMCP transport for the router MCP: wraps `ExecutionEngine` as agent tools."""
+"""FastMCP transport for the router MCP: the `ExecutionEngine`'s order tools
+and the RSA tools (`RsaTools`) as agent tools."""
 
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 import interaction
+from agentic._base import smoke_only
+from agentic.router.rsa_tools import RsaTools
 from execution.engine import ExecutionEngine
 
 
-def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
-    """Wrap an ExecutionEngine into a FastMCP server with the agent-facing tools."""
+def build_router_fastmcp_server(router: ExecutionEngine, rsa: RsaTools | None = None) -> Any:
+    """The agent-facing tools over `router`; the RSA tools default to
+    `RsaTools(router)` (the configured store and the real signal sources)."""
     from mcp.server.fastmcp import FastMCP  # type: ignore[attr-defined]
 
+    rsa = rsa or RsaTools(router)
     app = FastMCP(name="ssg-router")
 
     @app.tool()
@@ -36,7 +40,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         Read-only — the agent uses this to know what ticker, ratio, expected
         split date, and per-broker pre-split quantities are in flight.
         """
-        return await router.get_rsa_trade(trade_id=trade_id)
+        return await rsa.get_rsa_trade(trade_id=trade_id)
 
     @app.tool()
     async def run_sweep(trade_id: int, dry_run: bool = True) -> dict[str, Any]:
@@ -51,7 +55,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         `sweep_state` (skipped and error positions are not written) — the
         same sweep as the `sweep --from-trade <id>` CLI.
         """
-        return await router.run_sweep(trade_id=trade_id, dry_run=dry_run)
+        return await rsa.run_sweep(trade_id=trade_id, dry_run=dry_run)
 
     @app.tool()
     async def recap_ingest(recap_text: str) -> dict[str, Any]:
@@ -66,7 +70,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         Returns counts + the categorized lists so the agent can act on
         each tier without a second call.
         """
-        return await router.recap_ingest(recap_text=recap_text)
+        return await rsa.recap_ingest(recap_text=recap_text)
 
     @app.tool()
     async def scan_signals(refresh: bool = True) -> dict[str, Any]:
@@ -83,7 +87,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         with `errors: {source: message}`. If every source fails, returns
         `{"ok": False, "error": ..., "source": ...}` instead of raising.
         """
-        return await router.scan_signals(refresh=refresh)
+        return await rsa.scan_signals(refresh=refresh)
 
     @app.tool()
     async def scan_split_filings(lookback_days: int = 3) -> dict[str, Any]:
@@ -95,7 +99,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         Read each lead's filing (url) per the fractional-treatment reference,
         then either track it or dismiss_edgar_lead with a reason. Never trades.
         If the fetch fails, returns ok=false with the error."""
-        return await router.scan_split_filings(lookback_days=lookback_days)
+        return await rsa.scan_split_filings(lookback_days=lookback_days)
 
     @app.tool()
     async def find_split_filings(ticker: str, lookback_days: int = 365) -> dict[str, Any]:
@@ -103,7 +107,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         with document URLs: the filings to read before judging fractional
         treatment. Resolves ticker to CIK via SEC's ticker map; returns
         cik=None with a note when the ticker isn't listed there. Read-only."""
-        return await router.find_split_filings(ticker=ticker, lookback_days=lookback_days)
+        return await rsa.find_split_filings(ticker=ticker, lookback_days=lookback_days)
 
     @app.tool()
     async def dismiss_edgar_lead(lead_id: int, reason: str) -> dict[str, Any]:
@@ -111,7 +115,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         concrete reason (e.g. 'cash in lieu', 'record holders only',
         'already in calendar as signal 42'). Returns ok=false if the lead
         doesn't exist or isn't 'new'."""
-        return await router.dismiss_edgar_lead(lead_id=lead_id, reason=reason)
+        return await rsa.dismiss_edgar_lead(lead_id=lead_id, reason=reason)
 
     @app.tool()
     async def dismiss_signal(signal_id: int, reason: str) -> dict[str, Any]:
@@ -120,7 +124,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         per-order cap') — it's the audit trail for why the agent skipped a
         play. Only 'new' signals can be dismissed; returns ok=false with an
         error message otherwise."""
-        return await router.dismiss_signal(signal_id=signal_id, reason=reason)
+        return await rsa.dismiss_signal(signal_id=signal_id, reason=reason)
 
     @app.tool()
     async def promote_signal(signal_id: int) -> dict[str, Any]:
@@ -128,7 +132,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         is NOT executed by this call, but it will be gated and executed on
         the next automate run — and a signal without an effective date
         becomes immediately due. Dismiss instead if unsure."""
-        return await router.promote_signal(signal_id=signal_id)
+        return await rsa.promote_signal(signal_id=signal_id)
 
     @app.tool()
     async def sell_arrived(
@@ -141,9 +145,12 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         this tool only proposes. A share held under the temporary
         `<ticker>D` symbol is listed in `not_proposed`, never proposed: the
         freeze list matches the exact ticker, so selling it is the operator's
-        call.
+        call. A broker that cannot target one account sells with ONE leg,
+        which it places in every account, so its positions are proposed only
+        when all have arrived and every account holds the same quantity;
+        otherwise they are in `not_proposed` with the reason.
         """
-        return await router.sell_arrived(trade_id=trade_id, price=price)
+        return await rsa.sell_arrived(trade_id=trade_id, price=price)
 
     @app.tool()
     async def record_rsa_trade(
@@ -176,7 +183,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         `signal_id` links back to the `calendar_signals` row when the buy
         came from a scanned signal.
         """
-        return await router.record_rsa_trade(
+        return await rsa.record_rsa_trade(
             ticker=ticker,
             split_ratio=split_ratio,
             execution=execution,
@@ -219,10 +226,11 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         dispatches each broker leg with its own single-use token. Per-leg
         failures isolate; sibling legs continue.
         """
-        return await router.execute_order(
+        result = await router.execute_order(
             proposal_id=proposal_id,
             dry_run=dry_run,
         )
+        return result.as_dict()
 
     @app.tool()
     async def place_order(
@@ -238,7 +246,7 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
         executes with a supplied proposal_id. Live orders without a proposal_id
         are rejected.
         """
-        return await router.place_order(
+        result = await router.place_order(
             ticker=ticker,
             qty=qty,
             side=side,
@@ -247,18 +255,16 @@ def build_router_fastmcp_server(router: ExecutionEngine) -> Any:
             dry_run=dry_run,
             proposal_id=proposal_id,
         )
+        return result.as_dict()
 
     return app
 
 
 def run_stdio() -> None:
-    """`python -m agentic.router` entrypoint.
-
-    Set `SSG_AGENTIC_SMOKE_ONLY=1` to print the broker health dict and exit
-    without starting the stdio server — useful for CI / load-check scripts.
-    """
+    """`python -m agentic.router`: serve the router over stdio, or print every
+    broker's health under `smoke_only()`."""
     router = ExecutionEngine.from_all_brokers()
-    if os.getenv("SSG_AGENTIC_SMOKE_ONLY") == "1":
+    if smoke_only():
         import json
 
         health = asyncio.run(router.list_brokers())

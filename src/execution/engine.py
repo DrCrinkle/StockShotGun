@@ -1,18 +1,17 @@
 """ExecutionEngine — the order-execution core every surface sits on (ADR 0006).
 
-Imports only `execution/`, `enforcement/`, `brokers/`, `settings` and the
-stdlib (plus lazy in-method imports of the RSA modules) — never `agentic/`.
+Imports only `execution/`, `enforcement/`, `brokers/` and the stdlib — never
+`agentic/`, and never the RSA domain (its tools sit on top of the engine).
 """
 
 from __future__ import annotations
 
 import asyncio
-import settings
 from dataclasses import dataclass, field
-from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from brokers import registry
+from brokers.accounts import BLIND_ACCOUNT_ID
 from execution.in_process import (
     AccountDiscoveryError,
     InProcessBroker,
@@ -20,24 +19,22 @@ from execution.in_process import (
     ValidateFn,
     build_broker_mcp_spec,
 )
-from execution.ports import BrokerPort
-from execution.redaction import strip_credentials
+from execution.ports import BrokerPort, ExecutionResult, PlaceResult
 from execution.telemetry import logged_tool
 from enforcement import (
     AccountStatusProvider,
     BrokerAccount,
     EnforcementCore,
     GateError,
+    LegProposal,
     OrderIntent,
     OrderSide,
-    gate_order,
 )
 
-if TYPE_CHECKING:
-    from rsa_domain.service import EdgarFetch, RsaService, SignalSource
 
-DEFAULT_PLACEHOLDER_ACCOUNT_ID = "primary"
-
+class UnknownBroker(LookupError):
+    """The engine runs no broker by that name (not registered, or its module
+    failed to load): nothing was tried."""
 
 class PermissiveAccountStatusProvider:
     """No broker reports settled cash, day-trade counts or a reconciliation
@@ -109,7 +106,7 @@ def reject_untargetable_brokers(
 
     A blind broker places across every account at once, so there is no honest
     way to honor a per-account selection for it. Saying so by name is more use
-    than letting the selector fail later against the "primary" placeholder.
+    than letting the selector fail later against the blind placeholder.
 
     `known_brokers` is this order's broker set. A name outside it is not a
     blind broker — it is a broker that does not exist here (a typo, or one
@@ -161,11 +158,6 @@ class ExecutionEngine:
     broker_servers: dict[str, BrokerPort]
     core: EnforcementCore
     provider: AccountStatusProvider
-    store_path: str = field(default_factory=settings.store_path)
-    # None = the real calendars (`rsa_domain.service.default_signal_sources`).
-    signal_sources: list["SignalSource"] | None = None
-    # None = search SEC EDGAR full-text search.
-    edgar_fetcher: "EdgarFetch | None" = None
     # Each broker's pre-flight check (`validate_targets`); a broker without
     # one passes pre-flight.
     validators: dict[str, ValidateFn] = field(default_factory=dict)
@@ -200,476 +192,14 @@ class ExecutionEngine:
             raise GateError(f"unknown broker(s): {unknown}")
         return brokers
 
-    def _rsa(self) -> "RsaService":
-        """The RSA service every RSA/signal tool delegates to. Imported here,
-        not at module load, so importing the engine does not import
-        `rsa_domain` (and the signal sources' HTTP clients) until an RSA tool
-        is called."""
-        from rsa_domain.service import RsaService  # type: ignore[import-untyped]
-
-        return RsaService(self.store_path)
-
-    @logged_tool(tool="router.get_rsa_trade")
-    async def get_rsa_trade(self, trade_id: int) -> dict[str, Any]:
-        """Return the rsa_trades row + all rsa_positions rows + current
-        sweep_state per position. The agent reads this to know what to
-        sweep / sell against. Read-only, no enforcement gate needed."""
-        trade = self._rsa().trade(trade_id)
-        if trade is None:
-            return {"ok": False, "reason": "trade_not_found", "trade_id": trade_id}
-        return {
-            "ok": True,
-            "trade_id": trade.id,
-            "ticker": trade.ticker,
-            "split_ratio": trade.split_ratio,
-            "expected_split_date": trade.expected_split_date,
-            "notes": trade.notes,
-            "created_at": trade.created_at,
-            "positions": [
-                {
-                    "position_id": p.id,
-                    "broker": p.broker,
-                    "account_id": p.account_id,
-                    "pre_split_qty": p.pre_split_qty,
-                    "sweep_status": p.status,
-                    "observed_qty": p.observed_qty,
-                    "expected_post_qty": p.expected_post_qty,
-                    "last_checked": p.last_checked,
-                    "sold_at": p.sold_at,
-                }
-                for p in trade.positions
-            ],
-        }
-
-    @logged_tool(tool="router.run_sweep")
-    async def run_sweep(
-        self,
-        trade_id: int,
-        dry_run: bool = True,
-    ) -> dict[str, Any]:
-        """Classify every position in an RSA trade against current broker
-        holdings (`RsaService.sweep_trade`, the same sweep `sweep
-        --from-trade` runs). Surfaces per-position status (`share_arrived`,
-        `processing`, `awaiting_split`, `skipped`, `error`, ...) so the agent
-        can decide which positions are ready to sell; `sell_arrived` proposes
-        those sells. `dry_run=False` also records each observation.
-
-        Per-broker `processing_window_days` from `BROKER_PROFILES` resolves
-        AMBIGUOUS classifications once `expected_split_date` + window has
-        elapsed. `symbol` is where the shares were seen: the ticker, or its
-        temporary `{ticker}D` symbol during reorganisation.
-        """
-        from rsa_domain.service import InvalidSplitRatio  # type: ignore[import-untyped]
-
-        today = date.today()
-        try:
-            sweep = await self._rsa().sweep_trade(
-                trade_id,
-                self.read_holdings,
-                today=today,
-                now=datetime.now(),
-                persist=not dry_run,
-            )
-        except LookupError:
-            return {"ok": False, "reason": "trade_not_found", "trade_id": trade_id}
-        except InvalidSplitRatio as e:
-            return {
-                "ok": False,
-                "reason": "invalid_split_ratio",
-                "detail": str(e),
-                "trade_id": trade_id,
-            }
-
-        from rsa_domain.sweep import status_summary  # type: ignore[import-untyped]
-
-        classifications = [
-            {
-                "position_id": r.position_id,
-                "broker": r.broker,
-                "account_id": r.account_id,
-                "pre_split_qty": r.pre_split_qty,
-                "expected_post_qty": r.expected_post_qty,
-                "observed_qty": r.observed_qty,
-                "symbol": r.symbol,
-                "initial_status": r.initial_status.value,
-                "resolved_status": r.status.value,
-                "processing_window_days": r.profile.processing_window_days,
-                "error": r.error,
-            }
-            for r in sweep.results
-        ]
-        return {
-            "ok": True,
-            "trade_id": trade_id,
-            "ticker": sweep.trade.ticker,
-            "split_ratio": sweep.trade.split_ratio,
-            "expected_split_date": sweep.trade.expected_split_date,
-            "today": today.isoformat(),
-            "dry_run": dry_run,
-            "classifications": classifications,
-            "summary": status_summary(sweep.results),
-            "would_sell": [
-                c for c in classifications if c["resolved_status"] == "share_arrived"
-            ],
-            "persisted_position_ids": sweep.persisted_position_ids,
-        }
-
-    async def read_holdings(self, broker: str, symbol: str) -> Any:
-        """The RSA service's holdings reader over this engine's broker servers."""
-        from rsa_domain.sweep import BrokerNotRegistered  # type: ignore[import-untyped]
-
+    async def read_holdings(self, broker: str, symbol: str | None) -> Any:
+        """One broker's holdings (of `symbol`, or all), raising when the read
+        fails and `UnknownBroker` when this engine runs no such broker. Every
+        surface's holdings read comes through here or `get_holdings`."""
         server = self.broker_servers.get(broker)
         if server is None:
-            raise BrokerNotRegistered()
+            raise UnknownBroker(broker)
         return await server.get_holdings_at_broker(symbol)
-
-    @logged_tool(tool="router.recap_ingest")
-    async def recap_ingest(self, recap_text: str) -> dict[str, Any]:
-        """Parse a chat recap and persist all four signal tiers
-        (`RsaService.ingest_recap`, the same path `automate` uses).
-
-        Returns the per-tier counts plus the categorized lists so the agent
-        can act on each tier without a second call. The actionable buy
-        signals (UPCOMING BUYS) flow through `get_due_buy_signals` into the
-        automate path on its next run; research + TBA are watchlists.
-        """
-        result, counts = self._rsa().ingest_recap(recap_text, datetime.now())
-        return {
-            "ok": True,
-            "counts": counts,
-            "upcoming": [
-                {
-                    "ticker": u.ticker,
-                    "date_mmdd": u.date_mmdd,
-                    "ratio": u.ratio,
-                    "round_num": u.round_num,
-                    "notes": u.notes,
-                }
-                for u in result.upcoming
-            ],
-            "stock_back": [
-                {"ticker": s.ticker, "detail": s.detail, "brokers": s.brokers}
-                for s in result.stock_back
-            ],
-            "research": [
-                {
-                    "ticker": r.ticker,
-                    "date_mmdd": r.date_mmdd,
-                    "notes": r.notes,
-                }
-                for r in result.research
-            ],
-            "tba": [
-                {"ticker": t.ticker, "ratio": t.ratio, "notes": t.notes}
-                for t in result.tba
-            ],
-        }
-
-    @logged_tool(tool="router.scan_signals")
-    async def scan_signals(self, refresh: bool = True) -> dict[str, Any]:
-        """Scan the reverse-split sources (Nasdaq calendar + FINRA OTC Daily
-        List) into calendar_signals (refresh=True) or just read staged 'new'
-        signals (refresh=False). Read/ingest only — never proposes or
-        executes orders.
-
-        Sources fail independently: if one fails, the others still ingest and
-        the result carries `errors: {source: message}`. Only when every source
-        fails does it return `{"ok": False, "error": ..., "source": ...}`
-        instead of raising — a fetch failure is routine, not fatal.
-        """
-        from rsa_domain.service import SignalScan  # type: ignore[import-untyped]
-
-        rsa = self._rsa()
-        scan = SignalScan()
-        if refresh:
-            scan = await rsa.scan_signals(datetime.now(), self.signal_sources)
-            if scan.all_failed:
-                return {
-                    "ok": False,
-                    "error": scan.error_summary(),
-                    "source": ",".join(scan.errors),
-                    "errors": scan.errors,
-                }
-        result: dict[str, Any] = {
-            "ok": True,
-            "counts": scan.counts,
-            "signals": rsa.list_signals("new"),
-        }
-        if scan.errors:
-            result["errors"] = scan.errors
-        return result
-
-    @logged_tool(tool="router.scan_split_filings")
-    async def scan_split_filings(self, lookback_days: int = 3) -> dict[str, Any]:
-        """Ingest SEC filings that mention a reverse split into edgar_leads,
-        then return every 'new' lead. Discovery only (ADR 0008): nothing here
-        reads a filing or judges round-up. Never trades.
-
-        Each lead carries `calendar_signal_count`; 0 means no calendar has
-        picked the split up yet. A fetch failure returns
-        `{"ok": False, "error": ..., "source": ...}` instead of raising.
-        """
-        from rsa_domain.signals.edgar import SOURCE_NAME  # type: ignore[import-untyped]
-
-        try:
-            counts, leads = await self._rsa().scan_split_filings(
-                lookback_days, datetime.now(), self.edgar_fetcher
-            )
-        except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
-            return {"ok": False, "error": str(exc), "source": SOURCE_NAME}
-        return {"ok": True, "counts": counts, "leads": leads}
-
-    @logged_tool(tool="router.find_split_filings")
-    async def find_split_filings(
-        self, ticker: str, lookback_days: int = 365
-    ) -> dict[str, Any]:
-        """Live lookup of one issuer's reverse-split filings, newest first,
-        each with its document URL. Read-only and unstored: it finds the
-        filings the agent must read, it does not read them."""
-        from rsa_domain.signals.edgar import SOURCE_NAME  # type: ignore[import-untyped]
-
-        try:
-            cik, filings = await self._rsa().find_split_filings(ticker, lookback_days)
-        except Exception as exc:  # noqa: BLE001 — fetch failure is routine, not fatal
-            return {"ok": False, "error": str(exc), "source": SOURCE_NAME}
-        if cik is None:
-            return {
-                "ok": True,
-                "ticker": ticker.upper(),
-                "cik": None,
-                "filings": [],
-                "note": "ticker not in SEC company_tickers.json "
-                "(common for OTC shells and ADRs); search EDGAR by company name",
-            }
-        return {
-            "ok": True,
-            "ticker": ticker.upper(),
-            "cik": cik,
-            "filings": [
-                {
-                    "accession": f.accession,
-                    "form": f.form,
-                    "file_date": f.file_date,
-                    "items": list(f.items),
-                    "url": f.url,
-                }
-                for f in filings
-            ],
-        }
-
-    @logged_tool(tool="router.dismiss_edgar_lead")
-    async def dismiss_edgar_lead(self, lead_id: int, reason: str) -> dict[str, Any]:
-        """Mark a 'new' EDGAR lead dismissed with a reason (audit trail)."""
-        try:
-            self._rsa().dismiss_edgar_lead(lead_id, reason, datetime.now())
-        except ValueError as exc:
-            return {"ok": False, "lead_id": lead_id, "error": str(exc)}
-        return {"ok": True, "lead_id": lead_id, "status": "dismissed"}
-
-    @logged_tool(tool="router.dismiss_signal")
-    async def dismiss_signal(self, signal_id: int, reason: str) -> dict[str, Any]:
-        """Mark a 'new' calendar signal dismissed with a reason (audit trail)."""
-        try:
-            self._rsa().dismiss_signal(signal_id, reason, datetime.now())
-        except ValueError as exc:
-            return {"ok": False, "signal_id": signal_id, "error": str(exc)}
-        return {"ok": True, "signal_id": signal_id, "status": "dismissed"}
-
-    @logged_tool(tool="router.promote_signal")
-    async def promote_signal(self, signal_id: int) -> dict[str, Any]:
-        """Promote a calendar signal into the automate due-buy queue. The buy
-        is NOT executed by this call, but it will be gated and executed on
-        the next automate run — and a signal without an effective date
-        becomes immediately due. Dismiss instead if unsure."""
-        try:
-            buy_id = self._rsa().promote_signal(signal_id, datetime.now())
-        except ValueError as exc:
-            return {"ok": False, "signal_id": signal_id, "error": str(exc)}
-        return {"ok": True, "signal_id": signal_id, "buy_signal_id": buy_id}
-
-    @logged_tool(tool="router.sell_arrived")
-    async def sell_arrived(
-        self,
-        trade_id: int,
-        price: float | None = None,
-    ) -> dict[str, Any]:
-        """One-shot: run a sweep and PROPOSE sells for every ARRIVED leg.
-
-        Returns a `proposal_id` the agent passes to `execute_order` after
-        principal review. Never auto-executes — live sells still require the
-        explicit two-step propose/execute flow with `--live`.
-
-        The returned proposal binds to a multi-leg fan-out where each leg is
-        ONE arrived (broker, account_id, observed_qty) tuple. Each leg's
-        quantity is the observed post-split quantity (not pre-split) — that
-        IS what's available to sell. The price arg, if supplied, applies to
-        every leg; otherwise the proposal is a market-order-shaped intent.
-        """
-        sweep_result = await self.run_sweep(trade_id, dry_run=True)
-        if not sweep_result.get("ok"):
-            return sweep_result
-        arrived = sweep_result.get("would_sell", [])
-        if not arrived:
-            return {
-                "ok": False,
-                "reason": "no_arrived_positions",
-                "trade_id": trade_id,
-                "summary": sweep_result.get("summary"),
-                "detail": "no positions classified as share_arrived; nothing to sell",
-            }
-
-        ticker = sweep_result["ticker"]
-
-        # A share seen under the temporary `{ticker}D` symbol is not proposed:
-        # the freeze list and limits match the exact ticker, so a sell under
-        # another symbol would slip past a freeze on this one. It is reported
-        # for the operator instead.
-        under_other_symbol = [c for c in arrived if c["symbol"] != ticker]
-        sellable = [c for c in arrived if c["symbol"] == ticker]
-
-        # A single OrderIntent has one qty across all its targets, so each
-        # distinct observed_qty becomes its own fan-out proposal.
-        qty_groups: dict[float, list[dict[str, Any]]] = {}
-        for c in sellable:
-            qty_groups.setdefault(float(c["observed_qty"]), []).append(c)
-
-        proposals: list[dict[str, Any]] = []
-        ref_price = price if price is not None else 0.0
-        for qty, group_legs in qty_groups.items():
-            targets = tuple(
-                BrokerAccount(c["broker"], c["account_id"]) for c in group_legs
-            )
-            intent = OrderIntent(
-                ticker=ticker,
-                side=OrderSide.SELL,
-                qty=qty,
-                targets=targets,
-                price=price,
-                dry_run=False,
-            )
-            try:
-                proposal, decision = gate_order(
-                    self.core,
-                    intent,
-                    self.provider,
-                    ref_price=ref_price,
-                )
-            except GateError as e:
-                # One group's rejection doesn't kill siblings — surface the
-                # failure inline and keep proposing the rest.
-                proposals.append(
-                    {
-                        "ok": False,
-                        "qty": qty,
-                        "reason": e.reason,
-                        "detail": str(e),
-                        "legs": [
-                            {"broker": c["broker"], "account_id": c["account_id"]}
-                            for c in group_legs
-                        ],
-                    }
-                )
-                continue
-            proposals.append(
-                {
-                    "ok": True,
-                    "qty": qty,
-                    "proposal_id": proposal.proposal_id,
-                    "valid_until_ts": proposal.valid_until_ts,
-                    "estimated_usd": proposal.estimated_usd,
-                    "leg_count": proposal.leg_count,
-                    "legs": [
-                        {"broker": c["broker"], "account_id": c["account_id"]}
-                        for c in group_legs
-                    ],
-                    "skipped_brokers": [
-                        {"broker": b, "account_id": a, "reason": r}
-                        for (b, a, r) in decision.skipped_brokers
-                    ],
-                }
-            )
-
-        successful_proposals = [p for p in proposals if p.get("ok")]
-        result: dict[str, Any] = {
-            "ok": bool(successful_proposals),
-            "trade_id": trade_id,
-            "ticker": ticker,
-            "side": "sell",
-            "price": price,
-            "proposals": proposals,
-            "proposal_count": len(successful_proposals),
-            "total_estimated_usd": sum(
-                float(p.get("estimated_usd", 0.0))
-                for p in successful_proposals
-            ),
-            "total_legs": sum(
-                int(p.get("leg_count", 0)) for p in successful_proposals
-            ),
-            "arrived_positions": [
-                {"broker": c["broker"], "account_id": c["account_id"]}
-                for c in arrived
-            ],
-        }
-        # Added only when non-empty, so the common-case response has no extra key.
-        if under_other_symbol:
-            result["not_proposed"] = [
-                {
-                    "broker": c["broker"],
-                    "account_id": c["account_id"],
-                    "symbol": c["symbol"],
-                    "observed_qty": c["observed_qty"],
-                    "reason": "held_under_temporary_symbol",
-                }
-                for c in under_other_symbol
-            ]
-        return result
-
-    @logged_tool(tool="router.record_rsa_trade")
-    async def record_rsa_trade(
-        self,
-        *,
-        ticker: str,
-        split_ratio: str,
-        execution: dict[str, Any],
-        expected_split_date: str | None = None,
-        signal_id: int | None = None,
-    ) -> dict[str, Any]:
-        """Persist an `rsa_trades` row + one `rsa_positions` row per leg the
-        buy placed (`RsaService.record_trade`), so `run_sweep` and
-        `sell_arrived` can see an agent's buy. `execution` is the dict
-        `execute_order` returned.
-
-        Returns `{"ok": True, "trade_id", "position_count"}`, plus
-        `account_expansion` notes when a blind leg was split per account.
-        A refusal (wrong ticker, dry run, nothing placed, bad quantity, ratio
-        or date, or a re-submission of an open trade) is
-        `{"ok": False, "error"}`, with the existing `trade_id` for a duplicate.
-        """
-        from rsa_domain.service import TradeRefused  # type: ignore[import-untyped]
-
-        try:
-            recorded = await self._rsa().record_trade(
-                ticker=ticker,
-                split_ratio=split_ratio,
-                execution=execution,
-                read_holdings=self.read_holdings,
-                expected_split_date=expected_split_date,
-                signal_id=signal_id,
-            )
-        except TradeRefused as refused:
-            out: dict[str, Any] = {"ok": False, "error": str(refused)}
-            if refused.trade_id is not None:
-                out["trade_id"] = refused.trade_id
-            return out
-        result: dict[str, Any] = {
-            "ok": True,
-            "trade_id": recorded.trade_id,
-            "position_count": recorded.position_count,
-        }
-        # Added only when non-empty, so the common-case response has no extra key.
-        if recorded.expansion_notes:
-            result["account_expansion"] = recorded.expansion_notes
-        return result
 
     @logged_tool(tool="router.list_brokers")
     async def list_brokers(self) -> dict[str, Any]:
@@ -695,7 +225,7 @@ class ExecutionEngine:
         """Fan out `get_holdings_at_broker` across selected brokers in parallel."""
         names = self._resolve_brokers(brokers)
         results = await asyncio.gather(
-            *(self.broker_servers[n].get_holdings_at_broker(ticker) for n in names),
+            *(self.read_holdings(n, ticker) for n in names),
             return_exceptions=True,
         )
         per_broker: list[dict[str, Any]] = []
@@ -703,11 +233,7 @@ class ExecutionEngine:
             if isinstance(res, Exception):
                 per_broker.append({"broker": name, "ok": False, "error": str(res)})
             else:
-                # ISC-16: scrub credential-shaped keys from the broker SDK
-                # payload before it leaves the process.
-                per_broker.append(
-                    {"broker": name, "ok": True, "holdings": strip_credentials(res)}
-                )
+                per_broker.append({"broker": name, "ok": True, "holdings": res})
         return {"ticker": ticker, "brokers": per_broker}
 
     @logged_tool(tool="router.validate_targets")
@@ -788,22 +314,16 @@ class ExecutionEngine:
         """Per-broker account_ids — one `list_accounts_at_broker` call per
         broker, in parallel.
 
-        Returns `(accounts_by_broker, discovery_skips)`. A broker that raises
-        `AccountDiscoveryError` is EXCLUDED from the fan-out and reported in
+        Returns `(accounts_by_broker, discovery_skips)`. A broker whose
+        discovery raises is EXCLUDED from the fan-out and reported in
         `discovery_skips` as `(broker, detail)`; its siblings are unaffected.
 
-        That guard fires whenever a `multi_account=True` spec's session yields
-        no real ids — which a merely expired token is enough to cause, because
-        several session initializers swallow an auth failure into
-        `sessions[key] = None` (e.g. `get_fennel_session`). Raising here would
-        turn one broker's dead token into an estate-wide abort mid-buy-window,
-        so the skip is per broker. It is surfaced rather than swallowed:
-        `propose_order` merges `discovery_skips` into its `skipped_brokers`,
-        which is what stops this being the silent degradation the guard exists
-        to prevent (ADR 0007).
-
-        Any other exception drops the broker without reporting it. That silent
-        drop is a known defect, tracked separately.
+        The usual cause is `AccountDiscoveryError`: a `multi_account=True`
+        broker whose session yielded no real ids, which a merely expired
+        token is enough to cause. Raising here would turn one broker's dead
+        token into an estate-wide abort mid-buy-window, so the skip is per
+        broker. It is surfaced rather than swallowed: `propose_order` merges
+        `discovery_skips` into its `skipped_brokers` (ADR 0007).
         """
         async def _one(name: str) -> tuple[str, list[str]]:
             return name, await self.broker_servers[name].list_accounts_at_broker()
@@ -820,14 +340,17 @@ class ExecutionEngine:
             if isinstance(r, AccountDiscoveryError):
                 skips.append((broker_name, str(r)))
                 continue
-            if isinstance(r, BaseException):
+            if isinstance(r, Exception):
+                skips.append((broker_name, f"{type(r).__name__}: {r}"))
                 continue
+            if isinstance(r, BaseException):
+                raise r
             name, accounts = r
             # Order-preserving dedup: a broker session that reports the same
             # account_id twice must not produce two legs, which would be two
             # orders on the same account.
             deduped = list(dict.fromkeys(str(a) for a in accounts or []))
-            out[name] = deduped if deduped else [DEFAULT_PLACEHOLDER_ACCOUNT_ID]
+            out[name] = deduped if deduped else [BLIND_ACCOUNT_ID]
         return out, skips
 
     def _build_intent(
@@ -876,11 +399,34 @@ class ExecutionEngine:
         EXACT (broker, account) target; `execute_order` looks the legs up by
         `proposal_id`.
         """
+        return await self.propose(
+            ticker=ticker,
+            qty=qty,
+            side=side,
+            brokers=brokers,
+            price=price,
+            dry_run=dry_run,
+            accounts=accounts,
+        )
+
+    async def propose(
+        self,
+        *,
+        ticker: str,
+        qty: float,
+        side: str,
+        brokers: list[str] | str | None,
+        price: float | None,
+        dry_run: bool,
+        accounts: dict[str, list[str]] | None,
+    ) -> dict[str, Any]:
+        """`propose_order` without its tool-call log line, for a caller that is
+        itself a logged tool (the router's `sell_arrived`)."""
         names = self._resolve_brokers(brokers)
         accounts_by_broker, discovery_skips = await self._discover_accounts(names)
         reject_untargetable_brokers(
             accounts,
-            {n for n in names if (s := registry.get(n)) and s.account_scoped_trade},
+            {n for n in names if self.broker_servers[n].account_scoped_trade},
             known_brokers=set(names),
         )
         accounts_by_broker = filter_accounts_by_selection(accounts_by_broker, accounts)
@@ -892,12 +438,10 @@ class ExecutionEngine:
             price=price,
             dry_run=dry_run,
         )
-        ref_price = price if price is not None else 0.0
-        proposal, decision = gate_order(
-            self.core,
+        proposal, decision = self.core.propose_order(
             intent,
             self.provider,
-            ref_price=ref_price,
+            ref_price=price if price is not None else 0.0,
         )
         return {
             "proposal_id": proposal.proposal_id,
@@ -938,13 +482,13 @@ class ExecutionEngine:
         *,
         proposal_id: str,
         dry_run: bool = False,
-    ) -> dict[str, Any]:
+    ) -> ExecutionResult:
         """Fan out the live order using a previously minted fan-out proposal.
 
         Per-leg-token model:
           1. Look up the Proposal by `proposal_id` — pulls all N LegProposals.
-          2. Dispatch each leg via `InProcessBroker.place_at_broker` with that
-             leg's own token. The broker validates the leg token against its
+          2. Dispatch each leg via `place_at_broker` with that leg's own
+             token. The broker validates the leg token against its
              single-target intent (consumed atomically inside the gate).
           3. Per-leg failures isolate; one leg's intent_mismatch or
              token_already_used does NOT halt sibling legs.
@@ -956,137 +500,74 @@ class ExecutionEngine:
         """
         proposal = self.core.proposal_store.get_proposal(proposal_id)
         if proposal is None:
-            return {
-                "proposal_id": proposal_id,
-                "dry_run": dry_run,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "proposal_not_found",
-                "detail": f"no proposal with id {proposal_id}",
-            }
-
+            return ExecutionResult.rejected(
+                proposal_id, dry_run, "proposal_not_found", f"no proposal with id {proposal_id}"
+            )
         if not proposal.legs:
-            return {
-                "proposal_id": proposal_id,
-                "dry_run": dry_run,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "empty_proposal",
-                "detail": "proposal has no legs",
-            }
-
-        # The Proposal is self-describing (ADR 0005): it carries the order
-        # params it authorizes, so execute is sufficient from the durable store
-        # alone — no engine-side intent cache, works across restarts and across
-        # processes. The per-leg intent_hash remains the security authority.
-        ticker = proposal.ticker
-        qty = proposal.qty
-        side = proposal.side.value
-        price = proposal.price
-
+            return ExecutionResult.rejected(
+                proposal_id, dry_run, "empty_proposal", "proposal has no legs"
+            )
         # dry_run is bound into each leg's intent_hash, so a proposal is born
         # live-or-dry. Enforce that the caller's dry_run matches what was minted
         # rather than silently flipping the order's mode (or failing every leg
         # with an opaque intent_mismatch).
         if dry_run != proposal.dry_run:
-            return {
-                "proposal_id": proposal_id,
-                "dry_run": dry_run,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "dry_run_mismatch",
-                "detail": (
-                    f"proposal minted with dry_run={proposal.dry_run}; "
-                    f"execute called with dry_run={dry_run}"
-                ),
-            }
-
-        async def _place_leg(leg: Any) -> Any:
-            # A proposal can outlive the broker set that minted it (broker
-            # SDK import failure on restart). A missing
-            # broker server is a per-leg failure, not a raw KeyError that
-            # aborts the whole fan-out.
-            server = self.broker_servers.get(leg.broker)
-            if server is None:
-                return {
-                    "broker": leg.broker,
-                    "account_id": leg.account_id,
-                    "ok": False,
-                    "dry_run": dry_run,
-                    "idempotency_key": "",
-                    "reason": "broker_unavailable",
-                    "detail": f"no broker server registered for {leg.broker!r}",
-                }
-            return await server.place_at_broker(
-                ticker=ticker,
-                qty=qty,
-                side=side,
-                price=price,
-                account_id=leg.account_id,
-                dry_run=dry_run,
-                confirmation_token=leg.token,
+            return ExecutionResult.rejected(
+                proposal_id,
+                dry_run,
+                "dry_run_mismatch",
+                f"proposal minted with dry_run={proposal.dry_run}; "
+                f"execute called with dry_run={dry_run}",
             )
 
-        legs = await asyncio.gather(
-            *(_place_leg(leg) for leg in proposal.legs),
-            return_exceptions=True,
-        )
-        results: list[dict[str, Any]] = []
-        success_count = 0
-        failure_count = 0
-        for leg_proposal, leg in zip(proposal.legs, legs):
-            name = leg_proposal.broker
-            if isinstance(leg, BaseException):
-                # Exception legs keep the full leg shape (account_id + reason
-                # + detail), so renderers and completion tracking treat them
-                # like any other failed leg.
-                results.append(
-                    {
-                        "broker": name,
-                        "account_id": leg_proposal.account_id,
-                        "ok": False,
-                        "dry_run": dry_run,
-                        "idempotency_key": "",
-                        "reason": "exception",
-                        "detail": str(leg),
-                        "error": str(leg),  # duplicate of `detail`, for clients that read `error`
-                    }
+        # The Proposal is self-describing (ADR 0005): it carries the order
+        # params it authorizes, so execute is sufficient from the durable store
+        # alone — no engine-side intent cache, works across restarts and across
+        # processes. The per-leg intent_hash remains the security authority.
+        side = proposal.side.value
+
+        def failed(leg: LegProposal, reason: str, detail: str) -> PlaceResult:
+            return PlaceResult(
+                broker=leg.broker,
+                account_id=leg.account_id,
+                ok=False,
+                dry_run=dry_run,
+                idempotency_key="",
+                reason=reason,
+                detail=detail,
+            )
+
+        async def place(leg: LegProposal) -> PlaceResult:
+            # A proposal can outlive the broker set that minted it (broker SDK
+            # import failure on restart): a per-leg failure, not a KeyError
+            # that aborts the whole fan-out.
+            server = self.broker_servers.get(leg.broker)
+            if server is None:
+                return failed(
+                    leg, "broker_unavailable", f"no broker server registered for {leg.broker!r}"
                 )
-                failure_count += 1
-            elif isinstance(leg, dict):
-                # broker_unavailable leg from _place_leg — already leg-shaped.
-                results.append(leg)
-                failure_count += 1
-            else:
-                r = {
-                    "broker": leg.broker,
-                    "account_id": leg.account_id,
-                    "ok": leg.ok,
-                    "dry_run": leg.dry_run,
-                    "idempotency_key": leg.idempotency_key,
-                    "reason": leg.reason,
-                    "detail": leg.detail,
-                }
-                results.append(r)
-                if leg.ok:
-                    success_count += 1
-                else:
-                    failure_count += 1
-        return {
-            "ticker": ticker,
-            "side": side,
-            "qty": qty,
-            "dry_run": dry_run,
-            "results": results,
-            "success_count": success_count,
-            "failure_count": failure_count,
-        }
+            try:
+                return await server.place_at_broker(
+                    ticker=proposal.ticker,
+                    qty=proposal.qty,
+                    side=side,
+                    price=proposal.price,
+                    account_id=leg.account_id,
+                    dry_run=dry_run,
+                    confirmation_token=leg.token,
+                )
+            except Exception as exc:  # noqa: BLE001 — one leg's failure must not sink its siblings
+                return failed(leg, "exception", str(exc))
+
+        legs = await asyncio.gather(*(place(leg) for leg in proposal.legs))
+        return ExecutionResult(
+            proposal_id=proposal_id,
+            dry_run=dry_run,
+            ticker=proposal.ticker,
+            side=side,
+            qty=proposal.qty,
+            legs=tuple(legs),
+        )
 
     @logged_tool(tool="router.place_order")
     async def place_order(
@@ -1099,7 +580,7 @@ class ExecutionEngine:
         price: float | None = None,
         dry_run: bool = True,
         proposal_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> ExecutionResult:
         """Convenience: propose-then-execute in one call.
 
         - With no proposal_id + dry_run=True: propose + execute as dry-run preview.
@@ -1130,7 +611,6 @@ class ExecutionEngine:
 
 
 __all__ = [
-    "DEFAULT_PLACEHOLDER_ACCOUNT_ID",
     "PermissiveAccountStatusProvider",
     "load_all_broker_specs",
     "ExecutionEngine",

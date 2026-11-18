@@ -99,12 +99,11 @@ class Proposal:
 
 @dataclass
 class GateDecision:
-    """Result of `gate_order()`. allowed=False means the broker call MUST NOT
-    happen; rejections always include a reason and a human-readable message."""
+    """What the gate allowed: from `propose_order`, the accounts it dropped
+    from the fan-out; from `gate_execute_leg`, the leg's idempotency key. A
+    refusal is never a decision: the gate raises `GateError`."""
 
     allowed: bool
-    reason: str | None = None
-    message: str | None = None
     idempotency_key: str | None = None
     skipped_brokers: list[tuple[str, str, str]] = field(default_factory=list)
     """List of (broker, account_id, reason) skipped from a fan-out without halting the rest."""

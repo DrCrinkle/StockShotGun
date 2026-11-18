@@ -148,10 +148,16 @@ def test_ad_hoc_sweep_envelope_and_classification(tmp_path, brokers):
     assert [r["broker"] for r in data["sellable"]] == ["Fennel"]
 
 
-def test_nothing_readable_exits_with_credential_missing(tmp_path, brokers):
+def test_nothing_read_because_a_read_failed_is_a_read_failure(tmp_path, brokers):
     exit_code, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Tradier", "Public"]))
-    assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert exit_code == ExitCode.AUTH_SESSION_FAILURE
     assert {r["status"] for r in data["results"]} == {"skipped", "error"}
+
+
+def test_nothing_read_because_nothing_is_configured_is_credential_missing(tmp_path, brokers):
+    exit_code, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Tradier"]))
+    assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    assert {r["status"] for r in data["results"]} == {"skipped"}
 
 
 def test_invalid_ratio_is_rejected(tmp_path, brokers):

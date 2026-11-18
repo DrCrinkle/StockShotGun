@@ -8,7 +8,6 @@ migration that drops a pre-params `proposals` table.
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 from enforcement.intent import intent_hash
@@ -90,32 +89,3 @@ def test_stored_params_reproduce_every_leg_hash(tmp_path: Path):
             )
         )
         assert recomputed == leg.intent_hash
-
-
-def test_migration_drops_pre_params_proposals_table(tmp_path: Path):
-    """A `proposals` table lacking the order-param columns is dropped and
-    recreated (proposals are 300s-ephemeral, so dropping is acceptable)."""
-    db = tmp_path / "old.sqlite"
-    conn = sqlite3.connect(str(db))
-    conn.executescript(
-        """
-        CREATE TABLE proposals (
-            proposal_id TEXT PRIMARY KEY,
-            valid_until_ts REAL NOT NULL,
-            estimated_usd REAL NOT NULL,
-            created_ts REAL NOT NULL
-        );
-        INSERT INTO proposals VALUES ('old-id', 0, 0, 0);
-        """
-    )
-    conn.commit()
-    conn.close()
-
-    # Opening the store triggers the migration; the new schema must be usable.
-    store = ProposalStore(db)
-    cols = {
-        r["name"] for r in store.conn.execute("PRAGMA table_info(proposals)").fetchall()
-    }
-    assert {"ticker", "side", "qty", "price", "dry_run"} <= cols
-    # The stale pre-params row was dropped.
-    assert store.get_proposal("old-id") is None

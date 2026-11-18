@@ -35,6 +35,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from execution.ports import ExecutionResult
 from execution.redaction import is_credential_key
 from typing import Any, Awaitable, Callable
 
@@ -77,6 +78,8 @@ def _redact(value: Any) -> Any:
 
 def _summarize_result(result: Any) -> dict[str, Any]:
     """Compress an arbitrary tool result into a small log-friendly dict."""
+    if isinstance(result, ExecutionResult):
+        result = result.as_dict()
     if isinstance(result, dict):
         keys = list(result.keys())
         summary: dict[str, Any] = {"shape": "dict", "keys": keys[:12]}

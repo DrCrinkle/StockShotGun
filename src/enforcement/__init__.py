@@ -1,7 +1,7 @@
 """Shared safety enforcement library for StockShotGun.
 
 Every order-placing code path — CLI, TUI, router MCP, per-broker MCPs — runs
-through the ExecutionEngine, which calls `gate_order(...)` before any live
+through the ExecutionEngine, which calls `EnforcementCore.propose_order` before any live
 broker call.
 This is the single source of truth for: dollar limits, dry-run defaults,
 intent-binding confirmation tokens, idempotency keys, reconciliation, the
@@ -28,7 +28,7 @@ from enforcement.errors import (
     TokenExpired,
     TokenInvalid,
 )
-from enforcement.gate import EnforcementCore, gate_order
+from enforcement.gate import EnforcementCore
 from enforcement.intent import idempotency_key, intent_hash
 from enforcement.propose_execute import (
     ProposalStore,
@@ -69,7 +69,6 @@ __all__ = [
     "TokenAlreadyUsed",
     "TokenExpired",
     "TokenInvalid",
-    "gate_order",
     "idempotency_key",
     "intent_hash",
     "propose_fanout",

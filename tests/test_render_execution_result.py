@@ -23,7 +23,7 @@ authoritative statement):
 
 from __future__ import annotations
 
-from cli.submission import aggregate_execution_results, render_execution_result
+from orders.submission import aggregate_execution_results, render_execution_result
 from cli_runtime import ExitCode, compute_trade_exit_code
 
 

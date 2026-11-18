@@ -1,28 +1,24 @@
 """`--from-file` batch: validate a JSON order file, then run every order
-through the shared submission flow (`cli.submission`) and render the batch
+through the shared submission flow (`orders.submission`) and render the batch
 envelope."""
 
 import json
 from typing import Any, cast
 
-from cli_runtime import (  # type: ignore[import-untyped]
-    CliRuntimeError,
-    ExitCode,
-    compute_trade_exit_code,
-)
-from brokers import registry  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
+from brokers import registry
 from cli.common import (
     Brokerage,
     MessageSink,
-    _mock_batch_results,
     _raise_parser_error,
+    brokerage_for,
     check_brokers,
-    live_brokerage,
-    print_summary,
+    render_submission,
+    run_label,
     store_path,
     submit,
 )
-from cli.submission import Order, tally
+from orders.submission import Order
 
 
 def _validate_batch_orders(file_path):
@@ -136,34 +132,15 @@ def _validate_batch_orders(file_path):
 
 
 async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | None = None):
-    if args.action not in (None, "buy", "sell"):
-        _raise_parser_error(
-            parser,
-            f"--from-file runs a batch of buy/sell orders; it cannot be combined with {args.action}",
-            context,
-        )
-
     orders, brokers_to_use = _validate_batch_orders(args.from_file)
     if args.broker:
         brokers_to_use = check_brokers(args.broker, parser, context)
         for order in orders:
             order["selected_brokers"] = args.broker
 
-    if context.mock_brokers:
-        results = _mock_batch_results(orders)
-        if context.output_format != "json":
-            print(f"\nMOCK BATCH RUN: {len(orders)} order(s)")
-        return ExitCode.SUCCESS, {
-            "mock": True,
-            "batch": True,
-            "order_count": len(orders),
-            "results": results,
-            "messages": ["Mock mode: no live broker calls were executed"],
-        }
-
     if context.output_format != "json":
         print(
-            f"\n{'DRY RUN ' if context.dry_run else ''}BATCH RUN: {len(orders)} order(s) "
+            f"\n{run_label(context)}BATCH RUN: {len(orders)} order(s) "
             f"across {len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
         )
     messages = MessageSink(context)
@@ -179,39 +156,30 @@ async def _run_batch_from_file(args, parser, context, brokerage: Brokerage | Non
             )
             for order in orders
         ],
-        brokerage=brokerage or await live_brokerage(),
+        brokerage=brokerage or await brokerage_for(context),
         context=context,
         store_path=store_path(args),
         messages=messages,
     )
     validation_skipped = [s.as_dict() for s in submission.validation_skipped]
+    # Skips are counted, not listed in the per-order statuses.
+    exit_code, results = render_submission(
+        submission,
+        context,
+        nothing_proposed="All orders failed pre-flight validation; nothing to execute",
+    )
 
     if not submission.proposed:
-        if context.output_format != "json":
-            print("All orders failed pre-flight validation; nothing to execute")
-        return ExitCode.CONFIG_CREDENTIAL_MISSING, {
+        return exit_code, {
             "batch": True,
             "order_count": len(orders),
             "brokers": brokers_to_use,
-            "results": {
-                "successful": 0,
-                "failed": 0,
-                "skipped": len(validation_skipped),
-                "statuses": [],
-            },
+            "results": results,
             "validation_skipped": validation_skipped,
             "messages": messages.lines,
         }
 
-    # Skips are counted, not listed in the per-order statuses.
-    results = tally(submission.completed)
-    results["skipped"] = len(submission.validation_skipped) + len(
-        submission.discovery_skipped
-    )
-    if context.output_format != "json":
-        print_summary(results)
-
-    return compute_trade_exit_code(results), {
+    return exit_code, {
         "batch": True,
         "dry_run": submission.dry_run,
         "order_count": len(submission.proposed),

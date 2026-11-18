@@ -58,3 +58,7 @@ class LiveOrderRequiresConfirmation(GateError):
 
 class AuditChainBroken(GateError):
     reason = "audit_chain_broken"
+
+
+class MalformedSafetySetting(GateError):
+    reason = "malformed_safety_setting"

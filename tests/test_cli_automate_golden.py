@@ -24,6 +24,7 @@ from cli.common import Brokerage
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from enforcement import GateError
+from execution.ports import ExecutionResult, PlaceResult
 from rsa_domain.recap import AutomationRecapStore
 
 BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
@@ -102,34 +103,26 @@ def _automate(recap_file, db, engine, context=None, broker=("Public",), default_
 
 
 def _rejection(pid):
-    return {
-        "proposal_id": pid,
-        "dry_run": False,
-        "results": [],
-        "success_count": 0,
-        "failure_count": 0,
-        "rejected": True,
-        "reason": "proposal_not_found",
-        "detail": f"no proposal with id {pid}",
-    }
+    return ExecutionResult.rejected(
+        pid, False, "proposal_not_found", f"no proposal with id {pid}"
+    )
 
 
 def _legs(pid, ticker, side, legs):
-    return {
-        "proposal_id": pid,
-        "ticker": ticker,
-        "side": side,
-        "qty": 1,
-        "dry_run": False,
-        "results": [
-            {"broker": broker, "account_id": account_id, "ok": ok, "dry_run": False,
-             "idempotency_key": f"k-{pid}-{account_id}", "reason": None if ok else "boom",
-             "detail": "placed" if ok else "broker error"}
+    return ExecutionResult(
+        proposal_id=pid,
+        dry_run=False,
+        ticker=ticker,
+        side=side,
+        qty=1,
+        legs=tuple(
+            PlaceResult(broker=broker, account_id=account_id, ok=ok, dry_run=False,
+                        idempotency_key=f"k-{pid}-{account_id}",
+                        reason=None if ok else "boom",
+                        detail="placed" if ok else "broker error")
             for broker, account_id, ok in legs
-        ],
-        "success_count": sum(1 for *_x, ok in legs if ok),
-        "failure_count": sum(1 for *_x, ok in legs if not ok),
-    }
+        ),
+    )
 
 
 def test_automate_proposes_and_executes_a_due_buy(recap_file, db):
@@ -143,6 +136,28 @@ def test_automate_proposes_and_executes_a_due_buy(recap_file, db):
     assert data["results"]["successful"] == 1
     assert data["executed_buy_signals"] == [1]
     assert _statuses(db, "buy_signals") == {1: "executed"}
+
+
+def test_a_mock_run_reaches_no_broker_and_marks_nothing_executed(recap_file, db):
+    _seed_buys(db, "TSLA")
+    _seed_sell(db, "AREB")
+    args = SimpleNamespace(
+        recap_file=recap_file, db_path=db, today_mmdd=None, default_qty=1, broker=["Public"]
+    )
+
+    # No brokerage handed in: the command selects the mock one itself.
+    exit_code, data = asyncio.run(
+        _run_automate_from_recap(args, parser=None, context=_ctx(mock_brokers=True))
+    )
+
+    assert exit_code == ExitCode.SUCCESS
+    assert data["dry_run"] is True
+    assert data["generated_orders"] == 2  # the buy, and the sell of the mock share
+    assert data["results"]["successful"] == 2
+    assert data["executed_buy_signals"] == []
+    assert data["executed_sell_triggers"] == []
+    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 def test_automate_aborts_wholesale_on_first_gate_rejection(recap_file, db):

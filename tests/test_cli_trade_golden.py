@@ -24,6 +24,7 @@ from cli.trade import run_trade
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from execution.engine import AccountTargetError
+from execution.ports import ExecutionResult
 from harness import make_core
 
 
@@ -58,9 +59,12 @@ def test_mock_buy_envelope_is_pinned():
     args = _args(quantity=10, ticker="TSLA", broker=["Public", "Robinhood"])
     exit_code, data = asyncio.run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
 
+    # A mock run is the real order run against the mock engine, as a
+    # rehearsal: the same envelope as a dry run, with `mock: True`.
     assert exit_code == ExitCode.SUCCESS
-    assert data == {
+    assert {k: v for k, v in data.items() if k != "messages"} == {
         "mock": True,
+        "dry_run": True,
         "order": {
             "action": "buy",
             "quantity": 10,
@@ -73,11 +77,19 @@ def test_mock_buy_envelope_is_pinned():
             "failed": 0,
             "skipped": 0,
             "statuses": [
-                {"successful": ["Public", "Robinhood"], "failed": [], "skipped": []}
+                {
+                    "ticker": "TSLA",
+                    "action": "buy",
+                    "successful": ["Public", "Robinhood"],
+                    "failed": [],
+                    "skipped": [],
+                }
             ],
         },
-        "messages": ["Mock mode: no live broker calls were executed"],
+        "validation_skipped": [],
+        "discovery_skipped": [],
     }
+    assert "✓ Public: mock: no broker called" in data["messages"]
 
 
 def test_mock_sell_with_limit_price_is_pinned():
@@ -93,7 +105,7 @@ def test_mock_sell_with_limit_price_is_pinned():
         "selected_brokers": ["Public"],
     }
     assert data["results"]["statuses"] == [
-        {"successful": ["Public"], "failed": [], "skipped": []}
+        {"ticker": "AAPL", "action": "sell", "successful": ["Public"], "failed": [], "skipped": []}
     ]
 
 
@@ -228,16 +240,9 @@ def test_multi_account_fan_out_renders_per_leg():
 def test_execute_rejection_is_not_success():
     engine = FakeEngine(
         executions=[
-            {
-                "proposal_id": "p1",
-                "dry_run": False,
-                "results": [],
-                "success_count": 0,
-                "failure_count": 0,
-                "rejected": True,
-                "reason": "proposal_not_found",
-                "detail": "no proposal with id p1",
-            }
+            ExecutionResult.rejected(
+                "p1", False, "proposal_not_found", "no proposal with id p1"
+            )
         ]
     )
     with pytest.raises(CliRuntimeError) as excinfo:
@@ -366,6 +371,8 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     from execution.in_process import AccountDiscoveryError
 
     class _NoAccounts:
+        account_scoped_trade = False
+
         async def list_accounts_at_broker(self):
             raise AccountDiscoveryError("session yielded no real account_ids")
 
@@ -373,7 +380,6 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
         broker_servers={"Public": _NoAccounts(), "Robinhood": _NoAccounts()},
         core=make_core(tmp_path),
         provider=PermissiveAccountStatusProvider(),
-        store_path=str(tmp_path / "automation.sqlite3"),
     )
 
     async def init_sessions(brokers):

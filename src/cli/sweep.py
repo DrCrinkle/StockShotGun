@@ -1,6 +1,6 @@
 """`sweep` command handler — post-reverse-split share detection across brokers.
 
-Two forms, both over `rsa_domain` (the same sweep the engine's `run_sweep`
+Two forms, both over `rsa_domain` (the same sweep the router's `run_sweep`
 MCP tool runs): `sweep TICKER --ratio N:D --pre-qty N` reads every account at
 the chosen brokers; `sweep --from-trade ID` classifies a ledger trade's
 positions and records what it saw.
@@ -10,34 +10,31 @@ from dataclasses import asdict
 from datetime import date, datetime
 from typing import Any
 
-from brokers import registry, session_manager  # type: ignore[import-untyped]
-from cli_runtime import (  # type: ignore[import-untyped]
+from cli_runtime import (
     CliRuntimeError,
     ExitCode,
 )
-from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
-from rsa_domain.service import (  # type: ignore[import-untyped]
+from rsa_domain.ratio import parse_ratio
+from rsa_domain.service import (
     InvalidSplitRatio,
     RsaService,
     sweep_ticker,
 )
-from rsa_domain.sweep import (  # type: ignore[import-untyped]
+from rsa_domain.sweep import (
     HoldingsReader,
     SweepResult,
     SweepStatus,
     status_summary,
 )
 
-from cli.common import _raise_parser_error, check_brokers, selected_brokers, store_path
-
-
-async def _read_registry_holdings(broker: str, symbol: str) -> Any:
-    return await registry.resolve_holdings(broker)(symbol)
-
-
-async def _read_mock_holdings(broker: str, symbol: str) -> Any:
-    """`--mock-brokers`: every broker holds one share in one mock account."""
-    return {f"MOCK-{broker.upper()}": [{"symbol": symbol, "quantity": 1}]}
+from cli.common import (
+    _raise_parser_error,
+    brokerage_for,
+    check_brokers,
+    selected_brokers,
+    store_path,
+)
+from orders.rsa_reader import ledger_reader
 
 
 def _sweep_result_to_dict(result: SweepResult) -> dict[str, Any]:
@@ -98,14 +95,13 @@ def _print_sweep_results(
 async def _holdings_reader(
     brokers: list[str], context, live: HoldingsReader | None
 ) -> HoldingsReader:
-    """The mock reader under `--mock-brokers`; else `live` (a test's), or the
-    registry's holdings fns once the brokers' sessions are up."""
-    if context.mock_brokers:
-        return _read_mock_holdings
-    if live is not None:
+    """`live` (a test's), else the command's engine's holdings reader once
+    the brokers' sessions are up (the mock engine's under `--mock-brokers`)."""
+    if live is not None and not context.mock_brokers:
         return live
-    await session_manager.initialize_selected_sessions(brokers)
-    return _read_registry_holdings
+    brokerage = await brokerage_for(context)
+    await brokerage.init_sessions(brokers)
+    return ledger_reader(brokerage.engine)
 
 
 async def _sweep_trade(args, parser, context, live: HoldingsReader | None) -> dict[str, Any]:
@@ -195,10 +191,16 @@ async def _run_sweep(args, parser, context, read_holdings: HoldingsReader | None
     sellable_statuses = {SweepStatus.SHARE_ARRIVED}
     if args.force:
         sellable_statuses.add(SweepStatus.AMBIGUOUS)
-    nothing_read = bool(results) and all(
-        result.status in {SweepStatus.SKIPPED, SweepStatus.ERROR} for result in results
-    )
-    exit_code = ExitCode.CONFIG_CREDENTIAL_MISSING if nothing_read else ExitCode.SUCCESS
+    # Nothing read at all: no broker configured (3), or a read that failed
+    # (4, as `holdings` reports a failed read).
+    unread = {result.status for result in results}
+    exit_code = ExitCode.SUCCESS
+    if results and unread <= {SweepStatus.SKIPPED, SweepStatus.ERROR}:
+        exit_code = (
+            ExitCode.AUTH_SESSION_FAILURE
+            if SweepStatus.ERROR in unread
+            else ExitCode.CONFIG_CREDENTIAL_MISSING
+        )
 
     return exit_code, {
         "mock": context.mock_brokers,

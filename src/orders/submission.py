@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from brokers.accounts import is_blind
 from enforcement import GateError
 from execution.engine import AccountTargetError
-from rsa_domain.service import RsaService, TradeRefused  # type: ignore[import-untyped]
+from orders.rsa_reader import ledger_reader
+from rsa_domain.service import RsaService, TradeRefused
 
 DRY_RUN_BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
 
@@ -65,12 +67,12 @@ class Skip:
 
 
 def leg_label(broker: str, account_id: str | None) -> str:
-    """`Broker` for a broker's single placeholder account, else `Broker:account`.
+    """`Broker` for a blind leg, else `Broker:account`.
 
-    The `primary` placeholder names no real account, so it is left out;
+    The blind placeholder names no real account, so it is left out;
     multi-account fan-out shows each account.
     """
-    if not account_id or account_id == "primary":
+    if is_blind(account_id):
         return broker
     return f"{broker}:{account_id}"
 
@@ -217,6 +219,43 @@ class Submission:
     def discovery_skipped(self) -> list[Skip]:
         return [s for o in self.outcomes for s in o.discovery_skipped]
 
+    def results(self, *, list_skips: bool = False) -> dict[str, Any]:
+        """`{successful, failed, skipped, statuses}` for the whole run.
+
+        Counts are per leg over the executed orders; `skipped` counts every
+        broker that sat an order out (pre-flight or account discovery).
+        `list_skips` also names each order's skipped brokers in its status,
+        giving an order that never executed a status of its own.
+        """
+        statuses: list[dict[str, Any]] = []
+        successful = failed = 0
+        for outcome in self.outcomes:
+            skipped = [s.broker for s in outcome.validation_skipped + outcome.discovery_skipped]
+            if outcome.executed:
+                rendered = outcome.rendered()
+                successful += rendered["successful"]
+                failed += rendered["failed"]
+                (status,) = rendered["statuses"]
+            elif list_skips:
+                status = {
+                    "ticker": outcome.order.ticker,
+                    "action": outcome.order.action,
+                    "successful": [],
+                    "failed": [],
+                    "skipped": [],
+                }
+            else:
+                continue
+            if list_skips:
+                status["skipped"].extend(skipped)
+            statuses.append(status)
+        return {
+            "successful": successful,
+            "failed": failed,
+            "skipped": len(self.validation_skipped) + len(self.discovery_skipped),
+            "statuses": statuses,
+        }
+
 
 class OrderRefused(Exception):
     """`propose_order` refused an order. Proposing runs for every order before
@@ -330,7 +369,7 @@ async def record_buy(
             ticker=order.ticker,
             split_ratio=ratio,
             execution=execution,
-            read_holdings=engine.read_holdings,
+            read_holdings=ledger_reader(engine),
             expected_split_date=terms.split_date,
             signal_id=terms.signal_id,
         )
@@ -432,9 +471,8 @@ async def submit_orders(
                 f"executing proposal {proposal_id[:12]}… for {outcome.order.label} "
                 f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
-            outcome.execution = await engine.execute_order(
-                proposal_id=proposal_id, dry_run=dry_run
-            )
+            executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
+            outcome.execution = executed.as_dict()
             if outcome.rejected:
                 say(
                     f"✗ {outcome.order.label} rejected by enforcement gate "

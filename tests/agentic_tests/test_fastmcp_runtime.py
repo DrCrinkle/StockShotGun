@@ -14,7 +14,6 @@ from enforcement import (
     EnforcementCore,
     OrderIntent,
     OrderSide,
-    gate_order,
 )
 from harness import make_core
 
@@ -97,7 +96,7 @@ def test_place_at_broker_tool_round_trips_through_fastmcp(core: EnforcementCore)
         def get_observed_qty(self, b, a, t):
             return 0.0
 
-    proposal, _ = gate_order(core, intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
 
     result = asyncio.run(
         app.call_tool(

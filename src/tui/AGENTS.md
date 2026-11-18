@@ -10,7 +10,7 @@ Root AGENTS.md conventions apply; this file documents TUI-only event-loop and in
 ## STRUCTURE
 ```
 src/tui/
-├── app.py              # Main loop, frame assembly, order queue; submits via cli.submission
+├── app.py              # Main loop, frame assembly, order queue; submits via orders.submission
 ├── broker_status.py    # Pure: each broker's status-line state from the order outcomes
 ├── input_handler.py    # CRITICAL: MFA/sync input interception via modal dialogs
 ├── config.py           # Constants (palette, modal dims)
@@ -34,7 +34,7 @@ src/tui/
 - Routes to `ResponseBox` widget with debounced redraws (100ms)
 - Prevents flickering during high-volume concurrent order updates
 
-**Order submission (`cli/submission.py`):**
+**Order submission (`orders/submission.py`):**
 - `submit_all_orders` hands the queued orders to `submit_orders`, the same flow
   the CLI runs, with `stop_on_rejection=False`: an execute-time rejection is
   shown and the remaining orders still execute.

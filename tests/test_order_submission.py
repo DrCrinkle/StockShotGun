@@ -1,4 +1,4 @@
-"""The one order-submission flow (`cli.submission.submit_orders`).
+"""The one order-submission flow (`orders.submission.submit_orders`).
 
 Every surface that places orders (buy/sell, batch, automate, TUI) runs it, so
 its guarantees are pinned here once: sessions before the engine, every order
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from cli.submission import (
+from orders.submission import (
     DRY_RUN_BANNER,
     Order,
     OrderRefused,
@@ -26,6 +26,7 @@ from cli.submission import (
 from engine_fake import FakeEngine
 from enforcement import GateError
 from execution.engine import ExecutionEngine
+from execution.ports import ExecutionResult, PlaceResult
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,20 +56,18 @@ def _submit(orders, engine, *, messages=None, stop=True, dry_run=False, on_execu
 
 
 def _rejection(reason="breaker_open", detail="circuit open"):
-    return {"dry_run": False, "results": [], "success_count": 0, "failure_count": 0,
-            "rejected": True, "reason": reason, "detail": detail}
+    return ExecutionResult.rejected("p", False, reason, detail)
 
 
 def _failed_legs(ticker, brokers, reason="broker_error", detail="insufficient funds"):
-    return {
-        "ticker": ticker, "side": "buy", "qty": 1, "dry_run": False,
-        "results": [
-            {"broker": b, "account_id": "primary", "ok": False, "dry_run": False,
-             "idempotency_key": f"k-{b}", "reason": reason, "detail": detail}
+    return ExecutionResult(
+        proposal_id="p", dry_run=False, ticker=ticker, side="buy", qty=1,
+        legs=tuple(
+            PlaceResult(broker=b, account_id="primary", ok=False, dry_run=False,
+                        idempotency_key=f"k-{b}", reason=reason, detail=detail)
             for b in brokers
-        ],
-        "success_count": 0, "failure_count": len(brokers),
-    }
+        ),
+    )
 
 
 def _discovery_skip(broker="Fennel"):
@@ -300,8 +299,9 @@ def test_only_the_submission_flow_proposes_or_executes_orders():
         ROOT / "src" / "main.py",
         *sorted((ROOT / "src" / "cli").glob("*.py")),
         *sorted((ROOT / "src" / "tui").glob("*.py")),
+        *sorted((ROOT / "src" / "orders").glob("*.py")),
     ]
-    flow = ROOT / "src" / "cli" / "submission.py"
+    flow = ROOT / "src" / "orders" / "submission.py"
     callers = [
         path.relative_to(ROOT).as_posix()
         for path in surfaces

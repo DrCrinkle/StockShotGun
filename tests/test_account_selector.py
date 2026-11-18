@@ -70,7 +70,7 @@ class AccountFlagParsingTest(unittest.TestCase):
     """The flag exists, appends, and defaults to None (meaning every account)."""
 
     def _parse(self, argv):
-        import main  # type: ignore[import-untyped]
+        import main
 
         parser = main._build_parser()
         return parser.parse_args(argv)

@@ -9,16 +9,15 @@ Follows the shared handler contract: (args, parser, context) in,
 from datetime import datetime
 from typing import Any
 
-from cli_runtime import (  # type: ignore[import-untyped]
+from cli_runtime import (
     CliRuntimeError,
     ExitCode,
 )
 from cli.common import store_path
-from rsa_domain.service import RsaService, SignalSource  # type: ignore[import-untyped]
+from rsa_domain.service import RsaService, SignalSource
 
 
 def _print_signals(
-    signals_action: str,
     counts: dict[str, int] | None,
     rows: list[dict[str, Any]],
     errors: dict[str, str],
@@ -65,7 +64,7 @@ async def _run_signals(
     rows = rsa.list_signals(status_filter)
 
     if context.output_format != "json":
-        _print_signals(args.signals_action, counts, rows, errors)
+        _print_signals(counts, rows, errors)
 
     result: dict[str, Any] = {
         "action": args.signals_action,

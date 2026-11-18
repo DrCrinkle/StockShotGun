@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from brokers.browser_utils import BrowserBrokerClient
-from tui.broker_auth import authenticate_broker
+from tui.broker_auth import authenticate_broker, log_in_and_authenticate
 
 
 class FidelityAuthTest(unittest.TestCase):
@@ -139,3 +139,13 @@ class SkippedBrokerTest(unittest.TestCase):
 
     def test_client_broker_without_a_client_is_skipped(self):
         self.assertEqual(asyncio.run(authenticate_broker("Chase", {}))[0], "skipped")
+
+
+class LoginRaisesTest(unittest.TestCase):
+    def test_a_login_that_raises_fails_that_broker_with_the_reason(self):
+        async def get_session(name):
+            raise RuntimeError("login rejected")
+
+        status, message = asyncio.run(log_in_and_authenticate("Chase", get_session))
+        self.assertEqual(status, "failed")
+        self.assertIn("login rejected", message)

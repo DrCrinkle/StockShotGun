@@ -1,33 +1,29 @@
 """`automate`: ingest a chat recap, turn due buy signals and pending sell
 triggers into orders, run them through the shared submission flow
-(`cli.submission`), and mark each signal executed once its orders placed."""
+(`orders.submission`), and mark each signal executed once its orders placed."""
 
 import json
 from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from cli_runtime import (  # type: ignore[import-untyped]
-    CliRuntimeError,
-    ExitCode,
-    compute_trade_exit_code,
-)
-from rsa_domain.recap import AutomationRecapStore  # type: ignore[import-untyped]
-from rsa_domain.service import RsaService  # type: ignore[import-untyped]
-from brokers import holdings as holdings_reader, registry  # type: ignore[import-untyped]
+from cli_runtime import CliRuntimeError, ExitCode
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.service import RsaService
+from brokers import holdings as holdings_reader, registry
 from cli.common import (
     Brokerage,
     MessageSink,
-    _mock_batch_results,
     _raise_parser_error,
+    brokerage_for,
     check_brokers,
-    live_brokerage,
-    print_summary,
+    is_rehearsal,
+    render_submission,
     store_path,
     submit,
 )
-from cli.submission import Emit, Order, OrderOutcome, tally
-from rsa_domain.dates import in_year  # type: ignore[import-untyped]
+from orders.submission import Emit, Order, OrderOutcome
+from rsa_domain.dates import in_year
 
 # Where an order came from: ("buy", buy_signals.id) or ("sell", trigger id).
 Source = tuple[str, int]
@@ -118,16 +114,13 @@ async def _run_automate_from_recap(
             if not selected_brokers:
                 continue
 
-            # A mock run reads nothing; a dry run reads real holdings, so the
-            # rehearsal sells what the live run would.
-            if context.mock_brokers:
-                quantities = {b: max(1, args.default_qty) for b in selected_brokers}
-            else:
-                brokerage = brokerage or await live_brokerage()
-                await brokerage.init_sessions(selected_brokers)
-                quantities = await _whole_shares_held(
-                    brokerage.engine, trigger["ticker"], selected_brokers, messages
-                )
+            # A dry run reads real holdings, so the rehearsal sells what the
+            # live run would.
+            brokerage = brokerage or await brokerage_for(context)
+            await brokerage.init_sessions(selected_brokers)
+            quantities = await _whole_shares_held(
+                brokerage.engine, trigger["ticker"], selected_brokers, messages
+            )
 
             # One order per broker, so a broker holding nothing is not asked to sell.
             for broker_name, quantity in quantities.items():
@@ -153,18 +146,6 @@ async def _run_automate_from_recap(
                 "generated_orders": 0,
             }
 
-        if context.mock_brokers:
-            return ExitCode.SUCCESS, {
-                "automation": True,
-                "mock": True,
-                "ingestion": ingestion,
-                "today_mmdd": today_mmdd,
-                "generated_orders": len(orders),
-                "results": _mock_batch_results(
-                    [{"selected_brokers": list(o.brokers)} for o in orders]
-                ),
-            }
-
         # A source is executed once every broker it was sent to placed at
         # least one leg. A sell trigger spans one order per broker, so the
         # full expected set is known only across all of its orders.
@@ -178,7 +159,7 @@ async def _run_automate_from_recap(
             """Runs right after each order executes, so a later order that is
             rejected or raises cannot leave this one's signal pending to be
             placed again on the next run. A rehearsal placed nothing."""
-            if context.dry_run or outcome.rejected:
+            if is_rehearsal(context) or outcome.rejected:
                 return
             source = sources[outcome.index]
             placed[source].update(outcome.placed_brokers)
@@ -193,41 +174,30 @@ async def _run_automate_from_recap(
 
         submission = await submit(
             orders,
-            brokerage=brokerage or await live_brokerage(),
+            brokerage=brokerage or await brokerage_for(context),
             context=context,
             store_path=store_path(args),
             messages=messages,
             on_executed=mark_when_complete,
         )
         validation_skipped = [s.as_dict() for s in submission.validation_skipped]
+        # Skips are counted, not listed in the per-order statuses.
+        exit_code, results = render_submission(submission, context, nothing_proposed=None)
 
         if not submission.proposed:
-            return ExitCode.CONFIG_CREDENTIAL_MISSING, {
+            return exit_code, {
                 "automation": True,
                 "ingestion": ingestion,
                 "today_mmdd": today_mmdd,
                 "generated_orders": len(orders),
                 "executed_buy_signals": [],
                 "executed_sell_triggers": [],
-                "results": {
-                    "successful": 0,
-                    "failed": 0,
-                    "skipped": len(validation_skipped),
-                    "statuses": [],
-                },
+                "results": results,
                 "validation_skipped": validation_skipped,
                 "messages": messages.lines,
             }
 
-        # Skips are counted, not listed in the per-order statuses.
-        results = tally(submission.completed)
-        results["skipped"] = len(submission.validation_skipped) + len(
-            submission.discovery_skipped
-        )
-        if context.output_format != "json":
-            print_summary(results)
-
-        return compute_trade_exit_code(results), {
+        return exit_code, {
             "automation": True,
             "dry_run": submission.dry_run,
             "ingestion": ingestion,

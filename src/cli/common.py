@@ -1,19 +1,16 @@
-"""Helpers shared by more than one CLI handler module.
+"""What the CLI command handlers share: the brokerage a command runs against,
+broker-name checks, the CLI adapter over the order-submission flow, and how
+an order run's results render."""
 
-Anything used by 2+ of cli.sweep / cli.batch / cli.automate / cli.trade (or by
-those plus the inline handlers left in main.run_cli) lives here so the handler
-modules never need to import from each other in a way that creates a cycle.
-"""
-
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import registry, session_manager  # type: ignore[import-untyped]
-from cli.submission import (
+from brokers import registry, session_manager
+from orders.shared_engine import get_engine
+from orders.submission import (
     Order,
     OrderOutcome,
     OrderRefused,
@@ -21,29 +18,12 @@ from cli.submission import (
     submit_orders,
     tally,
 )
-from cli_runtime import (  # type: ignore[import-untyped]
+from cli_runtime import (
     CliRuntimeError,
     ExitCode,
+    compute_trade_exit_code,
 )
 from execution.engine import AccountTargetError
-
-_engine: Any = None
-_engine_lock = asyncio.Lock()
-
-
-async def get_engine() -> Any:
-    """Lazy singleton ExecutionEngine for the CLI.
-
-    Built on demand so import-time side effects stay zero — CLI importers
-    that never run a buy/sell don't pay the broker-discovery cost.
-    """
-    global _engine
-    async with _engine_lock:
-        if _engine is None:
-            from execution.engine import ExecutionEngine
-
-            _engine = ExecutionEngine.from_all_brokers()
-        return _engine
 
 
 @dataclass(frozen=True)
@@ -62,9 +42,31 @@ async def _init_live_sessions(brokers: list[str]) -> Any:
     return await session_manager.initialize_selected_sessions(brokers)
 
 
-async def live_brokerage() -> Brokerage:
-    """The real engine and session manager."""
+async def _no_sessions(brokers: list[str]) -> None:
+    return None
+
+
+async def brokerage_for(context: Any) -> Brokerage:
+    """The brokerage a command runs against: the real engine and session
+    manager, or under `--mock-brokers` the mock engine, which reaches no
+    broker. The one place that choice is made."""
+    if context.mock_brokers:
+        from cli.mock import MockEngine
+
+        return Brokerage(engine=MockEngine(), init_sessions=_no_sessions)
     return Brokerage(engine=await get_engine(), init_sessions=_init_live_sessions)
+
+
+def is_rehearsal(context: Any) -> bool:
+    """A dry run or a mock run: nothing is placed, recorded or marked."""
+    return bool(context.dry_run or context.mock_brokers)
+
+
+def run_label(context: Any) -> str:
+    """The prefix of an order run's text header."""
+    if context.mock_brokers:
+        return "MOCK "
+    return "DRY RUN " if context.dry_run else ""
 
 
 def store_path(args) -> str:
@@ -102,34 +104,6 @@ def selected_brokers(requested, parser, context) -> list[str]:
             "No broker credentials configured", ExitCode.CONFIG_CREDENTIAL_MISSING
         )
     return brokers
-
-
-def _mock_order_status(order):
-    return {
-        "successful": len(order["selected_brokers"]),
-        "failed": 0,
-        "skipped": 0,
-        "status": {
-            "successful": list(order["selected_brokers"]),
-            "failed": [],
-            "skipped": [],
-        },
-    }
-
-
-def _mock_batch_results(orders):
-    statuses = []
-    successful = 0
-    for order in orders:
-        status = _mock_order_status(order)
-        successful += status["successful"]
-        statuses.append(status["status"])
-    return {
-        "successful": successful,
-        "failed": 0,
-        "skipped": 0,
-        "statuses": statuses,
-    }
 
 
 class MessageSink:
@@ -170,7 +144,7 @@ async def submit(
             engine=brokerage.engine,
             init_sessions=brokerage.init_sessions,
             store_path=store_path,
-            dry_run=bool(context.dry_run),
+            dry_run=is_rehearsal(context),
             emit=messages,
             stop_on_rejection=True,
             on_executed=on_executed,
@@ -224,6 +198,27 @@ def _refusal_error(refused: OrderRefused, order_count: int) -> CliRuntimeError:
             "action": order.action,
         },
     )
+
+
+def render_submission(
+    submission: Submission,
+    context: Any,
+    *,
+    nothing_proposed: str | None,
+    list_skips: bool = False,
+) -> tuple[ExitCode, dict[str, Any]]:
+    """A submission's exit code and `results`, with the text-mode tail
+    printed: `nothing_proposed` when pre-flight left no order to propose
+    (exit 3), else the summary."""
+    results = submission.results(list_skips=list_skips)
+    text = context.output_format != "json"
+    if not submission.proposed:
+        if text and nothing_proposed:
+            print(nothing_proposed)
+        return ExitCode.CONFIG_CREDENTIAL_MISSING, results
+    if text:
+        print_summary(results)
+    return compute_trade_exit_code(results), results
 
 
 def print_summary(results: dict[str, Any]) -> None:

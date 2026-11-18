@@ -49,6 +49,15 @@ def test_importing_the_cli_resolves_no_broker_and_loads_no_tui():
     assert result.stdout.strip() == ""
 
 
+def test_rehearsal_flags_refuse_the_tui_instead_of_placing_live_orders():
+    # With no command, main opens the TUI, which places live orders; a
+    # `--dry-run` or `--mock-brokers` given there used to be dropped silently.
+    for flag in ("--dry-run", "--mock-brokers"):
+        result = _run("src/main.py", flag)
+        assert result.returncode == 2, (flag, result.stderr)
+        assert f"{flag} not supported by the interactive TUI" in result.stderr
+
+
 def test_a_parse_error_names_every_subcommand():
     result = _run("src/main.py", "--output", "json", "fidelity-login", "--bogus")
     assert json.loads(result.stdout)["command"] == "fidelity-login"

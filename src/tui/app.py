@@ -1,6 +1,6 @@
 """Main TUI application with run_tui() function.
 
-Orders go through the same submission flow as the CLI (`cli.submission`);
+Orders go through the same submission flow as the CLI (`orders.submission`);
 this module only collects them and renders what became of them.
 """
 
@@ -13,8 +13,8 @@ from collections.abc import Hashable
 import interaction
 import settings
 from brokers import registry, session_manager
-from cli.common import get_engine
-from cli.submission import Order, OrderRefused, submit_orders, tally
+from orders.shared_engine import get_engine
+from orders.submission import Order, OrderRefused, submit_orders
 from tui import broker_status
 from tui.config import PALETTE
 from tui.holdings_view import HoldingsView
@@ -283,15 +283,12 @@ def run_tui():
                     force_redraw=True,
                 )
             else:
-                results = tally(submission.outcomes)
-                skipped = len(submission.validation_skipped) + len(
-                    submission.discovery_skipped
-                )
+                results = submission.results()
                 summary_parts = [f"✅ {results['successful']} succeeded"]
                 if results["failed"] > 0:
                     summary_parts.append(f"❌ {results['failed']} failed")
-                if skipped > 0:
-                    summary_parts.append(f"⚠️ {skipped} skipped")
+                if results["skipped"] > 0:
+                    summary_parts.append(f"⚠️ {results['skipped']} skipped")
                 response_box.add_separator()
                 response_box.add_response(
                     f"🎯 Total Results: {', '.join(summary_parts)}", force_redraw=True
@@ -313,7 +310,8 @@ def run_tui():
             loop.draw_screen()
 
             ticker_filter = current_order.get("ticker")
-            holdings = await registry.resolve_holdings(broker)(ticker_filter)
+            engine = await get_engine()
+            holdings = await engine.read_holdings(broker, ticker_filter)
 
             if not holdings:
                 response_box.add_response(
@@ -348,7 +346,7 @@ def run_tui():
             interactive_auth_brokers,
             FAILED,
             READY,
-            authenticate_broker,
+            log_in_and_authenticate,
         )
 
         selected = current_order["selected_brokers"]
@@ -371,9 +369,8 @@ def run_tui():
         failed = []
 
         for broker_name in browser_brokers:
-            session = await session_manager.get_session(broker_name)
-            status, message = await authenticate_broker(
-                broker_name, session, progress=show_progress
+            status, message = await log_in_and_authenticate(
+                broker_name, session_manager.get_session, progress=show_progress
             )
             if message:
                 response_box.add_response(message)
@@ -396,7 +393,6 @@ def run_tui():
             )
 
     def show_queued_orders(button):
-        """Display all queued orders."""
         if not orders:
             response_box.add_response("No orders queued!")
             return
@@ -414,7 +410,6 @@ def run_tui():
         loop.draw_screen()
 
     def create_queued_orders_screen():
-        """Create the queued orders view screen."""
         body = [
             urwid.Text(("reversed", f"Queued Orders ({len(orders)} total)")),
             urwid.Divider(),
