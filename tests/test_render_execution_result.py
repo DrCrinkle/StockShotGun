@@ -1,7 +1,6 @@
 """Rendering an execution for the CLI and TUI.
 
-`render_execution_result` / `aggregate_execution_results`
-(src/orders/submission.py) turn the engine's typed `ExecutionResult` into the
+`render_execution_result` (src/orders/submission.py) turns the engine's typed `ExecutionResult` into the
 `{successful, failed, skipped, statuses}` dict that
 `cli_runtime.compute_trade_exit_code` and the printers read.
 
@@ -10,17 +9,18 @@ Pinned semantics (see `render_execution_result`'s docstring):
   2. A leg is labelled `"Broker"` when its account is the blind placeholder
      (or empty), `"Broker:account_id"` otherwise.
   3. `action` comes from the execution's `side`.
-  4. A rejected execution has no legs, so it renders 0/0/0 and carries its
-     `reason`/`detail` on the status entry.
-  5. `aggregate_execution_results` sums counts and concatenates `statuses`.
-  6. `dry_run` does not change shape or counts.
+  4. A rejected execution has no legs; its 0/0/0 would read as SUCCESS, so
+     rendering one is refused.
+  5. `dry_run` does not change shape or counts.
 """
 
 from __future__ import annotations
 
+import pytest
+
 from cli_runtime import ExitCode, compute_trade_exit_code
 from execution.ports import ExecutionResult, PlaceResult
-from orders.submission import aggregate_execution_results, render_execution_result
+from orders.submission import render_execution_result
 
 
 def _leg(broker, account_id, ok, reason=None, detail="placed", dry_run=False):
@@ -98,39 +98,11 @@ def test_single_account_rendering_is_exact():
     }
 
 
-def test_a_rejection_renders_zero_counts_and_carries_reason_and_detail():
-    rendered = render_execution_result(_rejected())
-
-    assert (rendered["successful"], rendered["failed"], rendered["skipped"]) == (0, 0, 0)
-    (status,) = rendered["statuses"]
-    assert status["successful"] == status["failed"] == status["skipped"] == []
-    assert status["ticker"] is None and status["action"] is None
-    assert status["reason"] == "proposal_not_found"
-    assert status["detail"] == "no proposal with id prop-123"
-
-
-def test_aggregate_sums_counts_and_concatenates_statuses():
-    r1 = render_execution_result(_execution(_leg("Public", "primary", ok=True)))
-    r2 = render_execution_result(
-        _execution(
-            _leg("Robinhood", "taxable", ok=False, reason="freeze_list"),
-            _leg("Robinhood", "ira", ok=True),
-            ticker="AAPL",
-            side="sell",
-        )
-    )
-    r3 = render_execution_result(_rejected("dry_run_mismatch", "mismatch"))
-
-    aggregated = aggregate_execution_results([r1, r2, r3])
-
-    assert (aggregated["successful"], aggregated["failed"], aggregated["skipped"]) == (2, 1, 0)
-    assert aggregated["statuses"] == r1["statuses"] + r2["statuses"] + r3["statuses"]
-
-
-def test_aggregate_of_nothing_is_zeroed():
-    assert aggregate_execution_results([]) == {
-        "successful": 0, "failed": 0, "skipped": 0, "statuses": []
-    }
+def test_a_rejection_is_refused_rather_than_rendered_as_zero_counts():
+    """0/0/0 is SUCCESS to `compute_trade_exit_code`, so a rejection
+    rendered as counts would report an order that placed nothing as done."""
+    with pytest.raises(ValueError, match="proposal_not_found"):
+        render_execution_result(_rejected())
 
 
 def test_a_dry_run_renders_like_live():
@@ -153,14 +125,6 @@ def test_exit_codes_follow_the_leg_counts():
         compute_trade_exit_code(render_execution_result(_execution(bad, bad)))
         == ExitCode.FULL_BROKER_FAILURE
     )
-
-
-def test_a_rejection_rendered_alone_reads_as_success_so_callers_must_branch_first():
-    """The footgun `render_execution_result`'s docstring names: 0/0/0 is
-    SUCCESS to `compute_trade_exit_code`. Callers check `is_rejected` before
-    rendering (`OrderOutcome.rendered`, `cli.common.submit`); never fix this
-    by inventing a count."""
-    assert compute_trade_exit_code(render_execution_result(_rejected())) == ExitCode.SUCCESS
 
 
 def test_an_execution_with_no_legs_renders_zeros_without_a_reason():

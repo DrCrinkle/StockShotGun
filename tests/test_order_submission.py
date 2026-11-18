@@ -21,7 +21,6 @@ from orders.submission import (
     Order,
     OrderRefused,
     submit_orders,
-    tally,
 )
 from engine_fake import FakeEngine
 from enforcement import GateError
@@ -219,7 +218,7 @@ def test_continue_on_rejection_executes_the_orders_after_it():
     )
 
     assert len(engine.calls_to("execute_order")) == 2
-    results = tally(submission.outcomes)
+    results = submission.results()
     assert (results["successful"], results["failed"]) == (2, 1)
     rejected = results["statuses"][0]
     assert rejected["failed"] == ["Robinhood"]

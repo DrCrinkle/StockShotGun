@@ -16,7 +16,6 @@ from orders.submission import (
     OrderRefused,
     Submission,
     submit_orders,
-    tally,
 )
 from cli_runtime import (
     CliRuntimeError,
@@ -166,7 +165,7 @@ async def submit(
                 "action": rejected.order.action,
                 # Orders that ran before the rejection are not lost from the
                 # error output.
-                "completed_results": tally(completed),
+                "completed_results": Submission(submission.dry_run, completed).results(),
                 "completed_orders": len(completed),
             },
         )

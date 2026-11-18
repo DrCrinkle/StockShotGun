@@ -92,38 +92,30 @@ def render_execution_result(execution: ExecutionResult) -> dict[str, Any]:
     no skipped leg at execute time (skips happen at pre-flight and propose),
     so `skipped` is always 0, and dry-run renders like live.
 
-    A rejected execution has no legs, so it renders 0/0/0 with its
-    `reason`/`detail` on the status entry; read alone, that is SUCCESS to
-    `compute_trade_exit_code`, which is why `OrderOutcome.rendered` handles
-    a rejection before calling this.
+    A rejected execution has no legs, so its counts would be 0/0/0, which
+    `compute_trade_exit_code` reads as SUCCESS. It is refused here; a caller
+    renders a rejection itself (`OrderOutcome.rendered`).
     """
+    if execution.is_rejected:
+        raise ValueError(
+            f"execution {execution.proposal_id} was rejected "
+            f"({execution.rejection_reason}); it has no legs to render"
+        )
     successful = [leg_label(leg.broker, leg.account_id) for leg in execution.legs if leg.ok]
     failed = [leg_label(leg.broker, leg.account_id) for leg in execution.legs if not leg.ok]
-    status: dict[str, Any] = {
-        "ticker": execution.ticker,
-        "action": execution.side,
-        "successful": successful,
-        "failed": failed,
-        "skipped": [],
-    }
-    if execution.is_rejected:
-        status["reason"] = execution.rejection_reason
-        status["detail"] = execution.rejection_detail
     return {
         "successful": len(successful),
         "failed": len(failed),
         "skipped": 0,
-        "statuses": [status],
-    }
-
-
-def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any]:
-    """Sum counts and concatenate `statuses` across rendered executions."""
-    return {
-        "successful": sum(int(r.get("successful", 0)) for r in rendered),
-        "failed": sum(int(r.get("failed", 0)) for r in rendered),
-        "skipped": sum(int(r.get("skipped", 0)) for r in rendered),
-        "statuses": [s for r in rendered for s in r.get("statuses", [])],
+        "statuses": [
+            {
+                "ticker": execution.ticker,
+                "action": execution.side,
+                "successful": successful,
+                "failed": failed,
+                "skipped": [],
+            }
+        ],
     }
 
 
@@ -184,13 +176,6 @@ class OrderOutcome:
                 }
             ],
         }
-
-
-def tally(outcomes: Sequence[OrderOutcome]) -> dict[str, Any]:
-    """`{successful, failed, skipped, statuses}` over the executed
-    orders among `outcomes`. `skipped` is 0: how a skip shows in counts and
-    statuses is each surface's rendering."""
-    return aggregate_execution_results([o.rendered() for o in outcomes if o.executed])
 
 
 @dataclass
