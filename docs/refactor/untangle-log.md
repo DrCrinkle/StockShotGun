@@ -194,3 +194,4 @@ Execution order (each phase: tests green + commit): P1 R9 dead code → P2 R6 �
   - Remaining: ambiguous trade outcomes (Chase/WF post-submit timeout → False) — only Fidelity raises; sweep.py/cli/sweep helpers still own parsers (R7).
 - P6b ✅ Chase/WF trade wrappers no longer turn exceptions (incl. post-submit timeout) into False.
   - Not changed (live-only verifiable): Chase client returns False for an order left OPEN; WF returns False on "no clear success confirmation"; SoFi returns False on an exception mid-POST. Each is an ambiguous outcome reported as not-placed.
+- P7a ✅ RSA modules moved into src/rsa_domain/ (ledger, sweep, sweep_persistence, recap, signals); docs paths updated. Name avoids PyPI `rsa`.
