@@ -32,18 +32,6 @@ from rsa_domain.sweep_persistence import (  # type: ignore[import-untyped]
 from cli.common import _raise_parser_error, store_path
 
 
-def _resolve_today_date(reference_now: datetime, today_override: str):
-    if not today_override:
-        return reference_now.date()
-
-    try:
-        parsed_today = datetime.strptime(today_override, "%m/%d")
-    except ValueError as exc:
-        raise ValueError("today override must use MM/DD format") from exc
-
-    return reference_now.replace(month=parsed_today.month, day=parsed_today.day).date()
-
-
 def _sum_holdings_quantity(holdings: dict[str, Any] | None) -> int:
     if not holdings:
         return 0

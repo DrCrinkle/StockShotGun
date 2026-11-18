@@ -213,35 +213,8 @@ def test_dismissed_calendar_signals_are_ignored(tmp_path):
 
 
 # ------------------------------------------------------------------ MM/DD dates
+# The MM/DD -> ISO rule itself is tested in tests/test_rsa_dates.py.
 from datetime import date as _date
-
-from cli.common import _iso_split_date
-
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [
-        ("08/28", "2026-08-28"),
-        ("08/31", "2026-08-31"),
-        ("12/31", "2026-12-31"),
-        ("2026-09-01", "2026-09-01"),  # calendar_signals is already ISO
-    ],
-)
-def test_signal_dates_normalise_to_iso(value, expected):
-    # buy_signals.target_date is MM/DD but record_rsa_trade validates ISO and
-    # rejects anything else, failing the whole ledger write (2026-08-28).
-    assert _iso_split_date(value, _date(2026, 8, 28)) == expected
-
-
-def test_a_stale_month_rolls_to_next_year():
-    # January resolved in August means next January, not eight months ago.
-    assert _iso_split_date("01/05", _date(2026, 8, 28)) == "2027-01-05"
-
-
-@pytest.mark.parametrize("value", [None, "", "garbage", "13/40", "2/30/2026"])
-def test_unparseable_dates_return_none_rather_than_raising(value):
-    # expected_split_date is optional; a bad date must not lose the trade.
-    assert _iso_split_date(value, _date(2026, 8, 28)) is None
 
 
 def test_normalised_date_survives_the_full_resolution_path(tmp_path):

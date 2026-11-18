@@ -9,6 +9,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from rsa_domain.dates import next_on_or_after, parse_mmdd
 from rsa_domain.ratio import find_ratio, parse_ratio
 
 BROKER_ALIAS_MAP = {
@@ -94,48 +95,18 @@ def _line_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _parse_mmdd(value: str | None) -> tuple[int, int] | None:
-    if not value or not re.fullmatch(r"\d{2}/\d{2}", value):
-        return None
-
-    month, day = (int(part) for part in value.split("/", 1))
-    try:
-        date(2000, month, day)
-    except ValueError:
-        return None
-    return month, day
-
-
-def _resolve_target_date(created_date: date, month: int, day: int) -> date | None:
-    for year in range(created_date.year, created_date.year + 8):
-        try:
-            candidate = date(year, month, day)
-        except ValueError:
-            continue
-        if candidate >= created_date:
-            return candidate
-    return None
-
-
 def _is_due_buy_signal(created_at: str, target_mmdd: str | None, today: date) -> bool:
+    """A buy with no date is due now; a dated one is due from the first
+    occurrence of its MM/DD on or after the day it was recorded. A date that
+    cannot be read is never due: buying on a guess is worse than not buying."""
     if not target_mmdd:
         return True
-
-    parsed_target = _parse_mmdd(target_mmdd)
-    if parsed_target is None:
-        return False
-
     try:
+        month, day = parse_mmdd(target_mmdd)
         created_date = datetime.fromisoformat(created_at).date()
     except ValueError:
         return False
-
-    month, day = parsed_target
-    target_date = _resolve_target_date(created_date, month, day)
-    if target_date is None:
-        return False
-
-    return target_date <= today
+    return next_on_or_after(month, day, created_date) <= today
 
 
 def parse_chat_recap(text: str) -> tuple[list[UpcomingBuy], list[StockBackItem]]:

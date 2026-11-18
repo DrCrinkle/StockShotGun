@@ -28,7 +28,8 @@ from cli.common import (
     get_engine,
     render_execution_result,
 )
-from cli.sweep import _resolve_today_date, _sum_holdings_quantity
+from cli.sweep import _sum_holdings_quantity
+from rsa_domain.dates import in_year  # type: ignore[import-untyped]
 
 
 async def _run_automate_from_recap(args, parser, context):
@@ -53,9 +54,13 @@ async def _run_automate_from_recap(args, parser, context):
     try:
         now = datetime.now()
         try:
-            today_date = _resolve_today_date(now, args.today_mmdd)
+            today_date = (
+                in_year(args.today_mmdd, now.year) if args.today_mmdd else now.date()
+            )
         except ValueError as exc:
-            _raise_parser_error(parser, str(exc), context)
+            _raise_parser_error(
+                parser, f"today override must be an MM/DD date this year: {exc}", context
+            )
         today_mmdd = today_date.strftime("%m/%d")
         ingestion = store.record_recap(recap_text, upcoming, stock_back, now)
 
