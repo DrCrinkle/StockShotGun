@@ -824,3 +824,104 @@ def test_a_sell_owed_at_a_broker_that_failed_to_load_sells_everywhere_else(tmp_p
         {"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Public"]}
     ]
     assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+# --- a broker removed from the registry -------------------------------------
+
+
+def _remove_from_registry(monkeypatch, name):
+    """As DSPAC was removed (2026-11-15): the spec is gone, so the registry
+    neither enables nor knows the name the store still holds."""
+    from brokers import registry
+
+    monkeypatch.delitem(registry.BROKERS, name)
+
+
+def _release_note(db, kind, broker):
+    (row,) = rows(
+        db,
+        "SELECT state, note FROM automation_targets"
+        " WHERE kind = ? AND broker = ? AND account_id = ''",
+        kind,
+        broker,
+    )
+    return row["state"], row["note"]
+
+
+def test_a_buy_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkeypatch):
+    """The tenth audit's probe: automate filtered names through the
+    registry, so once Tradier was removed the buy owed there was reported
+    "not selected this run" every run and never closed. A name the operator
+    can never select is checked every run; `configured` says it cannot be
+    used, and it is released."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_buy(db)
+    _run(tmp_path, db, FakeEngine(preflight_failures={"Tradier": "halted"}), broker=("Public", "Tradier"))
+    assert _broker_states(db, "buy") == {"Public": "done", "Tradier": "owed"}
+
+    _remove_from_registry(monkeypatch, "Tradier")
+    second = FakeEngine()
+    _, data = _run(tmp_path, db, second, broker=("Public",))
+
+    assert second.calls_to("propose_order") == []
+    assert data["executed_buy_signals"] == [1]
+    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert _release_note(db, "buy", "Tradier") == ("released", "no longer registered")
+    assert "⚠ TSLA buy #1: released Tradier, which is no longer registered" in data["messages"]
+    assert not any("not selected" in line for line in data["messages"])
+
+
+def test_a_sell_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkeypatch):
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Public", "Tradier"]')
+    _run(tmp_path, db, FakeEngine(holdings=_holds({"Public": 3, "Tradier": RuntimeError("login failed")})))
+    assert _broker_states(db, "sell") == {"Public": "done", "Tradier": "owed"}
+
+    _remove_from_registry(monkeypatch, "Tradier")
+    _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({"Public": 0})))
+
+    assert data["executed_sell_triggers"] == [1]
+    assert _statuses(db, "pending_sell_triggers") == {1: "executed"}
+    assert _release_note(db, "sell", "Tradier") == ("released", "no longer registered")
+    assert "⚠ KAPA sell #1: released Tradier, which is no longer registered" in data["messages"]
+
+
+def test_a_trigger_naming_a_removed_broker_reports_it_and_sells_the_rest(tmp_path):
+    """The trigger's broker list was filtered through the registry, so a
+    removed name vanished without a word. It is now reported, never needed,
+    and the trigger closes once the brokers that exist have sold."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["Public", "DSPAC"]')
+    engine = FakeEngine(holdings=_holds({"Public": 3}))
+    _, data = _run(tmp_path, db, engine)
+
+    assert [p[2] for p in _proposed(engine)] == [["Public"]]
+    assert "⚠ No longer registered, left out: DSPAC" in data["messages"]
+    assert data["executed_sell_triggers"] == [1]
+    assert _broker_states(db, "sell") == {"Public": "done"}
+
+
+def test_a_trigger_naming_only_a_removed_broker_says_every_run_what_would_close_it(tmp_path):
+    """The tenth audit's sibling probe. Nothing was ever needed, so nothing
+    placed and nothing can close it here; it was pending silently. Every run
+    now names the removed broker and what would move the trigger."""
+    db = str(tmp_path / "s.sqlite3")
+    _seed_sell(db, "KAPA", '["DSPAC"]')
+    for _ in (1, 2):
+        engine = FakeEngine(holdings=_holds({}))
+        _, data = _run(tmp_path, db, engine)
+
+        assert engine.calls_to("propose_order") == []
+        assert "⚠ No longer registered, left out: DSPAC" in data["messages"]
+        assert (
+            "⚠ KAPA sell #1: no configured broker to send it to; still pending until a "
+            "broker for it is configured or a new stock-back line replaces it"
+        ) in data["messages"]
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+
+
+def test_configured_brokers_never_logs_in_to_a_name_the_registry_does_not_enable(monkeypatch):
+    from orders.shared_engine import configured_brokers
+
+    _sessions(monkeypatch, {"Public": {"token": "t"}})
+    assert asyncio.run(configured_brokers(["Public", "DSPAC"])) == {"Public"}

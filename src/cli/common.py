@@ -25,8 +25,12 @@ from cli_runtime import (
 from execution.engine import AccountTargetError
 
 
-async def _every_broker(brokers: list[str]) -> set[str]:
-    return set(brokers)
+async def _every_enabled_broker(brokers: list[str]) -> set[str]:
+    """`configured_brokers` for a brokerage that reaches no real broker:
+    every broker the registry enables counts as configured, and a name it
+    does not enable is not, as live."""
+    enabled = set(registry.enabled_names())
+    return {b for b in brokers if b in enabled}
 
 
 @dataclass(frozen=True)
@@ -38,9 +42,9 @@ class Brokerage:
 
     engine: Any
     init_sessions: Callable[[list[str]], Awaitable[Any]]
-    # Every broker counts as configured unless the brokerage reaches real
-    # brokers (`configured_brokers`).
-    configured: Callable[[list[str]], Awaitable[set[str]]] = _every_broker
+    # Every enabled broker counts as configured unless the brokerage reaches
+    # real brokers (`configured_brokers`).
+    configured: Callable[[list[str]], Awaitable[set[str]]] = _every_enabled_broker
 
 
 async def _no_sessions(brokers: list[str]) -> None:

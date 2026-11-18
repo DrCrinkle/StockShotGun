@@ -13,8 +13,15 @@ placed is never sent it again, whichever process runs next.
   (`--broker`, the recap's broker list, else every enabled broker). A
   narrower `--broker` narrows what a run attempts, never what is needed.
 - A broker that is not configured is never needed; one already needed that
-  is no longer configured is released (given up, said in the run's
-  messages), so no source waits forever on a broker that cannot be reached.
+  is no longer configured, or that the registry no longer enables, is
+  released (given up, said in the run's messages), so no source waits
+  forever on a broker that cannot be reached. Whether a broker can be used
+  is `Brokerage.configured`'s decision alone: names from the store (a
+  trigger's broker list, owed targets) reach it as recorded.
+- A source that never needed a broker (every one it names is unconfigured
+  or gone) placed nothing, so nothing closes it here; every run says so and
+  what would (a broker configured for it, or for a sell, a new stock-back
+  line superseding the trigger).
 - Owed and retried next run: a broker that failed pre-flight or account
   discovery, whose legs failed, whose holdings could not be read, or that
   reported shares under no account at an account-scoped broker.
@@ -154,10 +161,13 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome, scoped: Scoped) -> l
 
 
 def _sell_selection(trigger_brokers: list[str], requested: list[str] | None, available: list[str]) -> list[str]:
+    """`--broker`, else every broker the trigger names, as named (one the
+    registry no longer enables included: whether a broker can be used is
+    `configured`'s decision, not this one's), else every enabled broker."""
     if requested:
         return list(requested)
     if trigger_brokers:
-        return [b for b in trigger_brokers if b in available]
+        return list(trigger_brokers)
     return list(available)
 
 
@@ -345,6 +355,24 @@ async def _automate(
         ("sell", trigger.id, trigger.ticker, _sell_selection(trigger.brokers, args.broker, available))
         for trigger in rsa.pending_sells()
     ]
+    # A broker a source is owed at that the registry no longer enables can
+    # never be selected (`--broker` refuses it, the default is the enabled
+    # brokers), so it is never "not selected this run": every run asks
+    # `configured` about it, and the release below gives it up.
+    selections = [
+        (
+            kind,
+            source_id,
+            ticker,
+            selection
+            + [
+                b
+                for b in rsa.source_targets(kind, source_id).owed()
+                if b not in available and b not in selection
+            ],
+        )
+        for kind, source_id, ticker, selection in selections
+    ]
     runs: list[_SourceRun] = []
     orders: list[Order] = []
     order_runs: list[_SourceRun] = []  # index-aligned with `orders`
@@ -363,10 +391,17 @@ async def _automate(
     if selections:
         brokerage = brokerage or await brokerage_for(context)
         scoped = brokerage.engine.account_scoped
-        configured = await brokerage.configured(
-            sorted({b for *_, brokers in selections for b in brokers})
-        )
-        unconfigured = sorted({b for *_, brokers in selections for b in brokers} - configured)
+        asked = {b for *_, brokers in selections for b in brokers}
+        configured = await brokerage.configured(sorted(asked))
+
+        def why_not(broker: str) -> str:
+            # Why `configured` left a broker out, for the run's messages.
+            return "no longer registered" if broker not in available else "not configured"
+
+        unregistered = sorted(b for b in asked - configured if why_not(b) == "no longer registered")
+        unconfigured = sorted(asked - configured - set(unregistered))
+        if unregistered:
+            messages(f"⚠ No longer registered, left out: {', '.join(unregistered)}")
         if unconfigured:
             messages(f"⚠ Not configured, left out: {', '.join(unconfigured)}")
 
@@ -378,21 +413,30 @@ async def _automate(
                 rsa.set_target_states(
                     kind,
                     source_id,
-                    [(b, "", "released", "not configured") for b in released],
+                    [(b, "", "released", why_not(b)) for b in released],
                     now,
                 )
                 targets = rsa.source_targets(kind, source_id)
             run = _SourceRun(kind, source_id, ticker, targets)
             runs.append(run)
             for broker in released:
-                messages(f"⚠ {run.label}: released {broker}, which is no longer configured")
+                gone = "registered" if why_not(broker) == "no longer registered" else "configured"
+                messages(f"⚠ {run.label}: released {broker}, which is no longer {gone}")
 
             attempt = [b for b in targets.owed() if b in selection]
             for broker in targets.owed():
                 if broker not in selection:
                     messages(f"⚠ {run.label}: still owed at {broker} (not selected this run)")
             if not targets.brokers:
-                messages(f"⚠ {run.label}: no configured broker to send it to; still pending")
+                # Nothing was ever needed, so nothing placed and nothing can
+                # close it here: say what would.
+                closes = "a broker for it is configured" + (
+                    " or a new stock-back line replaces it" if kind == "sell" else ""
+                )
+                messages(
+                    f"⚠ {run.label}: no configured broker to send it to; "
+                    f"still pending until {closes}"
+                )
 
             if kind == "buy":
                 planned = _plan_buy(run, attempt, max(1, args.default_qty), scoped)

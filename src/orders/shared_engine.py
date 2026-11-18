@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from brokers import session_manager
+from brokers import registry, session_manager
 from execution.engine import ExecutionEngine
 from interaction import InteractionRequired
 
@@ -32,20 +32,25 @@ async def init_live_sessions(brokers: list[str]) -> Any:
 
 
 async def configured_brokers(brokers: list[str]) -> set[str]:
-    """The `brokers` that are configured: each has a session, or has
-    credentials whose login failed (configured, but down for now). A broker
-    whose session is None has nothing to log in with.
+    """The `brokers` that are configured: each is a broker the registry
+    enables and has a session, or has credentials whose login failed
+    (configured, but down for now). A broker whose session is None has
+    nothing to log in with; a name the registry does not enable (a broker
+    removed since a source was recorded) is not configured and is not
+    logged in to.
 
-    Logs in to each, as an order run would. `InteractionRequired` (a login
-    needing a human an unattended run cannot reach) propagates; any other
-    error counts the broker as configured, so it stays owed rather than
-    being given up on a fault that may pass.
+    Logs in to each enabled one, as an order run would. `InteractionRequired`
+    (a login needing a human an unattended run cannot reach) propagates; any
+    other error counts the broker as configured, so it stays owed rather
+    than being given up on a fault that may pass.
     """
+    enabled = set(registry.enabled_names())
+    known = [name for name in brokers if name in enabled]
     results = await asyncio.gather(
-        *(session_manager.get_session(name) for name in brokers), return_exceptions=True
+        *(session_manager.get_session(name) for name in known), return_exceptions=True
     )
     configured: set[str] = set()
-    for name, result in zip(brokers, results):
+    for name, result in zip(known, results):
         if isinstance(result, InteractionRequired):
             raise result
         if isinstance(result, BaseException) or result is not None:
