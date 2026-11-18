@@ -430,6 +430,11 @@ async def propose_orders(
         if not outcome.validated:
             continue
         order = outcome.order
+        # A broker dropped at pre-flight takes its account selection with it;
+        # left in, the engine refuses it as a broker outside the order.
+        accounts = {
+            b: ids for b, ids in (order.accounts or {}).items() if b in outcome.validated
+        }
         try:
             outcome.proposal = await engine.propose_order(
                 ticker=order.ticker,
@@ -438,7 +443,7 @@ async def propose_orders(
                 brokers=outcome.validated,
                 price=order.price,
                 dry_run=dry_run,
-                accounts=order.accounts,
+                accounts=accounts or None,
             )
         except (GateError, AccountTargetError) as refused:
             raise OrderRefused(order, refused) from refused
