@@ -3,7 +3,7 @@
 Kept apart from urwid so it can be tested without a screen.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from cli.submission import OrderOutcome
 
@@ -18,19 +18,23 @@ STATES = (FAILED, SKIPPED, PLACED, QUEUED)
 _RANK = {state: rank for rank, state in enumerate(reversed(STATES))}
 
 
-def broker_states(
-    selected: Iterable[str], outcomes: Iterable[OrderOutcome]
-) -> dict[str, str]:
-    """`selected` start queued; each outcome moves its brokers on.
+def queued(brokers: Iterable[str]) -> dict[str, str]:
+    """The line when a submission starts: every broker it names, queued."""
+    return {broker: QUEUED for broker in brokers}
+
+
+def advance(states: Mapping[str, str], outcomes: Iterable[OrderOutcome]) -> dict[str, str]:
+    """`states` moved on by `outcomes`; a state only ever moves toward FAILED,
+    so feeding orders one at a time never sends a broker back to queued.
 
     A leg is judged by its bare `broker`, never its rendered `Broker:acct`
     label. A rejected order failed at every broker it was proposed to.
     """
-    states = {broker: QUEUED for broker in selected}
+    moved = dict(states)
 
     def move(broker: str, state: str) -> None:
-        if _RANK[state] >= _RANK[states.get(broker, QUEUED)]:
-            states[broker] = state
+        if _RANK[state] >= _RANK[moved.get(broker, QUEUED)]:
+            moved[broker] = state
 
     for outcome in outcomes:
         for skip in outcome.validation_skipped + outcome.discovery_skipped:
@@ -41,4 +45,10 @@ def broker_states(
             continue
         for leg in outcome.legs:
             move(str(leg.get("broker")), PLACED if leg.get("ok") else FAILED)
-    return states
+    return moved
+
+
+def settle(states: Mapping[str, str]) -> dict[str, str]:
+    """The line once a submission has stopped: a broker still queued was never
+    placed (the run was refused or broke off before its order executed)."""
+    return {broker: FAILED if state == QUEUED else state for broker, state in states.items()}

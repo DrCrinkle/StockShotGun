@@ -269,11 +269,38 @@ def _discovery_skips(proposal: dict[str, Any]) -> list[Skip]:
     ]
 
 
+@dataclass(frozen=True)
+class LedgerTerms:
+    """The split terms a buy is recorded under, or why there are none."""
+
+    ratio: str | None
+    split_date: str | None = None  # ISO
+    signal_id: int | None = None
+    unreadable: Exception | None = None  # the signal store could not be read
+
+
+def ledger_terms(order: Order, store_path: str) -> LedgerTerms:
+    """The order's own `split_ratio`, else the staged signal's terms.
+
+    Read before anything executes: a surface may mark the signal executed as
+    soon as its order runs, after which the store no longer offers it.
+    """
+    if order.split_ratio:
+        return LedgerTerms(order.split_ratio)
+    try:
+        terms = RsaService(store_path).split_terms(order.ticker, date.today())
+    except Exception as exc:  # noqa: BLE001 — reported when the buy is recorded
+        return LedgerTerms(None, unreadable=exc)
+    if terms is None:
+        return LedgerTerms(None)
+    return LedgerTerms(terms.ratio, terms.expected_split_date, terms.signal_id)
+
+
 async def record_buy(
-    engine: Any, outcome: OrderOutcome, store_path: str, say: Emit
+    engine: Any, outcome: OrderOutcome, terms: LedgerTerms, store_path: str, say: Emit
 ) -> None:
-    """Write a placed buy to the RSA ledger, so the sweep and `sell_arrived`
-    can see it. Without `split_ratio` the terms come from a staged signal.
+    """Write a placed buy to the RSA ledger under `terms`, so the sweep and
+    `sell_arrived` can see it.
 
     Never silent and never raises: the order is already placed, so a ledger
     that cannot be written is reported with what to do about it.
@@ -284,33 +311,27 @@ async def record_buy(
         return
     if execution.get("dry_run") or outcome.rejected or not outcome.placed_brokers:
         return
+    if terms.unreadable is not None:
+        say(f"⚠ {order.ticker} placed but RSA ledger write failed: {terms.unreadable}")
+        return
+    if not terms.ratio:
+        say(
+            f"⚠ {order.ticker} NOT recorded in the RSA ledger: no split ratio. "
+            "The sweep cannot sell what it cannot see. Stage a signal for it "
+            "(ingest the recap), or on the CLI re-run with --split-ratio "
+            "(e.g. --split-ratio 1:100)."
+        )
+        return
 
-    rsa = RsaService(store_path)
+    ratio = terms.ratio
     try:
-        ratio, split_date, signal_id = order.split_ratio, None, None
-        if not ratio:
-            terms = rsa.split_terms(order.ticker, date.today())
-            if terms is not None:
-                ratio, split_date, signal_id = (
-                    terms.ratio,
-                    terms.expected_split_date,
-                    terms.signal_id,
-                )
-        if not ratio:
-            say(
-                f"⚠ {order.ticker} NOT recorded in the RSA ledger: no split ratio. "
-                "The sweep cannot sell what it cannot see. Stage a signal for it "
-                "(ingest the recap), or on the CLI re-run with --split-ratio "
-                "(e.g. --split-ratio 1:100)."
-            )
-            return
-        recorded = await rsa.record_trade(
+        recorded = await RsaService(store_path).record_trade(
             ticker=order.ticker,
             split_ratio=ratio,
             execution=execution,
             read_holdings=engine.read_holdings,
-            expected_split_date=split_date,
-            signal_id=signal_id,
+            expected_split_date=terms.split_date,
+            signal_id=terms.signal_id,
         )
     except TradeRefused as refused:
         say(f"⚠ {order.ticker} not added to the RSA ledger: {refused}")
@@ -344,7 +365,9 @@ async def submit_orders(
     either stops the run there or is recorded and the next order executes.
     `on_executed` is called right after each order executes, rejected or
     not, before the next one runs: anything that must not be lost if a later
-    order raises (marking a signal executed) belongs there.
+    order raises (marking a signal executed) belongs there. Placed buys are
+    written to the RSA ledger once executing stops, under split terms read
+    before the first order executed.
 
     Raises `OrderRefused` when the gate refuses any order at propose time.
     """
@@ -394,29 +417,42 @@ async def submit_orders(
         for skip in outcome.discovery_skipped:
             say(f"[discovery] ⚠ {skip.broker} skipped for {order.label}: {skip.reason}")
 
-    for outcome in outcomes:
-        if outcome.proposal is None:
-            continue
-        proposal_id = str(outcome.proposal["proposal_id"])
-        say(
-            f"executing proposal {proposal_id[:12]}… for {outcome.order.label} "
-            f"({outcome.proposal.get('leg_count', 0)} leg(s))"
-        )
-        outcome.execution = await engine.execute_order(
-            proposal_id=proposal_id, dry_run=dry_run
-        )
-        if outcome.rejected:
+    terms = {
+        o.index: ledger_terms(o.order, store_path)
+        for o in outcomes
+        if o.proposal is not None and o.order.action == "buy" and not dry_run
+    }
+    try:
+        for outcome in outcomes:
+            if outcome.proposal is None:
+                continue
+            proposal_id = str(outcome.proposal["proposal_id"])
             say(
-                f"✗ {outcome.order.label} rejected by enforcement gate "
-                f"({outcome.execution.get('reason')}): {outcome.execution.get('detail')}"
+                f"executing proposal {proposal_id[:12]}… for {outcome.order.label} "
+                f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
-        else:
-            for leg in outcome.legs:
-                say(_leg_line(leg))
-            await record_buy(engine, outcome, store_path, say)
-        if on_executed is not None:
-            on_executed(outcome)
-        if outcome.rejected and stop_on_rejection:
-            break
+            outcome.execution = await engine.execute_order(
+                proposal_id=proposal_id, dry_run=dry_run
+            )
+            if outcome.rejected:
+                say(
+                    f"✗ {outcome.order.label} rejected by enforcement gate "
+                    f"({outcome.execution.get('reason')}): {outcome.execution.get('detail')}"
+                )
+            else:
+                for leg in outcome.legs:
+                    say(_leg_line(leg))
+            if on_executed is not None:
+                on_executed(outcome)
+            if outcome.rejected and stop_on_rejection:
+                break
+    finally:
+        # After every order has executed, not between them: the ledger write
+        # reads holdings (browser brokers included), and the proposals still
+        # waiting to execute expire. `finally`, so a buy placed before a later
+        # order raised is still recorded.
+        for outcome in outcomes:
+            if outcome.index in terms:
+                await record_buy(engine, outcome, terms[outcome.index], store_path, say)
 
     return Submission(dry_run=dry_run, outcomes=outcomes)

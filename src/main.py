@@ -325,7 +325,7 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
         )
         enabled = set(registry.enabled_names())
 
-        broker_health = []
+        broker_health: list[dict[str, Any]] = []
         summaries: dict[str, list[str]] = {}
         ready_count = 0
         for broker_name in brokers_to_check:

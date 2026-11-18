@@ -156,6 +156,41 @@ def test_on_executed_runs_after_each_order_before_the_next_executes():
     assert seen == [(0, 1), (1, 2)]
 
 
+def test_the_ledger_is_written_after_every_order_has_executed(tmp_path):
+    """Recording a buy reads holdings; done between executes, it would let
+    the later orders' proposals age toward expiry."""
+    from rsa_domain.service import RsaService
+
+    db = str(tmp_path / "ledger.sqlite3")
+    engine = FakeEngine()
+    _submit(
+        [_order("TSLA", split_ratio="1:10"), _order("AAPL", split_ratio="1:10")],
+        engine,
+        store_path=db,
+    )
+
+    order = engine.call_order
+    assert order.index("read_holdings") > max(
+        i for i, name in enumerate(order) if name == "execute_order"
+    )
+    assert [t.ticker for t in RsaService(db).status().trades] == ["AAPL", "TSLA"]
+
+
+def test_a_buy_placed_before_a_later_order_raised_is_still_recorded(tmp_path):
+    from rsa_domain.service import RsaService
+
+    db = str(tmp_path / "ledger.sqlite3")
+    engine = FakeEngine(executions=[None, RuntimeError("proposal store unreachable")])
+    with pytest.raises(RuntimeError):
+        _submit(
+            [_order("TSLA", split_ratio="1:10"), _order("AAPL", split_ratio="1:10")],
+            engine,
+            store_path=db,
+        )
+
+    assert [t.ticker for t in RsaService(db).status().trades] == ["TSLA"]
+
+
 def test_dry_run_is_announced_once_and_bound_end_to_end():
     engine = FakeEngine()
     messages: list[str] = []

@@ -9,7 +9,7 @@ run's own store. These tests write a real ledger in a temp database.
 import asyncio
 from datetime import date, datetime
 
-from cli.submission import Order, OrderOutcome, record_buy
+from cli.submission import Order, OrderOutcome, ledger_terms, record_buy
 from engine_fake import FakeEngine
 from rsa_domain.recap import AutomationRecapStore
 from rsa_domain.service import RsaService
@@ -48,7 +48,8 @@ def _outcome(action="buy", execution=None, split_ratio="1:100"):
 
 def _record(store_path, outcome):
     messages: list[str] = []
-    asyncio.run(record_buy(FakeEngine(), outcome, store_path, messages.append))
+    terms = ledger_terms(outcome.order, store_path)
+    asyncio.run(record_buy(FakeEngine(), outcome, terms, store_path, messages.append))
     return messages
 
 

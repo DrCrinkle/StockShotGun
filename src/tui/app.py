@@ -218,8 +218,9 @@ def run_tui():
                 )
         broker_status_text.set_text(markup)
 
-    def show_broker_states(outcomes):
-        broker_statuses.update(broker_status.broker_states(broker_statuses, outcomes))
+    def show_broker_states(states):
+        broker_statuses.clear()
+        broker_statuses.update(states)
         update_broker_status_text()
 
     async def submit_all_orders(button):
@@ -229,13 +230,14 @@ def run_tui():
 
         response_box.add_separator("Submitting Orders")
         response_box.add_response(f"Submitting {len(orders)} orders...")
-        broker_statuses.clear()
-        broker_statuses.update(
-            broker_status.broker_states(
-                [b for order in orders for b in order["selected_brokers"]], []
-            )
+        show_broker_states(
+            broker_status.queued(b for order in orders for b in order["selected_brokers"])
         )
-        update_broker_status_text()
+        executed = []
+
+        def on_executed(outcome):
+            executed.append(outcome)
+            show_broker_states(broker_status.advance(broker_statuses, [outcome]))
 
         try:
             submission = await submit_orders(
@@ -256,18 +258,26 @@ def run_tui():
                 emit=response_box.add_response,
                 # Interactive: a rejected order is shown and the rest still run.
                 stop_on_rejection=False,
-                on_executed=lambda outcome: show_broker_states([outcome]),
+                on_executed=on_executed,
             )
         except OrderRefused as refused:
+            show_broker_states(broker_status.settle(broker_statuses))
             response_box.add_response(
                 f"✗ {refused.order.label} rejected by enforcement gate: {refused.cause}",
                 force_redraw=True,
             )
         except Exception as e:
+            show_broker_states(broker_status.settle(broker_statuses))
             response_box.add_response(f"✗ Error processing orders: {str(e)}")
             traceback.print_exc()
+            if not executed:
+                # Nothing was placed (e.g. a session failed to start): keep
+                # the queue so the operator can submit it again.
+                return
         else:
-            show_broker_states(submission.outcomes)
+            show_broker_states(
+                broker_status.settle(broker_status.advance(broker_statuses, submission.outcomes))
+            )
             if not submission.proposed:
                 response_box.add_response(
                     "All brokers failed pre-flight validation; nothing to execute",
