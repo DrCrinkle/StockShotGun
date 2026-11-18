@@ -34,6 +34,6 @@ dev = [
 stockshotgun = "main:main"
 
 [tool.pytest.ini_options]
-# `src` is the import root (src layout); `tests` holds the shared FakeEngine.
-pythonpath = ["src", "tests"]
+# `src` is the import root (src layout).
+pythonpath = ["src"]
 testpaths = ["tests"]
