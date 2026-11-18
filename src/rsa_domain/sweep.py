@@ -121,9 +121,17 @@ def is_blind_account(account_id: str | None) -> bool:
 
 # Reads one broker's holdings of one symbol: `{account_id: [position, ...]}`,
 # None when the broker has no session (not configured), raising when the read
-# failed. The CLI passes the registry's holdings functions, the engine its
-# broker servers.
+# failed and `BrokerNotRegistered` when the surface runs no such broker. The
+# CLI passes the registry's holdings functions, the engine its broker servers.
 HoldingsReader = Callable[[str, str], Awaitable[Any]]
+
+
+class BrokerNotRegistered(LookupError):
+    """The reader has no broker by that name: nothing was tried, so this is
+    not a failed read. A sweep still reports the position as an error."""
+
+    def __init__(self) -> None:
+        super().__init__("broker_not_registered")
 
 
 @dataclass(frozen=True)

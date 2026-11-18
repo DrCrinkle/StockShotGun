@@ -10,16 +10,8 @@ import asyncio
 
 import pytest
 
-from execution.engine import ExecutionEngine
-
-
-class _Stub:
-    """Minimal carrier for the expansion method (it only reads broker_servers)."""
-
-    _expand_blind_account_legs = ExecutionEngine._expand_blind_account_legs
-
-    def __init__(self, servers):
-        self.broker_servers = servers
+from rsa_domain.service import expand_blind_legs
+from rsa_domain.sweep import BrokerNotRegistered
 
 
 class FakeServer:
@@ -36,7 +28,13 @@ class FakeServer:
 
 
 def _expand(servers, legs, ticker="KAPA"):
-    return asyncio.run(_Stub(servers)._expand_blind_account_legs(ticker, legs))
+    async def read(broker, symbol):
+        # The engine's reader: a broker it does not run is an error.
+        if broker not in servers:
+            raise BrokerNotRegistered()
+        return await servers[broker].get_holdings_at_broker(symbol)
+
+    return asyncio.run(expand_blind_legs(ticker, legs, read))
 
 
 # ---------------------------------------------------------------- expansion

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import settings
-from brokers import holdings as holdings_reader
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -87,11 +86,6 @@ def sanitize_holdings(payload: Any) -> Any:
     if isinstance(payload, list):
         return [sanitize_holdings(item) for item in payload]
     return payload
-
-
-
-
-BLIND_ACCOUNT_IDS = {"", "primary"}
 
 
 class AccountTargetError(ValueError):
@@ -239,14 +233,6 @@ class ExecutionEngine:
 
         return RsaService(self.store_path)
 
-    def _open_rsa_store(self) -> Any:
-        """Open an RsaStore against the configured sqlite path. Lazy import so
-        the agentic package doesn't pull `rsa_store` into the import graph at
-        module-load time."""
-        from rsa_domain.ledger import RsaStore  # type: ignore[import-untyped]
-
-        return RsaStore(self.store_path)
-
     @logged_tool(tool="router.get_rsa_trade")
     async def get_rsa_trade(self, trade_id: int) -> dict[str, Any]:
         """Return the rsa_trades row + all rsa_positions rows + current
@@ -353,10 +339,12 @@ class ExecutionEngine:
         }
 
     async def _read_holdings(self, broker: str, symbol: str) -> Any:
-        """The sweep's holdings reader over this engine's broker servers."""
+        """The RSA service's holdings reader over this engine's broker servers."""
+        from rsa_domain.sweep import BrokerNotRegistered  # type: ignore[import-untyped]
+
         server = self.broker_servers.get(broker)
         if server is None:
-            raise LookupError("broker_not_registered")
+            raise BrokerNotRegistered()
         return await server.get_holdings_at_broker(symbol)
 
     @logged_tool(tool="router.recap_ingest")
@@ -645,69 +633,6 @@ class ExecutionEngine:
             ],
         }
 
-    async def _expand_blind_account_legs(
-        self, ticker: str, ok_legs: list[dict[str, Any]]
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Split account-blind legs into one leg per account that holds `ticker`.
-
-        Brokers whose trade fn takes no `account_id` (every registry spec except
-        Fennel today) place one leg that the broker itself fans out across all
-        of its accounts. The engine only ever saw that single leg, so the ledger
-        recorded ONE position with account_id "primary" while three accounts
-        actually held shares. `run_sweep` iterates ledger positions, so those
-        other accounts were never swept and their shares were never sold — and
-        because `_coerce_qty` returns the first matching account's quantity, the
-        sweep reported a healthy match instead of a discrepancy.
-
-        Accounts are discovered from holdings read back after the buy, which is
-        the only signal available for a blind fan-out. Caveat: an account that
-        already held `ticker` before this buy is indistinguishable from one this
-        order filled, so it will be included.
-
-        Legs that already carry a real account_id are left untouched. Any
-        broker whose holdings cannot be read, or that reveals fewer than two
-        accounts, keeps its original leg — never drop a recorded position.
-        """
-        expanded: list[dict[str, Any]] = []
-        notes: list[str] = []
-
-        for leg in ok_legs:
-            broker = leg.get("broker", "")
-            account_id = (leg.get("account_id") or "").strip()
-            if account_id.lower() not in BLIND_ACCOUNT_IDS:
-                expanded.append(leg)
-                continue
-
-            server = self.broker_servers.get(broker)
-            if server is None:
-                expanded.append(leg)
-                continue
-
-            try:
-                holdings = await server.get_holdings_at_broker(ticker)
-            except Exception as exc:  # never lose a position to a holdings error
-                notes.append(f"{broker}: holdings read failed ({exc}); kept 1 position")
-                expanded.append(leg)
-                continue
-
-            accounts = holdings_reader.quantity_by_account(holdings, ticker)
-            real = {a: q for a, q in accounts.items() if a.lower() not in BLIND_ACCOUNT_IDS}
-            if len(real) < 2:
-                if not real:
-                    notes.append(
-                        f"{broker}: no per-account holdings visible; kept 1 position"
-                    )
-                expanded.append(leg)
-                continue
-
-            for account in sorted(real):
-                new_leg = dict(leg)
-                new_leg["account_id"] = account
-                expanded.append(new_leg)
-            notes.append(f"{broker}: expanded 1 leg into {len(real)} accounts")
-
-        return expanded, notes
-
     @logged_tool(tool="router.record_rsa_trade")
     async def record_rsa_trade(
         self,
@@ -718,196 +643,43 @@ class ExecutionEngine:
         expected_split_date: str | None = None,
         signal_id: int | None = None,
     ) -> dict[str, Any]:
-        """Persist an `rsa_trades` row + one `rsa_positions` row per
-        successfully executed leg, closing the agent trade-capture gap: an
-        agent buying through `propose_order`/`execute_order` produces no
-        `rsa_trades`/`rsa_positions` rows on its own, so `run_sweep` and
-        `sell_arrived` (which key off those tables) can never see the play.
+        """Persist an `rsa_trades` row + one `rsa_positions` row per leg the
+        buy placed (`RsaService.record_trade`), so `run_sweep` and
+        `sell_arrived` can see an agent's buy. `execution` is the dict
+        `execute_order` returned.
 
-        `execution` is the exact dict returned by `execute_order` for the
-        buy — `execution["qty"]` is the single order quantity bound to every
-        leg (one `OrderIntent` fans out to N targets at one qty), and each
-        entry in `execution["results"]` with `ok=True` becomes one
-        `rsa_positions` row keyed (trade_id, broker, account_id) recording
-        that qty as `pre_split_qty` — the row shape `run_sweep`/`sell_arrived`
-        already expect (see `rsa_store.RsaStore.create_trade`/`add_position`).
-
-        Refuses (`ok: False`, no rows written) when:
-          - `execution["dry_run"]` is true — a rehearsal never bought
-            anything real; recording it would fabricate a trade.
-          - `execution["results"]` has zero `ok=True` legs — nothing was
-            actually bought.
-
-        Duplicate-call guard: if an OPEN trade (one whose positions have
-        NOT ALL been sold yet — a trade stops blocking duplicates only once
-        every one of its positions is sold) already exists for the same
-        `ticker` + `split_ratio` with an IDENTICAL set of (broker,
-        account_id, pre_split_qty) positions,
-        this call is refused as a probable re-submission of the same
-        execution rather than silently minting a second `trade_id` for the
-        same buy — `rsa_trades` has no natural key of its own (unlike
-        `rsa_positions`, which enforces UNIQUE(trade_id, broker,
-        account_id)), so this dedupe has to happen here. It is a best-effort
-        heuristic, not a hard constraint: a legitimate second buy of the
-        same ticker/ratio (different quantities, different accounts, or
-        made after the first trade's positions were already sold) is NOT
-        blocked.
-
-        `signal_id` is optional and, when supplied, is written onto the
-        `rsa_trades` row so the play can be traced back to the
-        `calendar_signals` row it came from.
+        Returns `{"ok": True, "trade_id", "position_count"}`, plus
+        `account_expansion` notes when a blind leg was split per account.
+        A refusal (wrong ticker, dry run, nothing placed, bad quantity, ratio
+        or date, or a re-submission of an open trade) is
+        `{"ok": False, "error"}`, with the existing `trade_id` for a duplicate.
         """
-        execution_ticker = execution.get("ticker")
-        if (
-            execution_ticker is not None
-            and str(execution_ticker).upper() != ticker.upper()
-        ):
-            return {
-                "ok": False,
-                "error": (
-                    f"ticker mismatch: called with ticker={ticker!r} but "
-                    f"execution['ticker']={execution_ticker!r} — refusing to "
-                    "record a trade that would be unsweepable under the "
-                    "wrong symbol"
-                ),
-            }
-
-        ticker = ticker.upper()
-
-        if execution.get("dry_run"):
-            return {
-                "ok": False,
-                "error": (
-                    "refusing to record a trade from a dry-run (rehearsal) "
-                    "execution — no live buy occurred, so there is nothing "
-                    "to sweep or sell"
-                ),
-            }
-
-        ok_legs = [
-            leg for leg in execution.get("results", []) if leg.get("ok")
-        ]
-        if not ok_legs:
-            return {
-                "ok": False,
-                "error": (
-                    "execution has zero successful (ok=True) legs — "
-                    "nothing was bought, nothing to record"
-                ),
-            }
-
-        qty = execution.get("qty")
-        try:
-            qty_float = float(qty)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return {
-                "ok": False,
-                "error": f"execution qty {qty!r} is not a valid integer quantity",
-            }
-        if not qty_float.is_integer() or qty_float < 1:
-            return {
-                "ok": False,
-                "error": (
-                    f"execution qty {qty!r} is not a whole number >= 1 — "
-                    "fractional RSA buys aren't supported by the "
-                    "pre_split_qty model"
-                ),
-            }
-        pre_split_qty = int(qty_float)
-
-        from rsa_domain.ratio import parse_ratio  # type: ignore[import-untyped]
+        from rsa_domain.service import TradeRefused  # type: ignore[import-untyped]
 
         try:
-            parse_ratio(split_ratio)
-        except ValueError as exc:
-            return {
-                "ok": False,
-                "error": f"invalid split_ratio {split_ratio!r}: {exc}",
-            }
-
-        if expected_split_date is not None:
-            try:
-                date.fromisoformat(expected_split_date)
-            except ValueError as exc:
-                return {
-                    "ok": False,
-                    "error": (
-                        "expected_split_date must be ISO YYYY-MM-DD, got "
-                        f"{expected_split_date!r}: {exc}"
-                    ),
-                }
-
-        # Reflect the broker's real account fan-out before computing dedupe
-        # keys or writing positions, so both describe actual holdings.
-        ok_legs, expansion_notes = await self._expand_blind_account_legs(
-            ticker, ok_legs
-        )
-
-        new_position_keys = sorted(
-            (leg["broker"], leg.get("account_id") or "", pre_split_qty)
-            for leg in ok_legs
-        )
-
-        store = self._open_rsa_store()
-        try:
-            for existing in store.list_trades():
-                if (
-                    existing["ticker"] != ticker
-                    or existing["split_ratio"] != split_ratio
-                ):
-                    continue
-                existing_positions = store.list_positions(existing["id"])
-                if not existing_positions:
-                    continue
-                # Only an OPEN trade counts as a duplicate target — one
-                # whose positions haven't all been sold off yet. A trade
-                # that already completed its sell cycle is a closed play;
-                # buying the same ticker/ratio again afterwards is a fresh
-                # (legitimate) play, not a re-submission of the old one.
-                if all(p["sold_at"] is not None for p in existing_positions):
-                    continue
-                existing_keys = sorted(
-                    (p["broker"], p["account_id"], int(p["pre_split_qty"]))
-                    for p in existing_positions
-                )
-                if existing_keys == new_position_keys:
-                    return {
-                        "ok": False,
-                        "error": (
-                            f"duplicate: open trade #{existing['id']} for "
-                            f"{ticker} {split_ratio} already has an "
-                            "identical set of positions"
-                        ),
-                        "trade_id": int(existing["id"]),
-                    }
-
-            trade_id = store.create_trade(
+            recorded = await self._rsa().record_trade(
                 ticker=ticker,
                 split_ratio=split_ratio,
+                execution=execution,
+                read_holdings=self._read_holdings,
                 expected_split_date=expected_split_date,
                 signal_id=signal_id,
             )
-            position_count = 0
-            for leg in ok_legs:
-                store.add_position(
-                    trade_id=trade_id,
-                    broker=leg["broker"],
-                    account_id=leg.get("account_id"),
-                    pre_split_qty=pre_split_qty,
-                )
-                position_count += 1
-            result: dict[str, Any] = {
-                "ok": True,
-                "trade_id": trade_id,
-                "position_count": position_count,
-            }
-            # Only present when a blind leg actually fanned out, so the common
-            # case keeps the original response shape.
-            if expansion_notes:
-                result["account_expansion"] = expansion_notes
-            return result
-        finally:
-            store.close()
+        except TradeRefused as refused:
+            out: dict[str, Any] = {"ok": False, "error": str(refused)}
+            if refused.trade_id is not None:
+                out["trade_id"] = refused.trade_id
+            return out
+        result: dict[str, Any] = {
+            "ok": True,
+            "trade_id": recorded.trade_id,
+            "position_count": recorded.position_count,
+        }
+        # Only present when a blind leg was examined, so the common case
+        # keeps the original response shape.
+        if recorded.expansion_notes:
+            result["account_expansion"] = recorded.expansion_notes
+        return result
 
     @logged_tool(tool="router.list_brokers")
     async def list_brokers(self) -> dict[str, Any]:

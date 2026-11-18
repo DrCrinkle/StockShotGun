@@ -114,6 +114,39 @@ class RsaStore:
         notes: str | None = None,
         now: datetime | None = None,
     ) -> int:
+        with self.conn:
+            return self._insert_trade(
+                ticker, split_ratio, expected_split_date, signal_id, notes, now
+            )
+
+    def record_trade(
+        self,
+        ticker: str,
+        split_ratio: str,
+        positions: list[tuple[str, str, int]],
+        expected_split_date: str | None = None,
+        signal_id: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """A trade and its `(broker, account_id, pre_split_qty)` positions,
+        written together or not at all."""
+        with self.conn:
+            trade_id = self._insert_trade(
+                ticker, split_ratio, expected_split_date, signal_id, None, now
+            )
+            for broker, account_id, pre_split_qty in positions:
+                self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
+        return trade_id
+
+    def _insert_trade(
+        self,
+        ticker: str,
+        split_ratio: str,
+        expected_split_date: str | None,
+        signal_id: int | None,
+        notes: str | None,
+        now: datetime | None,
+    ) -> int:
         created_at = (now or datetime.now()).isoformat()
         cursor = self.conn.execute(
             """
@@ -122,7 +155,6 @@ class RsaStore:
             """,
             (ticker, split_ratio, expected_split_date, signal_id, notes, created_at),
         )
-        self.conn.commit()
         trade_id = cursor.lastrowid
         assert trade_id is not None
         return trade_id
@@ -135,6 +167,17 @@ class RsaStore:
         pre_split_qty: int,
         now: datetime | None = None,
     ) -> int:
+        with self.conn:
+            return self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
+
+    def _insert_position(
+        self,
+        trade_id: int,
+        broker: str,
+        account_id: str | None,
+        pre_split_qty: int,
+        now: datetime | None,
+    ) -> int:
         created_at = (now or datetime.now()).isoformat()
         cursor = self.conn.execute(
             """
@@ -143,7 +186,6 @@ class RsaStore:
             """,
             (trade_id, broker, account_id or "", pre_split_qty, created_at),
         )
-        self.conn.commit()
         position_id = cursor.lastrowid
         assert position_id is not None
         return position_id
