@@ -1003,9 +1003,7 @@ class ChaseClient:
 
 async def chaseGetHoldings(ticker=None):
     """Get holdings from all Chase accounts."""
-    from .base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Chase")
 
     from .session_manager import session_manager
 
@@ -1048,9 +1046,7 @@ async def chaseTrade(side, qty, ticker, price):
         False: Trade failed
         None: No credentials (broker skipped)
     """
-    from .base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Chase")
 
     from .session_manager import session_manager
 

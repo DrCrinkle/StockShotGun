@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from brokers import registry
-from brokers.base import rate_limiter
 from enforcement import (
     BrokerAccount,
     EnforcementCore,
@@ -228,7 +227,6 @@ class InProcessBroker:
 
     @logged_tool(tool="get_holdings_at_broker")
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
-        await rate_limiter.wait_if_needed(self.spec.name, self.spec.rate_limit)
         return await self.spec.holdings_fn(ticker)
 
     @logged_tool(tool="list_accounts_at_broker")
@@ -350,7 +348,6 @@ class InProcessBroker:
                 detail="dry-run accepted",
             )
 
-        await rate_limiter.wait_if_needed(self.spec.name, self.spec.rate_limit)
         try:
             # Account-scoped dispatch (ADR 0006 completion): pass this leg's
             # own account_id ONLY when the spec declares its trade fn

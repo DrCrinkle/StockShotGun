@@ -6,7 +6,7 @@ import json
 import traceback
 import time
 import uuid
-from brokers.base import rate_limiter, http_client, retry_operation, format_qty
+from brokers.base import http_client, retry_operation, format_qty
 
 
 # Token cache file location
@@ -156,7 +156,6 @@ async def publicTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-    await rate_limiter.wait_if_needed("Public")
 
     from brokers.session_manager import session_manager
 
@@ -262,7 +261,6 @@ async def publicTrade(side, qty, ticker, price):
 
 async def publicGetHoldings(ticker=None):
     """Get holdings from Public across all accounts."""
-    await rate_limiter.wait_if_needed("Public")
 
     from brokers.session_manager import session_manager
 

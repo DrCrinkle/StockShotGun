@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
 import robin_stocks.robinhood as rh
-from brokers.base import rate_limiter, api_cache, normalize_qty
+from brokers.base import api_cache, normalize_qty
 
 # Device-approval poll resilience. robin_stocks polls the push-approval
 # endpoint in a bare `while True` and indexes the reply with no None check
@@ -188,7 +188,6 @@ async def robinValidate(side, qty, ticker, price):
         (False, reason): Ticker not found
         (None, ""): No credentials
     """
-    await rate_limiter.wait_if_needed("Robinhood")
 
     from brokers.session_manager import session_manager
 
@@ -225,7 +224,6 @@ async def robinTrade(side, qty, ticker, price, account_id=None):
         False: Trade failed on all targeted accounts
         None: No credentials (broker skipped)
     """
-    await rate_limiter.wait_if_needed("Robinhood")
 
     from brokers.session_manager import session_manager
 
@@ -293,7 +291,6 @@ async def robinTrade(side, qty, ticker, price, account_id=None):
 
 async def robinGetHoldings(ticker=None):
     """Get holdings from Robinhood."""
-    await rate_limiter.wait_if_needed("Robinhood")
 
     from brokers.session_manager import session_manager
 

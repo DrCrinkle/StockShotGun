@@ -21,9 +21,7 @@ async def schwabTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-    from .base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Schwab")
 
     from .session_manager import session_manager
 
@@ -96,9 +94,7 @@ async def schwabValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-    from .base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Schwab")
 
     from .session_manager import session_manager
 
@@ -151,9 +147,7 @@ async def schwabValidate(side, qty, ticker, price):
 
 async def schwabGetHoldings(ticker=None):
     """Get holdings from Schwab."""
-    from .base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Schwab")
 
     from .session_manager import session_manager
 

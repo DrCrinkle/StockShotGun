@@ -58,7 +58,7 @@ from urllib.parse import urlsplit
 
 from curl_cffi import requests as curl_requests
 
-from .base import broker_event, normalize_qty, rate_limiter
+from .base import broker_event, normalize_qty
 
 logger = logging.getLogger(__name__)
 
@@ -1623,7 +1623,6 @@ async def fidelityGetHoldings(ticker: Optional[str] = None) -> Optional[dict[str
     empty per-account map that the post-split sweep would read as "the shares
     are gone".
     """
-    await rate_limiter.wait_if_needed(BROKER_NAME)
 
     from .session_manager import session_manager
 
@@ -1655,7 +1654,6 @@ async def fidelityTrade(
     honest answer — unlike ``False``, which is recorded as "the order was not
     placed".
     """
-    await rate_limiter.wait_if_needed(BROKER_NAME)
 
     from .session_manager import session_manager
 
@@ -1689,7 +1687,6 @@ async def fidelityValidate(
         (False, reason): validation failed — the broker is skipped for the order
         (None, ""): no credentials
     """
-    await rate_limiter.wait_if_needed(BROKER_NAME)
 
     from .session_manager import session_manager
 
@@ -1713,7 +1710,6 @@ async def fidelityGetOrderStatus(account_num: str, order_id: str) -> Optional[di
     unsold position as work to redo, so an in-flight order it cannot see is how a
     double-sell happens.
     """
-    await rate_limiter.wait_if_needed(BROKER_NAME)
     from .session_manager import session_manager
 
     session = await session_manager.get_session(BROKER_NAME)

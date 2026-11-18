@@ -1,7 +1,7 @@
 """Tradier broker integration."""
 
 import os
-from .base import http_client, rate_limiter, api_cache, retry_operation, normalize_qty
+from .base import http_client, api_cache, retry_operation, normalize_qty
 
 
 async def tradierTrade(side, qty, ticker, price):
@@ -12,7 +12,6 @@ async def tradierTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-    await rate_limiter.wait_if_needed("Tradier")
 
     from .session_manager import session_manager
 
@@ -81,7 +80,6 @@ async def tradierValidate(side, qty, ticker, price):
         (False, reason): Ticker not found
         (None, ""): No credentials
     """
-    await rate_limiter.wait_if_needed("Tradier")
 
     from .session_manager import session_manager
 
@@ -123,7 +121,6 @@ async def tradierValidate(side, qty, ticker, price):
 
 async def tradierGetHoldings(ticker=None):
     """Get holdings from Tradier."""
-    await rate_limiter.wait_if_needed("Tradier")
 
     from .session_manager import session_manager
 

@@ -8,7 +8,7 @@ import traceback
 from bbae_invest_api import BBAEAPI
 
 import interaction
-from brokers.base import format_qty, rate_limiter
+from brokers.base import format_qty
 
 _NAME = "BBAE"
 
@@ -21,7 +21,6 @@ async def bbaeTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-    await rate_limiter.wait_if_needed(_NAME)
 
     from brokers.session_manager import session_manager
 
@@ -96,7 +95,6 @@ async def bbaeValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-    await rate_limiter.wait_if_needed(_NAME)
 
     from brokers.session_manager import session_manager
 
@@ -145,7 +143,6 @@ async def bbaeValidate(side, qty, ticker, price):
 
 async def bbaeGetHoldings(ticker=None):
     """Get holdings from the broker."""
-    await rate_limiter.wait_if_needed(_NAME)
 
     from brokers.session_manager import session_manager
 

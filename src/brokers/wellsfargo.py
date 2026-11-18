@@ -18,7 +18,7 @@ from .browser_utils import (
     wait_for_ready_state,
     poll_for_condition,
 )
-from .base import format_qty, rate_limiter, broker_event
+from .base import format_qty, broker_event
 
 
 # Unambiguous confirmation phrases. Deliberately excludes generic strings like
@@ -1132,7 +1132,6 @@ class WellsFargoClient:
 
 async def wellsfargoGetHoldings(ticker=None):
     """Get holdings from all Wells Fargo accounts."""
-    await rate_limiter.wait_if_needed("WellsFargo")
 
     from .session_manager import session_manager
 
@@ -1175,7 +1174,6 @@ async def wellsfargoTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-    await rate_limiter.wait_if_needed("WellsFargo")
 
     from .session_manager import session_manager
 

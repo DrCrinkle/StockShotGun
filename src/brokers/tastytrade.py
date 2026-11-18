@@ -12,7 +12,7 @@ from tastytrade.order import (
     OrderType,
     OrderAction,
 )
-from .base import rate_limiter, retry_operation
+from .base import retry_operation
 
 
 async def tastyTrade(side, qty, ticker, price):
@@ -23,7 +23,6 @@ async def tastyTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials supplied
     """
-    await rate_limiter.wait_if_needed("TastyTrade")
 
     from .session_manager import session_manager
 
@@ -96,7 +95,6 @@ async def tastyValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-    await rate_limiter.wait_if_needed("TastyTrade")
 
     from .session_manager import session_manager
 
@@ -135,7 +133,6 @@ async def tastyValidate(side, qty, ticker, price):
 
 async def tastyGetHoldings(ticker=None):
     """Get holdings from TastyTrade."""
-    await rate_limiter.wait_if_needed("TastyTrade")
 
     from .session_manager import session_manager
 

@@ -19,7 +19,6 @@ from .browser_utils import (
     wait_for_ready_state,
 )
 from curl_cffi import requests as curl_requests
-from .base import rate_limiter
 
 
 def _build_sofi_headers(csrf_token=None):
@@ -607,7 +606,6 @@ async def sofiValidate(side, qty, ticker, price):
         (False, reason): Ticker not found
         (None, ""): No credentials
     """
-    await rate_limiter.wait_if_needed("SoFi")
 
     from .session_manager import session_manager
 
@@ -632,7 +630,6 @@ async def sofiTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-    await rate_limiter.wait_if_needed("SoFi")
 
     from .session_manager import session_manager
 
@@ -713,7 +710,6 @@ async def sofiTrade(side, qty, ticker, price):
 
 async def sofiGetHoldings(ticker=None):
     """Get holdings from SoFi accounts."""
-    await rate_limiter.wait_if_needed("SoFi")
 
     from .session_manager import session_manager
 

@@ -180,3 +180,27 @@ def test_importing_registry_imports_no_broker_sdk():
     assert result.returncode == 0, result.stderr
     loaded = [m for m in result.stdout.strip().split(",") if m]
     assert loaded == [], f"registry import pulled in broker SDKs: {loaded}"
+
+
+def test_every_resolved_broker_call_pays_one_rate_limit_slot(monkeypatch):
+    """Whichever surface calls a broker operation (engine, CLI holdings, TUI,
+    pre-flight validate), the broker's limit is paid exactly once."""
+    import asyncio
+
+    from brokers import base
+
+    slots: list[tuple[str, float]] = []
+
+    async def record(name, calls_per_second=None):
+        slots.append((name, calls_per_second))
+
+    spec = registry.BrokerSpec(
+        name="Slow", session_key="slow", credentials=(), rate_limit=0.5,
+        trade="asyncio:sleep", holdings="asyncio:sleep", session_getter="asyncio:sleep",
+    )
+    monkeypatch.setitem(registry.BROKERS, "Slow", spec)
+    monkeypatch.setattr(base.rate_limiter, "wait_if_needed", record)
+
+    asyncio.run(registry.resolve_trade("Slow")(0))
+    asyncio.run(registry.resolve_holdings("Slow")(0))
+    assert slots == [("Slow", 0.5), ("Slow", 0.5)]

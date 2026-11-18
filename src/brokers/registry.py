@@ -23,6 +23,7 @@ manager, the TUI broker map, the agentic router's spec loader) derives from
 
 from __future__ import annotations
 
+import functools
 import importlib
 import os
 from dataclasses import dataclass
@@ -430,20 +431,46 @@ def _spec_or_raise(name: str) -> BrokerSpec:
     return spec
 
 
+_call_cache: dict[str, Callable[..., Any]] = {}
+
+
+def _broker_call(spec: BrokerSpec, ref: str) -> Callable[..., Any]:
+    """A broker operation as callers see it: one rate-limit slot, then the call.
+
+    Every trade/holdings/validate call goes through here, whichever surface
+    makes it, so a broker's limit is paid exactly once per call.
+    """
+    wrapped = _call_cache.get(ref)
+    if wrapped is None:
+        fn = _resolve(ref)
+
+        @functools.wraps(fn)
+        async def wrapped(*args: Any, **kwargs: Any) -> Any:
+            from brokers.base import rate_limiter
+
+            await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
+            return await fn(*args, **kwargs)
+
+        _call_cache[ref] = wrapped
+    return wrapped
+
+
 def resolve_trade(name: str) -> TradeFn:
     """Resolve a broker's ``Trade`` function."""
-    return _resolve(_spec_or_raise(name).trade)
+    spec = _spec_or_raise(name)
+    return _broker_call(spec, spec.trade)
 
 
 def resolve_holdings(name: str) -> HoldingsFn:
     """Resolve a broker's ``GetHoldings`` function."""
-    return _resolve(_spec_or_raise(name).holdings)
+    spec = _spec_or_raise(name)
+    return _broker_call(spec, spec.holdings)
 
 
 def resolve_validate(name: str) -> Optional[ValidateFn]:
     """Resolve a broker's ``Validate`` function, or ``None`` if it has none."""
-    ref = _spec_or_raise(name).validate
-    return _resolve(ref) if ref else None
+    spec = _spec_or_raise(name)
+    return _broker_call(spec, spec.validate) if spec.validate else None
 
 
 def resolve_session_getter(name: str) -> Callable[..., Awaitable[Any]]:
@@ -465,11 +492,11 @@ def get_broker_function(
     if spec is None or not spec.enabled:
         return None
     if function_type == "trade":
-        return _resolve(spec.trade)
+        return resolve_trade(broker_name)
     if function_type == "holdings":
-        return _resolve(spec.holdings)
+        return resolve_holdings(broker_name)
     if function_type == "validate":
-        return _resolve(spec.validate) if spec.validate else None
+        return resolve_validate(broker_name)
     return None
 
 
@@ -487,11 +514,11 @@ def broker_functions_map(
     out: dict[str, dict[str, Callable[..., Any]]] = {}
     for spec in specs:
         entry: dict[str, Callable[..., Any]] = {
-            "trade": _resolve(spec.trade),
-            "holdings": _resolve(spec.holdings),
+            "trade": resolve_trade(spec.name),
+            "holdings": resolve_holdings(spec.name),
         }
         if spec.validate:
-            entry["validate"] = _resolve(spec.validate)
+            entry["validate"] = resolve_validate(spec.name)
         out[spec.name] = entry
     return out
 

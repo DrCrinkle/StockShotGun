@@ -2,7 +2,7 @@
 
 import os
 import traceback
-from brokers.base import http_client, rate_limiter, retry_operation, format_qty
+from brokers.base import http_client, retry_operation, format_qty
 
 
 API_BASE = "https://api.fennel.com"
@@ -95,7 +95,6 @@ async def fennelTrade(side, qty, ticker, price, account_id=None):
             the legacy fan-out)
         None: No credentials (broker skipped)
     """
-    await rate_limiter.wait_if_needed("Fennel")
 
     from brokers.session_manager import session_manager
 
@@ -133,7 +132,6 @@ async def fennelTrade(side, qty, ticker, price, account_id=None):
 
 async def fennelGetHoldings(ticker=None):
     """Get holdings from Fennel using official API."""
-    await rate_limiter.wait_if_needed("Fennel")
 
     from brokers.session_manager import session_manager
 

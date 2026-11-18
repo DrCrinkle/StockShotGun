@@ -17,9 +17,7 @@ async def firstradeTrade(side, qty, ticker, price):
         False: Trade failed on all accounts
         None: No credentials (broker skipped)
     """
-    from brokers.base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Firstrade")
 
     from brokers.session_manager import session_manager
 
@@ -125,9 +123,7 @@ async def firstradeValidate(side, qty, ticker, price):
         (False, reason): Order would fail
         (None, ""): No credentials
     """
-    from brokers.base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Firstrade")
 
     from brokers.session_manager import session_manager
 
@@ -181,9 +177,7 @@ async def firstradeValidate(side, qty, ticker, price):
 
 async def firstradeGetHoldings(ticker=None):
     """Get holdings from Firstrade."""
-    from brokers.base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Firstrade")
 
     from brokers.session_manager import session_manager
 
