@@ -52,17 +52,7 @@ def _extract_option_value(argv, option_name):
 
 
 def _extract_action_from_argv(argv):
-    known_actions = {
-        "buy",
-        "sell",
-        "setup",
-        "holdings",
-        "health",
-        "automate",
-        "sweep",
-        "signals",
-        "status",
-    }
+    known_actions = set(_build_parser().action_names)
     for token in argv:
         if token in known_actions:
             return token
@@ -238,6 +228,9 @@ def _reject_unhonored_account(args) -> None:
 async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     _reject_unhonored_account(args)
 
+    if args.from_file:
+        return await _run_batch_from_file(args, parser, context)
+
     if args.action == "automate":
         return await _run_automate_from_recap(args, parser, context)
 
@@ -249,9 +242,6 @@ async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
 
     if args.action == "status":
         return await _run_status(args, parser, context)
-
-    if args.from_file:
-        return await _run_batch_from_file(args, parser, context)
 
     if args.action == "webull-token":
         if context.non_interactive:
@@ -724,6 +714,7 @@ def _build_parser():
     )
     status_parser.set_defaults(quantity=None, ticker=None, price=None)
 
+    parser.action_names = tuple(subparsers.choices)
     return parser
 
 

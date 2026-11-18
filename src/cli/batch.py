@@ -141,10 +141,10 @@ def _validate_batch_orders(file_path):
 
 
 async def _run_batch_from_file(args, parser, context):
-    if args.action in {"setup", "holdings", "health", "sweep"}:
+    if args.action not in (None, "buy", "sell"):
         _raise_parser_error(
             parser,
-            "--from-file cannot be combined with setup/holdings/health/sweep actions",
+            f"--from-file runs a batch of buy/sell orders; it cannot be combined with {args.action}",
             context,
         )
 
