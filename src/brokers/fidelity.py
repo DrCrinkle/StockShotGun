@@ -316,8 +316,12 @@ def _summarise_keys(payload: Any) -> str:
 # ---------------------------------------------------------------------------
 
 # Every visible button-like control, tagged with an index so one can be clicked
-# back by selector. Text only, never input values.
+# back by selector. Text only, never input values. Old tags are cleared first:
+# a control hidden since the last read (the Log in button under an in-place 2FA
+# step) must not keep an index a visible control now uses.
 _SNAPSHOT_JS = """(() => {
+  document.querySelectorAll('[data-ssg-idx]').forEach(
+    el => el.removeAttribute('data-ssg-idx'));
   const seen = Array.from(document.querySelectorAll(
     'button, [role=button], input[type=submit], input[type=button], a'));
   const buttons = [];
@@ -381,28 +385,44 @@ async def _click_control(page: Any, button: dict[str, Any]) -> None:
     await trusted_click(element)
 
 
-async def _open_login_page(browser: Any) -> Any:
-    """Land the browser's tab on the login form.
+async def _navigate_until_landed(page: Any, url: str) -> str:
+    """Navigate and confirm the tab actually left about:blank; retry if not.
 
-    Navigates with CDP rather than ``browser.get``: live, ``browser.get`` timed
-    out at zendriver's 10s, and the first navigate of a fresh tab sometimes
-    stayed on about:blank, so the navigate is retried until a page lands.
+    Measured live (2026-12-17, helium headless): a navigate sent in the first
+    second or two after the browser starts is dropped -- the tab sits on
+    about:blank and ``browser.get`` hits zendriver's 10s timeout -- while the
+    same navigate two seconds later lands in under one. So each attempt waits a
+    few seconds to land and the navigate is resent. Raises ``TimeoutError``
+    when no attempt lands.
     """
     import zendriver.cdp.page as cdp_page  # noqa: PLC0415
 
-    from .browser_utils import dismiss_consent_banner, get_page_url  # noqa: PLC0415
+    from .browser_utils import get_page_url, wait_for_ready_state  # noqa: PLC0415
+
+    for _ in range(_LOGIN_PAGE_ATTEMPTS):
+        await asyncio.wait_for(page.send(cdp_page.navigate(url=url)), timeout=60)
+        for _ in range(10):
+            await asyncio.sleep(0.5)
+            landed = await get_page_url(page)
+            if landed.startswith("https://"):
+                await wait_for_ready_state(page, timeout=15)
+                return landed
+    raise TimeoutError(f"the browser never left about:blank for {urlsplit(url).path}")
+
+
+async def _open_login_page(browser: Any) -> Any:
+    """Land the browser's tab on the login form."""
+    from .browser_utils import dismiss_consent_banner  # noqa: PLC0415
 
     page = browser.main_tab
-    for _ in range(_LOGIN_PAGE_ATTEMPTS):
-        await asyncio.wait_for(page.send(cdp_page.navigate(url=LOGIN_URL)), timeout=60)
-        for _ in range(15):
-            await asyncio.sleep(1)
-            if (await get_page_url(page)).startswith("https://"):
-                await dismiss_consent_banner(page)
-                return page
-    raise FidelityAuthRequired(
-        _L2_MESSAGE + " (the Fidelity login page never loaded headlessly)"
-    )
+    try:
+        await _navigate_until_landed(page, LOGIN_URL)
+    except TimeoutError as exc:
+        raise FidelityAuthRequired(
+            _L2_MESSAGE + " (the Fidelity login page never loaded headlessly)"
+        ) from exc
+    await dismiss_consent_banner(page)
+    return page
 
 
 async def _submit_credentials(page: Any, user: str, password: str) -> None:
@@ -905,7 +925,6 @@ class FidelitySession:
             save_cookie_jar,
             create_browser,
             fill_field,
-            navigate_and_wait,
             stop_browser,
         )
 
@@ -923,9 +942,9 @@ class FidelitySession:
         browser = await create_browser(headless=headless)
         try:
             await browser.cookies.load(str(self.cookies_path))
-            page = await browser.get("about:blank")
+            page = browser.main_tab
             page.add_handler(cdp_network.RequestWillBeSent, _on_request)
-            await navigate_and_wait(page, TRADE_PAGE_URL)
+            await _navigate_until_landed(page, TRADE_PAGE_URL)
             await asyncio.sleep(8)
             element = await page.select("#eq-ticket-dest-symbol", timeout=10)
             await fill_field(element, "F")
@@ -1012,7 +1031,6 @@ class FidelitySession:
             save_cookie_jar,
             create_browser,
             get_page_url,
-            navigate_and_wait,
             poll_for_condition,
             stop_browser,
         )
@@ -1053,9 +1071,9 @@ class FidelitySession:
                 )
                 return False
 
-            page = await browser.get("about:blank")
+            page = browser.main_tab
             page.add_handler(cdp_network.RequestWillBeSent, _on_request)
-            await navigate_and_wait(page, POSITIONS_PAGE_URL)
+            await _navigate_until_landed(page, POSITIONS_PAGE_URL)
 
             async def _captured() -> bool:
                 return bool(captured)
@@ -1951,7 +1969,7 @@ async def fidelity_interactive_login(headless: bool = False) -> bool:
     browser = None
     try:
         browser = await create_browser(headless=headless)
-        page = await browser.get(LOGIN_URL)
+        page = await _open_login_page(browser)
         broker_event(f"Browser open at {LOGIN_URL}", logger=logger)
         broker_event(
             f"Log in yourself, MFA included. Waiting up to {_LOGIN_TIMEOUT}s for "
