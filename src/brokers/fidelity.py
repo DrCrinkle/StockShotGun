@@ -119,10 +119,12 @@ _L2_MESSAGE = (
     "and complete the login (MFA included) at the physical screen."
 )
 
-# L2 headless push login. The login form ids were read off the live page
-# (2026-12-17). The 2FA page is matched by button text as well as the id seen
-# in other Fidelity automation, because its markup was not observable without
-# a live login.
+# L2 headless push login. Ids and texts as observed on the live pages
+# (2026-12-17): the login form, then a 2FA step on the same /prgw/ URL offering
+# `#dom-push-primary-button` "Send notification" (plus "Remember this device",
+# left unticked, and `#dom-try-another-way-link`), then "We sent a notification
+# ..." until the tap lands the browser on /ftgw/digital/portfolio/summary.
+# Text matching stays as the fallback in case the ids change.
 _LOGIN_USERNAME_SELECTOR = "#dom-username-input"
 _LOGIN_PASSWORD_SELECTOR = "#dom-pswd-input"
 _LOGIN_SUBMIT_SELECTOR = "#dom-login-button"
