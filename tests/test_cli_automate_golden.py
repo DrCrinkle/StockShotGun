@@ -14,7 +14,7 @@ Driven in-process against a real recap store in a temp database, with a
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -306,6 +306,31 @@ def test_automate_sells_the_held_quantity_and_marks_the_trigger(recap_file, db):
     assert exit_code == ExitCode.SUCCESS
     assert data["executed_sell_triggers"] == [1]
     assert _statuses(db, "pending_sell_triggers") == {1: "executed"}
+
+
+def test_automate_defers_a_public_sell_held_outside_the_session(recap_file, db, monkeypatch):
+    """Public's pre-flight refuses a SELL outside the regular session; the
+    trigger then stays owed at Public for a later run, not executed."""
+    import market_hours
+    from brokers.public import publicValidate
+
+    monkeypatch.setattr(
+        market_hours, "utc_now", lambda: datetime(2026, 12, 19, 16, 0, tzinfo=timezone.utc)
+    )
+    ok, held = asyncio.run(publicValidate({}, "sell", 3, "KAPA", None))
+    assert ok is False
+
+    _seed_sell(db, "KAPA")
+    engine = FakeEngine(holdings=PUBLIC_HOLDS_THREE, preflight_failures={"Public": held})
+    _, data = _automate(recap_file, db, engine)
+
+    assert engine.calls_to("execute_order") == []
+    assert data["executed_sell_triggers"] == []
+    assert data["still_owed"] == [
+        {"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Public"]}
+    ]
+    assert any("[preflight] ⚠ Public: Public SELL held" in m for m in data["messages"])
+    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 def test_automate_dry_run_sells_the_held_quantity_not_the_default(recap_file, db):

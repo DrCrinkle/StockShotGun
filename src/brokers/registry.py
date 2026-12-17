@@ -174,6 +174,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
             Credential("PUBLIC_API_SECRET", "API Secret Key"),
         ),
         trade="brokers.public:publicTrade",
+        validate="brokers.public:publicValidate",
         holdings="brokers.public:publicGetHoldings",
         session_getter="brokers.public:get_public_session",
         rate_limit=20,

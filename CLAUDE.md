@@ -295,8 +295,8 @@ The following 13 brokers are currently integrated and enabled (canonical order =
 | **Chase** | Browser automation | `CHASE_USER`, `CHASE_PASS` | Zendriver via `browser_utils`; `ChaseClient(BrowserBrokerClient)` |
 | **Fidelity** | Browser login once, then HTTP | optional: `FIDELITY_USER`, `FIDELITY_PASS` (used by `fidelity-login` only) | One-time interactive login via `./stockshotgun fidelity-login`; session reused headlessly from a cookie jar, which is what makes it "configured" |
 
-All 13 brokers support both `Trade` and `GetHoldings`. Nine also expose a `Validate`
-function (all but Public, Fennel, Wells Fargo, and Chase) — `resolve_validate()`
+All 13 brokers support both `Trade` and `GetHoldings`. Ten also expose a `Validate`
+function (all but Fennel, Wells Fargo, and Chase) — `resolve_validate()`
 returns `None` for those, and `validate_targets(...)` lets them pass through
 pre-flight.
 

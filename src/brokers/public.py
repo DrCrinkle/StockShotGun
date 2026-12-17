@@ -1,11 +1,23 @@
-"""Public broker integration using official API."""
+"""Public broker integration using official API.
 
+Public charges $0.99 on a sell of reverse-split shares within 90 days of the
+split when the sell is placed in its app or outside regular hours; API sells
+in the regular session have not been charged. So a Public SELL is held to the
+regular session (`_sell_session_refusal`), and every placed SELL reports what
+Public's account history says it was charged (`_report_sell_fee`).
+"""
+
+import asyncio
 import settings
 import os
 import json
 import time
 import uuid
-from brokers.base import http_client, retry_operation, format_qty
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+
+import market_hours
+from brokers.base import broker_event, http_client, retry_operation, format_qty
 
 
 TOKEN_CACHE_FILE = settings.TOKENS_DIR / "public_token.json"
@@ -141,13 +153,219 @@ def _error_reason(response) -> str:
     return str(body)[:300]
 
 
+def _sell_session_refusal(side) -> str | None:
+    """Why a Public order must not be sent now, or None. Only a SELL is held:
+    the $0.99 reverse-split fee is charged on sells outside regular hours."""
+    if side.lower() != "sell":
+        return None
+    now = market_hours.utc_now()
+    if market_hours.is_regular_session(now):
+        return None
+    eastern = now.astimezone(market_hours.EASTERN)
+    return (
+        "Public SELL held: outside regular US market hours "
+        f"(now {eastern:%a %Y-%m-%d %H:%M} ET; the session is 09:30-16:00 ET on "
+        "trading days). Public charges $0.99 on reverse-split sells outside it; "
+        "send it again in the regular session."
+    )
+
+
+async def publicValidate(session, side, qty, ticker, price):
+    """Pre-flight: the regular-session hold on sells, so a held sell shows as
+    a pre-flight skip (and an automate sell trigger stays owed at Public)."""
+    refusal = _sell_session_refusal(side)
+    return (False, refusal) if refusal else (True, "")
+
+
+# How long a placed SELL is followed to read its fee. Past these, the fee is
+# reported as not yet readable; the sell itself is unaffected.
+FEE_ORDER_WAIT_SECONDS = 20.0
+FEE_HISTORY_WAIT_SECONDS = 30.0
+FEE_POLL_INTERVAL_SECONDS = 2.0
+
+# Every Public sell carries a one-cent regulatory fee (SEC fee and FINRA TAF,
+# rounded up); a charge above it is the one worth stopping for.
+ROUTINE_SELL_FEE = Decimal("0.01")
+
+_ENDED_STATUSES = {"FILLED", "CANCELLED", "QUEUED_CANCELLED", "REJECTED", "EXPIRED", "REPLACED"}
+
+
+def _decimal(value) -> Decimal:
+    if value in (None, ""):
+        return Decimal("0")
+    try:
+        return Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError(f"unreadable amount {value!r}") from None
+
+
+def _timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+class _FeeUnreadable(Exception):
+    pass
+
+
+async def _poll_order(headers, account_id, order_id) -> dict:
+    """The order once it has ended; `_FeeUnreadable` if it has not by the
+    deadline (a 404 right after placing is Public not having it yet)."""
+    url = f"https://api.public.com/userapigateway/trading/{account_id}/order/{order_id}"
+    deadline = time.monotonic() + FEE_ORDER_WAIT_SECONDS
+    status = "not found"
+    while True:
+        response = await http_client.get(url, headers=headers)
+        if response.status_code == 200:
+            order = response.json()
+            status = order.get("status") or "no status"
+            if status in _ENDED_STATUSES:
+                return order
+        elif response.status_code != 404:
+            raise _FeeUnreadable(
+                f"order status read failed: HTTP {response.status_code}: {_error_reason(response)}"
+            )
+        if time.monotonic() >= deadline:
+            raise _FeeUnreadable(
+                f"order not filled after {FEE_ORDER_WAIT_SECONDS:.0f}s (status {status})"
+            )
+        await asyncio.sleep(FEE_POLL_INTERVAL_SECONDS)
+
+
+def _sell_rows(rows, ticker, since: datetime):
+    """History rows since a sell of `ticker` was placed at `since`: its SELL
+    TRADE rows; non-trade rows for the ticker that take cash out or say 'fee'
+    (where a separately posted reverse-split fee would land); and non-trade
+    cash debits naming no symbol, which cannot be tied to the sell but are
+    not dismissed either."""
+    trades, charges, unattributed = [], [], []
+    for row in rows:
+        stamp = row.get("timestamp")
+        if not stamp or _timestamp(stamp) < since:
+            continue
+        symbol = (row.get("symbol") or "").upper()
+        if row.get("type") == "TRADE":
+            if symbol == ticker.upper() and row.get("side") == "SELL":
+                trades.append(row)
+            continue
+        debit = _decimal(row.get("netAmount")) < 0
+        if symbol == ticker.upper():
+            if debit or "fee" in (row.get("description") or "").lower():
+                charges.append(row)
+        elif not symbol and debit:
+            unattributed.append(row)
+    return trades, charges, unattributed
+
+
+async def _sell_charges(headers, account_id, ticker, order) -> tuple[Decimal, list[str], bool]:
+    """What Public's history says one ended sell was charged, and how it is
+    made up. Rows carry no order id, so a sell is matched by account, ticker,
+    side and time; rows whose quantity is not the order's filled quantity
+    make it unattributable. The flag is set when a debit in the window names
+    no symbol: not counted in the total, but not to be read as routine."""
+    filled = _decimal(order.get("filledQuantity"))
+    if filled == 0:
+        return Decimal("0"), [f"order {order.get('status')} with nothing filled"], False
+    since = _timestamp(order["createdAt"]) - timedelta(seconds=5)
+    url = f"https://api.public.com/userapigateway/trading/{account_id}/history"
+    params = {"start": since.isoformat(), "pageSize": 100}
+    deadline = time.monotonic() + FEE_HISTORY_WAIT_SECONDS
+    while True:
+        response = await http_client.get(url, headers=headers, params=params)
+        if response.status_code != 200:
+            raise _FeeUnreadable(
+                f"history read failed: HTTP {response.status_code}: {_error_reason(response)}"
+            )
+        trades, charges, unattributed = _sell_rows(response.json().get("transactions") or [], ticker, since)
+        sold = sum((-_decimal(t.get("quantity")) for t in trades), Decimal("0"))
+        if sold > filled:
+            raise _FeeUnreadable(
+                f"{len(trades)} {ticker} sell rows ({sold} shares) since the order, "
+                f"more than its {filled} filled; cannot tell which are this order's"
+            )
+        if sold == filled:
+            break
+        if time.monotonic() >= deadline:
+            raise _FeeUnreadable(
+                f"fill not posted to account history after {FEE_HISTORY_WAIT_SECONDS:.0f}s "
+                f"({sold} of {filled} shares posted)"
+            )
+        await asyncio.sleep(FEE_POLL_INTERVAL_SECONDS)
+
+    fees = Decimal("0")
+    unnamed = Decimal("0")
+    for trade in trades:
+        row_fees = _decimal(trade.get("fees"))
+        fees += row_fees
+        # Public's net is the principal less the fees, rounded to the cent. A
+        # larger gap is a charge the fees field does not name.
+        if trade.get("principalAmount") in (None, "") or trade.get("netAmount") in (None, ""):
+            continue
+        withheld = _decimal(trade.get("principalAmount")) - _decimal(trade.get("netAmount"))
+        gap = withheld.quantize(Decimal("0.01")) - row_fees
+        if gap > Decimal("0.01"):
+            unnamed += gap
+    parts = [f"fees ${fees}"]
+    if unnamed:
+        parts.append(f"${unnamed} more withheld from the proceeds than the fees field shows")
+    separate = sum((-_decimal(c.get("netAmount")) for c in charges), Decimal("0"))
+    for charge in charges:
+        parts.append(f"separate row {charge.get('description')!r} {charge.get('netAmount')}")
+    for debit in unattributed:
+        parts.append(
+            f"unattributed debit {debit.get('description')!r} {debit.get('netAmount')} "
+            "naming no symbol, in the same window"
+        )
+    return fees + unnamed + max(separate, Decimal("0")), parts, bool(unattributed)
+
+
+async def _report_sell_fee(headers, account_id, order_id, ticker) -> None:
+    """Say what a placed SELL was charged. Never raises: the order is placed,
+    and a failure here must not read as a failed sell."""
+    where = f"SELL {ticker} on Public account {account_id} (order {order_id})"
+    try:
+        order = await _poll_order(headers, account_id, order_id)
+        total, parts, unattributed = await _sell_charges(headers, account_id, ticker, order)
+    except Exception as exc:  # noqa: BLE001 — any failure means "unknown"
+        reason = str(exc) if isinstance(exc, _FeeUnreadable) else f"{type(exc).__name__}: {exc}"
+        broker_event(
+            f"⚠ Public fee UNKNOWN for {where}: {reason}. This is not 'no fee'; "
+            "check the trade confirmation.",
+            level="warning",
+        )
+        return
+    detail = "; ".join(parts)
+    if unattributed and total <= ROUTINE_SELL_FEE:
+        broker_event(
+            f"⚠ Public fee UNCERTAIN for {where}: ${total} on the sell itself, but "
+            f"account history shows a debit it cannot tie to the sell ({detail}); "
+            "check the trade confirmation.",
+            level="warning",
+        )
+    elif total > ROUTINE_SELL_FEE:
+        broker_event(
+            f"⚠⚠ PUBLIC FEE CHARGED: ${total} on {where} ({detail}), above the routine "
+            f"${ROUTINE_SELL_FEE} regulatory fee; likely Public's $0.99 reverse-split "
+            "selling fee.",
+            level="warning",
+        )
+    else:
+        broker_event(f"Public fee for {where}: ${total} per account history ({detail})")
+
+
 async def publicTrade(session, side, qty, ticker, price):
     """Execute a trade on Public across all accounts.
+
+    A SELL outside the regular session is not sent (False). Each placed SELL
+    then has its fee read back from account history and reported.
 
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
     """
+    refusal = _sell_session_refusal(side)
+    if refusal:
+        broker_event(f"⚠ {refusal}", level="warning")
+        return False
 
     access_token = await _refresh_token_if_needed(session)
     if not access_token:
@@ -170,6 +388,7 @@ async def publicTrade(session, side, qty, ticker, price):
     order_side = "BUY" if side.lower() == "buy" else "SELL"
 
     success_count = 0
+    placed_sells: list[tuple[dict, str, str]] = []
 
     for account_id in account_ids:
         # Generate unique orderId for each account to avoid deduplication conflicts
@@ -223,11 +442,18 @@ async def publicTrade(session, side, qty, ticker, price):
             action_str = "Bought" if side.lower() == "buy" else "Sold"
             print(f"{action_str} {ticker} on Public account {account_id}")
             success_count += 1
+            if order_side == "SELL":
+                placed_sells.append((dict(headers), account_id, order_id))
         except Exception as e:
             print(
                 f"Failed to place order for {ticker} on Public account {account_id}: {str(e)}"
             )
 
+    # Every account's order is sent before any fee is read, so following one
+    # fill never delays another account's sell.
+    await asyncio.gather(
+        *(_report_sell_fee(h, account_id, order_id, ticker) for h, account_id, order_id in placed_sells)
+    )
     return success_count > 0
 
 
