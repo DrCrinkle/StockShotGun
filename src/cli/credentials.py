@@ -31,9 +31,12 @@ async def run_setup(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
 
 
 async def run_webull_token(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
-    from brokers.webull import ensure_all_tokens
+    from brokers.webull import WebullVerificationLocked, ensure_all_tokens
 
-    results = await ensure_all_tokens(interactive=True)
+    try:
+        results = await ensure_all_tokens(interactive=True)
+    except WebullVerificationLocked as e:
+        raise CliRuntimeError(str(e), ExitCode.AUTH_SESSION_FAILURE) from e
     if not results:
         raise CliRuntimeError("No Webull credentials configured", ExitCode.CONFIG_CREDENTIAL_MISSING)
     verified = [name for name, ok in results.items() if ok]

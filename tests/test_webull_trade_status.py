@@ -459,6 +459,87 @@ class WebullTokenRefreshTest(unittest.IsolatedAsyncioTestCase):
             result = await webull._refresh_token(profile, "old-token")
         self.assertEqual(result, {"error_code": "TOKEN_NOT_EXIST"})
 
+    async def test_verification_lockout_is_a_terminal_stop(self):
+        """Live 2026-12-17: token create answered 417 VERIFY_FAILURE_EXCEED_LIMIT.
+        Every further create counts against the limit, so it raises once with
+        what the operator must do, and nothing retries it."""
+        calls = []
+
+        class _Resp:
+            status_code = 417
+            text = (
+                '{"error_code":"VERIFY_FAILURE_EXCEED_LIMIT","message":"Your '
+                'verification have failed 5 times in total, please stop your '
+                'program and retry login."}'
+            )
+
+            def json(self):
+                return json.loads(self.text)
+
+        async def fake_request(*a, **k):
+            calls.append(a[1])
+            return _Resp()
+
+        profile = {"name": "default", "app_key": "k", "app_secret": "s"}
+        with (
+            mock.patch.object(webull, "_load_token", return_value=None),
+            mock.patch.object(webull, "_request", side_effect=fake_request),
+        ):
+            with self.assertRaisesRegex(
+                webull.WebullVerificationLocked, "VERIFY_FAILURE_EXCEED_LIMIT.*webull-token"
+            ):
+                await webull.ensure_token(profile, interactive=True)
+        self.assertEqual(calls, ["/openapi/auth/token/create"])
+
+    async def test_webull_token_command_reports_the_lockout(self):
+        from cli import credentials
+        from cli_runtime import CliRuntimeError, ExitCode
+
+        async def locked(interactive=True):
+            raise webull.WebullVerificationLocked("locked; wait, then run webull-token once")
+
+        with mock.patch.object(webull, "ensure_all_tokens", side_effect=locked):
+            with self.assertRaises(CliRuntimeError) as info:
+                await credentials.run_webull_token(None, None, None)
+        self.assertIn("webull-token once", str(info.exception))
+        self.assertEqual(info.exception.exit_code, ExitCode.AUTH_SESSION_FAILURE)
+
+    async def test_unattended_read_never_creates_a_token(self):
+        """Each unverified token counts toward the lockout and texts the
+        operator, so with no usable token an unattended read creates none."""
+        profile = {"name": "default", "app_key": "k", "app_secret": "s"}
+        for cached in (None, self._token(10, status="PENDING")):
+            created = []
+
+            async def create(*a, **k):
+                created.append(1)
+                return {"token": "t", "status": "PENDING"}
+
+            with (
+                mock.patch.object(webull, "_load_token", return_value=cached),
+                mock.patch.object(webull, "_create_token", side_effect=create),
+                mock.patch.object(webull, "_check_token", return_value={"status": "PENDING"}),
+            ):
+                token = await webull.ensure_token(profile, interactive=False)
+            self.assertIsNone(token)
+            self.assertEqual(created, [])
+
+    async def test_unattended_read_adopts_a_token_verified_since_it_was_minted(self):
+        profile = {"name": "default", "app_key": "k", "app_secret": "s"}
+        saved = {}
+        with (
+            mock.patch.object(webull, "_load_token", return_value=self._token(10, status="PENDING")),
+            mock.patch.object(
+                webull, "_check_token",
+                return_value={"token": "old-token", "status": "NORMAL"},
+            ),
+            mock.patch.object(webull, "_create_token", side_effect=AssertionError("no create")),
+            mock.patch.object(webull, "_save_token", side_effect=lambda p, d: saved.update(d)),
+        ):
+            token = await webull.ensure_token(profile, interactive=False)
+        self.assertEqual(token, "old-token")
+        self.assertEqual(saved.get("status"), "NORMAL")
+
     async def test_expired_token_is_still_renewed_when_refresh_works(self):
         new = {
             "token": "new-token",

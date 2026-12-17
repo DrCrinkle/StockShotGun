@@ -69,6 +69,17 @@ _VERIFY_POLL_SECONDS = 5
 # Refresh error codes that mean the token no longer exists server-side.
 _DEAD_TOKEN_CODES = ("TOKEN_NOT_EXIST", "INVALID_TOKEN")
 
+# Token create's answer once a login has failed verification too often.
+_VERIFY_LOCKED_CODE = "VERIFY_FAILURE_EXCEED_LIMIT"
+
+
+class WebullVerificationLocked(RuntimeError):
+    """Webull refuses new tokens after repeated failed verifications.
+
+    Terminal: every further create counts against the same limit, so nothing
+    retries it. The operator waits, then runs one attended `webull-token`.
+    """
+
 _TOKEN_DIR = settings.TOKENS_DIR
 _TRADING_SESSIONS = ("CORE", "ALL", "NIGHT")
 
@@ -350,6 +361,18 @@ async def _create_token(profile, existing_token=None):
         "POST", "/openapi/auth/token/create", body=body, profile=profile
     )
     if response.status_code != 200:
+        try:
+            code = (response.json() or {}).get("error_code")
+        except (ValueError, AttributeError):
+            code = None
+        if code == _VERIFY_LOCKED_CODE:
+            raise WebullVerificationLocked(
+                f"Webull has locked token verification for {profile['name']} "
+                f"after repeated failed verifications ({_VERIFY_LOCKED_CODE}). "
+                "Stop every StockShotGun run that uses Webull, wait for the lock "
+                "to clear, then run `./stockshotgun webull-token` once, with the "
+                "Webull app open to approve it."
+            )
         print(
             f"Webull token create failed for {profile['name']} "
             f"(HTTP {response.status_code}): {response.text[:200]}"
@@ -503,13 +526,34 @@ async def _check_token(profile, token):
         return None
 
 
+async def _adopt_verified(profile, cached):
+    """The unattended path: a cached token verified since it was minted, or None.
+
+    It never creates a token. Creating one texts the operator, and every
+    unverified one counts toward Webull's verification limit
+    (``VERIFY_FAILURE_EXCEED_LIMIT``), so only `webull-token` creates.
+    """
+    if cached and cached.get("token"):
+        checked = await _check_token(profile, cached["token"])
+        if checked and checked.get("status") == "NORMAL":
+            _save_token(profile, checked)
+            return checked["token"]
+    print(
+        f"Webull profile {profile['name']!r} has no verified token; "
+        "run `./stockshotgun webull-token`."
+    )
+    return None
+
+
 async def ensure_token(profile, interactive=True):
     """Return a verified trade token for one profile, minting one if needed.
 
-    A cached NORMAL token is returned as-is. Otherwise a new token is created,
-    which sends an SMS to the phone on that Webull login; the operator confirms
-    it in the app under Menu -> Messages -> OpenAPI Notifications. Polls until
-    verified or the 5-minute server-side window expires.
+    A cached NORMAL token is returned as-is (renewed when near expiry).
+    Otherwise, only when ``interactive``, a new token is created, which sends
+    an SMS to the phone on that Webull login; the operator confirms it in the
+    app under Menu -> Messages -> OpenAPI Notifications. Polls until verified
+    or the 5-minute server-side window expires. Raises
+    ``WebullVerificationLocked`` when Webull refuses new tokens.
     """
     cached = _load_token(profile)
     if cached and cached.get("status") == "NORMAL":
@@ -520,15 +564,11 @@ async def ensure_token(profile, interactive=True):
         token = await _try_refresh(profile, cached)
         if token:
             return token
-        if not interactive:
-            # Minting texts the operator, so an unattended read never does it.
-            print(
-                f"Webull profile {profile['name']!r} has no live token; "
-                "run `./stockshotgun webull-token`."
-            )
-            return None
-        # The cached token is dead: mint a fresh one rather than reusing it.
+        # The cached token is dead: never reuse it.
         cached = None
+
+    if not interactive:
+        return await _adopt_verified(profile, cached)
 
     created = await _create_token(profile, cached.get("token") if cached else None)
     if not created or not created.get("token"):
@@ -537,13 +577,6 @@ async def ensure_token(profile, interactive=True):
     if created.get("status") == "NORMAL":
         _save_token(profile, created)
         return created["token"]
-
-    if not interactive:
-        print(
-            f"Webull profile {profile['name']!r} needs token verification; "
-            "run `./stockshotgun webull-token`."
-        )
-        return None
 
     print(
         f"\nWebull sent a verification code by SMS for profile "
