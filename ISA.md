@@ -133,6 +133,11 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 - [x] ISC-46.2: A fractional order quantity reaches the broker as the decimal the operator asked for (0.6, not 0.5999…), so a fractional RSA leftover is sellable _(2026-11-18: TastyTrade built `Decimal(float)` and was refused with `fractional_equity_invalid_fractional_precision`; fixed in `src/brokers/tastytrade.py`, `tests/test_tastytrade_order.py`)_
 - [ ] ISC-47: RSA agent loop has explicit termination conditions named in the workflow doc: max iterations, max spend per loop, max wall-clock; loop refuses to continue past any limit without principal intervention
 
+**Public reverse-split selling fee (added 2026-12-17; ids start at 60 to stay clear of the rspro branch's ISC-48..59)**
+- [x] ISC-60: A Public SELL outside the regular US session (09:30-16:00 America/New_York on an NYSE trading day, 13:00 on early-close days) is never sent to Public: `publicTrade` returns False before any order POST, and `publicValidate` refuses it at pre-flight so an automate sell trigger stays owed at Public; Public buys and every other broker are unchanged _(2026-12-17: `src/market_hours.py`, `src/brokers/public.py`; `tests/test_market_hours.py` (UTC instants across EST/EDT, holidays, early closes, checked against NYSE's published 2026-27 calendar), `tests/test_public_fee_guard.py::test_sell_outside_the_session_is_not_sent` (no POST), `::test_buy_outside_the_session_is_still_sent`, `tests/test_cli_automate_golden.py::test_automate_defers_a_public_sell_held_outside_the_session`. Gap: unscheduled closures are not known; the router's `sell_arrived` path skips pre-flight, so there the trade-fn guard holds the sell but the agent sees only `broker_reported_failure`)_
+- [x] ISC-61: Every placed Public SELL reports what Public's account history says it was charged (the rows' `fees`, plus proceeds withheld beyond them, plus any separate fee or debit row for the ticker), loudly (`⚠⚠ PUBLIC FEE CHARGED`) above the routine $0.01 regulatory fee every Public sell carries _(2026-12-17: `tests/test_public_fee_guard.py` routine / fees-field / withheld / separate-row / dividend-reinvest cases; read-only live run of the matcher on real Oct 2 sells in 3 accounts returned $0.01 routine with no false alarm. Unverified: no sell since Public's Dec 9 fee change, so where a $0.99 fee posts is unobserved; a fee posted after the ~50s follow window is not seen)_
+- [x] ISC-62: Anti: a Public sell's fee is never reported as "no fee" when it could not be read (order not filled, fill not posted, more sell rows than the fill, read error, a symbol-less debit in the window), and a fee-read failure never changes the sell's placed result _(2026-12-17: `tests/test_public_fee_guard.py` UNKNOWN / UNCERTAIN cases, `::test_history_error_is_unknown_and_the_sell_still_counts_as_placed`, `::test_network_failure_reading_the_fee_does_not_fail_the_sell`)_
+
 ## Test Strategy
 
 | isc | type | check | threshold | tool |
@@ -159,6 +164,9 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 | ISC-33..ISC-36 | test | `pytest tests/mcp/` green; coverage report shows safety modules covered | pass + coverage | pytest |
 | ISC-37 | file | README "Agentic mode" section ≤30 numbered lines, self-contained | line count | wc |
 | ISC-38 | timed | fresh-clone walkthrough completes in <5min | <300s | stopwatch |
+| ISC-60 | bash | session calendar, out-of-session sell sends no POST, buy unaffected, automate trigger stays owed | exit 0 | `.venv/bin/python -m pytest -q tests/test_market_hours.py tests/test_public_fee_guard.py -k "session or preflight or trading" tests/test_cli_automate_golden.py::test_automate_defers_a_public_sell_held_outside_the_session` |
+| ISC-61 | bash | routine $0.01 reported quietly; fees-field, withheld and separate-row charges reported loudly; dividend reinvest ignored | exit 0 | `.venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k "fee or withheld or separately or dividend"` |
+| ISC-62 | bash | unreadable fee reads UNKNOWN or UNCERTAIN, never no fee, and the sell stays placed | exit 0 | `.venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k "unknown or unfilled or not_yet or history_error or network or unattributable or symbol_less"` |
 
 ## Features
 
@@ -177,6 +185,7 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 | F8-CLICompat | Smoke tests pinning current CLI/TUI behavior post-enforcement-wiring; no UX regressions | ISC-25, ISC-26 | F5-Safety-Wiring | yes |
 | F9-Docs | README "Agentic mode" section + ADR 0003 (per-broker-MCPs-with-router decision) | ISC-28, ISC-29, ISC-37, ISC-38 | F2b, F7 | yes |
 | F10-Observability | Router + per-broker MCP invocation logging with structured fields; audit log hash chain verification command | ISC-30, ISC-31, ISC-32, ISC-45 | F0, F2a, F2b | yes |
+| F12-PublicSellFeeGuard | **SHIPPED 2026-12-17.** Regular-session hold on Public sells (`src/market_hours.py`, `publicValidate`, guard in `publicTrade`) and fee read-back from Public's account history for every placed sell | ISC-60, ISC-61, ISC-62 | — | no |
 | F11-TestSuite | `tests/mcp/` + `tests/enforcement/` covering safety gates, anti-criteria, intent-binding, idempotency, reconciliation, circuit breaker | ISC-33, ISC-34, ISC-35, ISC-36 | F0, F4, F5-Safety-Wiring, F6 | no |
 
 ## Decisions
@@ -331,3 +340,4 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 _(Empty — populated during LEARN as conjectures are refuted by reality.)_
 
 - 2026-11-18 untangle round 12: the stuck-sell message no longer suggests `--broker` as a per-trigger remedy (the flag is run-wide). The run-wide reach of `automate --broker` onto other pending sell triggers is an OPEN decision for Taylor (scope it to triggers that name the broker, or add `--source`); behaviour unchanged.
+- 2026-12-17 Public reverse-split fee: the conjecture that any non-zero sell fee is the signal was refuted by Public's own history (every sell carries $0.01 regulatory fees, 84 of 93 sell rows across 3 accounts), so ISC-61 is loud only above $0.01. The posting shape of the $0.99 fee is still unobserved.
