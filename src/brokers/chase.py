@@ -6,7 +6,7 @@ import asyncio
 import logging
 import traceback
 import uuid
-from brokers.browser_utils import BrowserBrokerClient, create_browser, headless_from_env, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
+from brokers.browser_utils import BrowserBrokerClient, create_browser, headless_from_env, stop_browser, get_page_url, get_page_title, wait_for_ready_state, poll_for_condition
 from brokers.base import broker_event, format_qty
 
 _SVC = "https://secure.chase.com/svc/wr/dwm/secure/gateway/investments"
@@ -94,6 +94,10 @@ def parse_position(pos: dict) -> dict | None:
 
 TRADE_ENTRY_URL ="https://secure.chase.com/web/auth/dashboard#/dashboard/oi-trade/equity/entry"
 logger = logging.getLogger(__name__)
+
+
+class ChaseLoginIncomplete(Exception):
+    """The Chase login never reached a signed-in page."""
 
 
 class ChaseClient(BrowserBrokerClient):
@@ -437,8 +441,19 @@ class ChaseClient(BrowserBrokerClient):
                     # No verification text found — likely moved past it
                     return True
 
-                if await poll_for_condition(_check_verification_done, timeout=120, interval=2):
-                    broker_event("✓ Verification completed successfully", logger=logger)
+                if not await poll_for_condition(_check_verification_done, timeout=120, interval=2):
+                    if clicked_notify:
+                        why = "approve the Chase push on your phone while the login waits"
+                    else:
+                        why = (
+                            "no push was sent: the page's contact-method chooser "
+                            "has no 'Send a notification' option this code can pick"
+                        )
+                    raise ChaseLoginIncomplete(
+                        "Chase device verification was not completed within 2 minutes "
+                        f"(Chase does not recognize this browser; {why})"
+                    )
+                broker_event("✓ Verification completed successfully", logger=logger)
 
             async def _check_processing_done():
                 url = (await get_page_url(self._page)).lower()
@@ -455,9 +470,17 @@ class ChaseClient(BrowserBrokerClient):
                 text = await self._page.evaluate("document.body?.innerText || ''")
                 return text and len(text.strip()) > 200
 
-            await poll_for_condition(_check_dashboard_loaded, timeout=15, interval=1)
+            dashboard_loaded = await poll_for_condition(
+                _check_dashboard_loaded, timeout=30, interval=1
+            )
 
             current_url = await get_page_url(self._page)
+
+            if not dashboard_loaded:
+                title = await get_page_title(self._page)
+                raise ChaseLoginIncomplete(
+                    f"Chase login did not reach the dashboard (page title {title!r})"
+                )
 
             if "logon" in current_url.lower() or "signin" in current_url.lower():
                 broker_event(
@@ -547,69 +570,62 @@ class ChaseClient(BrowserBrokerClient):
         return result
 
     async def _get_account_ids(self):
-        """Get all investment account IDs using the correct POST API."""
+        """All investment account ids; raises when the account list cannot be read.
+
+        An unreadable list is an error, not an empty one: a 401 here means the
+        session is not signed in, which "no accounts" would hide.
+        """
         self._accounts = None
 
-        try:
-            broker_event("Fetching account IDs via API...", logger=logger)
+        broker_event("Fetching account IDs via API...", logger=logger)
 
-            # Navigate to investments page to establish proper context for API calls
-            await self._page.get(
-                "https://secure.chase.com/web/auth/dashboard#/dashboard/investments"
+        # Navigate to investments page to establish proper context for API calls
+        await self._page.get(
+            "https://secure.chase.com/web/auth/dashboard#/dashboard/investments"
+        )
+        await asyncio.sleep(3)
+
+        api_response = await self._call_chase_api(
+            ACCOUNT_OPTIONS_URL,
+            content_type="application/x-www-form-urlencoded",
+            body="filterOption=ALL",
+        )
+
+        logger.debug("Account options API response: %s", str(api_response)[:500])
+
+        if not api_response or "error" in api_response:
+            if not api_response:
+                raise RuntimeError("Account options API failed: no response")
+            detail = str(api_response.get("text") or "")[:200]
+            raise RuntimeError(
+                f"Account options API failed: {api_response.get('error', 'Unknown')}"
+                + (f" {detail}" if detail else "")
             )
-            await asyncio.sleep(3)
 
-            api_response = await self._call_chase_api(
-                ACCOUNT_OPTIONS_URL,
-                content_type="application/x-www-form-urlencoded",
-                body="filterOption=ALL",
-            )
+        accounts = api_response.get("accounts", [])
+        account_metadata = []
+        account_ids = []
 
-            logger.debug("Account options API response: %s", str(api_response)[:500])
+        for acct in accounts:
+            account_id = acct.get("accountId")
+            if not account_id:
+                continue
+            account_ids.append(account_id)
+            account_metadata.append({
+                "id": account_id,
+                "name": acct.get("nickname") or acct.get("mask") or account_id,
+                "mask": acct.get("mask") or "",
+                "retirement": acct.get("retirement", False),
+            })
 
-            if not api_response or "error" in api_response:
-                error_msg = api_response.get("error", "Unknown") if api_response else "No response"
-                broker_event(
-                    f"Account options API failed: {error_msg}",
-                    level="warning",
-                    logger=logger,
-                )
-                return []
+        if account_metadata:
+            self._accounts = account_metadata
 
-            accounts = api_response.get("accounts", [])
-            account_metadata = []
-            account_ids = []
+        broker_event(f"Found {len(account_ids)} account(s)", logger=logger)
+        for acct in account_metadata:
+            broker_event(f"  - {acct['name']} ({acct['id']})", logger=logger)
 
-            for acct in accounts:
-                account_id = acct.get("accountId")
-                if not account_id:
-                    continue
-                account_ids.append(account_id)
-                account_metadata.append({
-                    "id": account_id,
-                    "name": acct.get("nickname") or acct.get("mask") or account_id,
-                    "mask": acct.get("mask") or "",
-                    "retirement": acct.get("retirement", False),
-                })
-
-            if account_metadata:
-                self._accounts = account_metadata
-
-            broker_event(f"Found {len(account_ids)} account(s)", logger=logger)
-            for acct in account_metadata:
-                broker_event(f"  - {acct['name']} ({acct['id']})", logger=logger)
-
-            return account_ids
-
-        except Exception as e:
-            broker_event(
-                f"Error getting account IDs: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
-            return []
+        return account_ids
 
     async def _fetch_holdings_json(self, account_id):
         """Fetch holdings for a specific account using the correct POST API."""
@@ -728,7 +744,16 @@ class ChaseClient(BrowserBrokerClient):
         """
         await self._ensure_authenticated()
 
-        account_ids = await self._get_account_ids()
+        try:
+            account_ids = await self._get_account_ids()
+        except Exception as e:
+            broker_event(
+                f"Could not list Chase accounts for trading: {e}",
+                level="error",
+                logger=logger,
+                exc=e,
+            )
+            return False
         if not account_ids:
             broker_event("No Chase accounts found for trading", level="error", logger=logger)
             return False
