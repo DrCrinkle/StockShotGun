@@ -1739,6 +1739,12 @@ async def fidelityHealth(mock: bool = False):
     has_jar = COOKIES_PATH.exists()
     has_login = bool(os.getenv("FIDELITY_USER") and os.getenv("FIDELITY_PASS"))
     details = {"session_saved": has_jar, "login_credentials": has_login}
+    if has_jar and not has_login:
+        return True, details, [
+            "saved session found, but FIDELITY_USER/FIDELITY_PASS are not set: "
+            "when the session dies it cannot be re-established headlessly; add "
+            "them with `./stockshotgun setup --broker Fidelity`"
+        ]
     if has_jar:
         return True, details, []
     if has_login:

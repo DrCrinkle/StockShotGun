@@ -43,3 +43,22 @@ def test_a_guided_flow_runs_instead_of_credential_prompts(monkeypatch, tmp_path)
     saved = env_file.read_text()
     assert "TASTY_REFRESH_TOKEN=refresh" in saved
     assert "UNRELATED=keep" in saved
+
+
+def test_a_broker_counted_as_configured_still_names_its_unset_optional_credentials(
+    monkeypatch, capsys
+):
+    """Fidelity's login credentials are optional (the saved jar is what makes it
+    configured), so "Credentials found" alone hid that they were never set."""
+    monkeypatch.delenv("FIDELITY_USER", raising=False)
+    monkeypatch.delenv("FIDELITY_PASS", raising=False)
+
+    assert setup._report_missing(registry.get("Fidelity")) is True
+    out = capsys.readouterr().out
+    assert "Fidelity: optional credentials not set" in out
+    assert "Username" in out and "Password" in out
+
+    monkeypatch.setenv("FIDELITY_USER", "u")
+    monkeypatch.setenv("FIDELITY_PASS", "p")
+    setup._report_missing(registry.get("Fidelity"))
+    assert "optional credentials not set" not in capsys.readouterr().out

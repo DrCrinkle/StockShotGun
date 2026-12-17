@@ -19,6 +19,9 @@ def _report_missing(spec: registry.BrokerSpec) -> bool:
     if missing:
         labels = [c.label for c in spec.credentials if c.env in missing]
         print(f"⚠️  Warning: Missing {spec.name} credentials: {', '.join(labels)}")
+    optional = [c.label for c in spec.credentials if not c.required and not os.getenv(c.env)]
+    if optional:
+        print(f"ℹ️  {spec.name}: optional credentials not set: {', '.join(optional)}")
     return not missing
 
 

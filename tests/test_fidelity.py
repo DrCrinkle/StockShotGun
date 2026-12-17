@@ -1189,3 +1189,26 @@ def test_a_positions_reharvest_keeps_the_trade_token(tmp_path):
     ctx = state.load_ctx()
     assert ctx["trade_csrf_token"] == "trade-tok"
     assert ctx["csrf_token"] == "positions-tok"
+
+
+def test_health_flags_a_saved_session_without_login_credentials(tmp_path, monkeypatch):
+    """A jar alone reads as configured, but without FIDELITY_USER/FIDELITY_PASS
+    a dead session cannot be re-established headlessly; health must say so."""
+    jar = tmp_path / "jar.pkl"
+    jar.write_bytes(b"")
+    monkeypatch.setattr(fidelity, "COOKIES_PATH", jar)
+    monkeypatch.delenv("FIDELITY_USER", raising=False)
+    monkeypatch.delenv("FIDELITY_PASS", raising=False)
+
+    ready, details, lines = asyncio.run(fidelity.fidelityHealth())
+    assert ready is True
+    assert details == {"session_saved": True, "login_credentials": False}
+    assert len(lines) == 1 and "FIDELITY_USER/FIDELITY_PASS are not set" in lines[0]
+
+    monkeypatch.setenv("FIDELITY_USER", "u")
+    monkeypatch.setenv("FIDELITY_PASS", "p")
+    assert asyncio.run(fidelity.fidelityHealth()) == (
+        True,
+        {"session_saved": True, "login_credentials": True},
+        [],
+    )
