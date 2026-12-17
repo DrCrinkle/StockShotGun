@@ -182,6 +182,12 @@ def no_rate_limit_sleep(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_process_push_login(monkeypatch):
+    """Each test is its own process as far as the once-per-process push login goes."""
+    monkeypatch.setattr(fidelity, "_push_login_outcome", None)
+
+
+@pytest.fixture(autouse=True)
 def no_browser(monkeypatch):
     """Tripwire on the browser constructor, for every test in this module.
 
@@ -510,14 +516,14 @@ class TestEscalationLadder:
         )
         assert no_browser.constructed == 1, "L1 tried once, as designed"
 
-    def test_l1_failure_never_falls_through_to_an_automated_login(
+    def test_l1_failure_without_login_credentials_attempts_no_login(
         self, fake_http, no_browser, seeded_session
     ):
-        """Fidelity's login is MFA-challenged; a headless browser cannot answer it.
-
-        Wells Fargo falls through to an automated login. This one must not: a
-        silent fall-through converts "credentials expired" into a hang or an
-        empty holdings list, and empty is the dangerous answer here.
+        """With FIDELITY_USER/FIDELITY_PASS unset (conftest blanks them) a dead
+        jar raises straight after L1: there is nothing to log in with, and a
+        silent fall-through would turn "credentials expired" into an empty
+        holdings list, the dangerous answer here. The push login that runs when
+        they ARE set is ``TestHeadlessPushLogin``.
         """
 
         def handler(method, url, kwargs):
@@ -532,8 +538,8 @@ class TestEscalationLadder:
 
         assert no_browser.constructed == 1, (
             f"{no_browser.constructed} browser launches on a dead jar — the L1 "
-            "re-harvest is one; a second would be the automated login attempt "
-            "this spec forbids"
+            "re-harvest is one; a second would be a login attempt with no "
+            "credentials to fill"
         )
 
     def test_a_200_that_landed_on_the_login_bounce_escalates(
@@ -1212,3 +1218,257 @@ def test_health_flags_a_saved_session_without_login_credentials(tmp_path, monkey
         {"session_saved": True, "login_credentials": True},
         [],
     )
+
+
+# ===========================================================================
+# L2: headless push login (FIDELITY_USER/FIDELITY_PASS + a tap in the app)
+# ===========================================================================
+
+LOGIN_FORM = {"url": fidelity.LOGIN_URL, "buttons": [{"idx": 0, "id": "dom-login-button", "text": "Log in"}], "text": "Log in"}
+PUSH_CHOICE = {
+    "url": "https://digital.fidelity.com/prgw/digital/login/full-page",
+    "buttons": [
+        {"idx": 3, "id": "dom-push-primary-button", "text": "Send notification"},
+        {"idx": 4, "id": "", "text": "Try another way"},
+    ],
+    "text": "To verify it's you, we'll send a notification to your Fidelity app.",
+}
+PUSH_WAITING = {
+    "url": "https://digital.fidelity.com/prgw/digital/login/full-page",
+    "buttons": [{"idx": 5, "id": "", "text": "Resend"}],
+    "text": "We sent a notification to your device. Approve it to continue.",
+}
+LOGGED_IN = {"url": "https://digital.fidelity.com/ftgw/digital/portfolio/summary", "buttons": [], "text": "Summary"}
+SMS_ONLY = {
+    "url": "https://digital.fidelity.com/prgw/digital/login/full-page",
+    "buttons": [{"idx": 7, "id": "dom-channel-list-primary-button", "text": "Text me the code at (XXX) XXX-1234"}],
+    "text": "How should we send your security code?",
+}
+
+
+class FakeLoginBrowser:
+    """Stands in for zendriver: counts launches; the page driving is faked separately."""
+
+    def __init__(self) -> None:
+        self.launched = 0
+        self.saved_to: list[str] = []
+        self.stopped = 0
+        self.script: list[dict[str, Any]] = [LOGIN_FORM, PUSH_CHOICE, PUSH_WAITING, LOGGED_IN]
+        self.snapshots_read = 0
+        self.clicked: list[dict[str, Any]] = []
+        self.submitted: list[tuple[str, str]] = []
+        self.harvests: list[bool] = []
+
+    async def create_browser(self, headless=None, **_: Any) -> Any:
+        self.launched += 1
+        assert headless is True, "the push login is headless by definition"
+        return object()
+
+    async def save_cookie_jar(self, browser: Any, path: Any, timeout: float = 15) -> None:
+        self.saved_to.append(str(path))
+
+    async def stop_browser(self, browser: Any, log: Any = None) -> None:
+        self.stopped += 1
+
+
+@pytest.fixture
+def push_login(monkeypatch):
+    """Fake browser + scripted 2FA pages; returns a recorder to drive and inspect.
+
+    ``script`` is the sequence of page snapshots the login sees after pressing
+    Log in; the last one repeats. Timeouts are shrunk and polling is instant.
+    """
+    monkeypatch.setenv("FIDELITY_USER", "fake-user")
+    monkeypatch.setenv("FIDELITY_PASS", "fake-pass")
+    monkeypatch.setattr(fidelity, "_PUSH_POLL_INTERVAL", 0)
+
+    fake = FakeLoginBrowser()
+    monkeypatch.setattr(browser_utils, "create_browser", fake.create_browser)
+    monkeypatch.setattr(browser_utils, "save_cookie_jar", fake.save_cookie_jar)
+    monkeypatch.setattr(browser_utils, "stop_browser", fake.stop_browser)
+
+    async def open_login_page(browser: Any) -> Any:
+        return "page"
+
+    async def submit_credentials(page: Any, user: str, password: str) -> None:
+        fake.submitted.append((user, password))
+
+    async def page_snapshot(page: Any) -> dict[str, Any]:
+        i = min(fake.snapshots_read, len(fake.script) - 1)
+        fake.snapshots_read += 1
+        return fake.script[i]
+
+    async def click_control(page: Any, button: dict[str, Any]) -> None:
+        fake.clicked.append(button)
+
+    monkeypatch.setattr(fidelity, "_open_login_page", open_login_page)
+    monkeypatch.setattr(fidelity, "_submit_credentials", submit_credentials)
+    monkeypatch.setattr(fidelity, "_page_snapshot", page_snapshot)
+    monkeypatch.setattr(fidelity, "_click_control", click_control)
+
+    async def harvest(self, headless: bool = True) -> bool:
+        """L1 fails on the dead jar; the harvest after a successful login works."""
+        fake.harvests.append(headless)
+        return bool(fake.saved_to)
+
+    monkeypatch.setattr(fidelity.FidelitySession, "harvest", harvest)
+    return fake
+
+
+def _dead_until_login(fake: FakeLoginBrowser):
+    """Positions 403 until the push login has saved a jar, then 200."""
+
+    def handler(method, url, kwargs):
+        if "positions" not in url:
+            return FakeResponse(200, {})
+        if fake.saved_to:
+            return FakeResponse(200, POSITIONS_PAYLOAD)
+        return FakeResponse(403, {"error": "forbidden"})
+
+    return handler
+
+
+class TestHeadlessPushLogin:
+    def test_a_dead_jar_logs_in_with_a_push_and_retries_the_read_once(
+        self, fake_http, push_login, seeded_session, capsys
+    ):
+        http = fake_http(_dead_until_login(push_login))
+
+        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
+
+        assert holdings, "the read after an approved login must return holdings"
+        assert push_login.launched == 1
+        assert push_login.submitted == [("fake-user", "fake-pass")]
+        assert [b["id"] for b in push_login.clicked] == ["dom-push-primary-button"], (
+            "the push option is chosen, and nothing else is clicked"
+        )
+        assert push_login.saved_to == [str(seeded_session.cookies_path)], (
+            "the jar is saved where the session reads it"
+        )
+        assert push_login.harvests == [True, True], "L1, then the post-login harvest"
+        assert len(http.posts_to("positions")) == 2, "the dead read, then one retry"
+        out = capsys.readouterr().out
+        assert "tap Approve" in out and f"{fidelity._PUSH_APPROVAL_TIMEOUT}s" in out
+        assert "fake-pass" not in out and "fake-user" not in out
+
+    def test_an_auto_sent_push_is_waited_on_without_a_click(
+        self, fake_http, push_login, seeded_session
+    ):
+        push_login.script = [PUSH_WAITING, PUSH_WAITING, LOGGED_IN]
+        fake_http(_dead_until_login(push_login))
+
+        assert asyncio.run(registry.resolve_holdings("Fidelity")())
+        assert push_login.clicked == []
+
+    def test_the_push_option_behind_try_another_way_is_found(
+        self, fake_http, push_login, seeded_session
+    ):
+        other_first = {
+            "url": SMS_ONLY["url"],
+            "buttons": SMS_ONLY["buttons"] + [{"idx": 8, "id": "", "text": "Try another way"}],
+            "text": SMS_ONLY["text"],
+        }
+        push_login.script = [other_first, PUSH_CHOICE, PUSH_WAITING, LOGGED_IN]
+        fake_http(_dead_until_login(push_login))
+
+        assert asyncio.run(registry.resolve_holdings("Fidelity")())
+        assert [b["text"] for b in push_login.clicked] == ["Try another way", "Send notification"]
+
+    def test_an_unapproved_push_raises_and_names_the_manual_login(
+        self, monkeypatch, fake_http, push_login, seeded_session
+    ):
+        monkeypatch.setattr(fidelity, "_PUSH_APPROVAL_TIMEOUT", 0)
+        push_login.script = [PUSH_CHOICE, PUSH_WAITING]
+        fake_http(_dead_until_login(push_login))
+
+        with pytest.raises(fidelity.FidelityAuthRequired) as excinfo:
+            asyncio.run(registry.resolve_holdings("Fidelity")())
+
+        assert "not tapped" in str(excinfo.value)
+        assert "fidelity-login" in str(excinfo.value)
+        assert push_login.saved_to == [], "nothing is saved from an unapproved login"
+        assert push_login.stopped == 1, "the browser is closed on failure"
+
+    def test_sms_only_raises_and_never_asks_for_a_code(
+        self, monkeypatch, fake_http, push_login, seeded_session
+    ):
+        monkeypatch.setattr(fidelity, "_PUSH_OFFER_TIMEOUT", 0)
+        push_login.script = [SMS_ONLY]
+        fake_http(_dead_until_login(push_login))
+
+        with pytest.raises(fidelity.FidelityAuthRequired) as excinfo:
+            asyncio.run(registry.resolve_holdings("Fidelity")())
+
+        message = str(excinfo.value)
+        assert "no push-notification option" in message
+        assert "Text me the code" in message, "the options seen are reported"
+        assert "1234" not in message, "digits on the 2FA page are redacted"
+        assert push_login.clicked == [], "an SMS code is never requested"
+
+    def test_rejected_credentials_raise_without_a_second_try(
+        self, fake_http, push_login, seeded_session
+    ):
+        push_login.script = [
+            {"url": fidelity.LOGIN_URL, "buttons": [], "text": "The username or password you entered is incorrect."}
+        ]
+        fake_http(_dead_until_login(push_login))
+
+        with pytest.raises(fidelity.FidelityAuthRequired, match="rejected"):
+            asyncio.run(registry.resolve_holdings("Fidelity")())
+        assert len(push_login.submitted) == 1
+
+    def test_the_push_login_runs_at_most_once_per_process(
+        self, monkeypatch, fake_http, push_login, seeded_session
+    ):
+        """A dead session must not spam the phone: the second read raises at once."""
+        monkeypatch.setattr(fidelity, "_PUSH_APPROVAL_TIMEOUT", 0)
+        push_login.script = [PUSH_CHOICE, PUSH_WAITING]
+        fake_http(_dead_until_login(push_login))
+
+        for _ in range(2):
+            with pytest.raises(fidelity.FidelityAuthRequired):
+                asyncio.run(registry.resolve_holdings("Fidelity")())
+
+        assert push_login.launched == 1
+        assert len(push_login.submitted) == 1
+
+    def test_concurrent_reads_on_a_dead_jar_share_one_push(
+        self, fake_http, push_login, seeded_session
+    ):
+        fake_http(_dead_until_login(push_login))
+        read = registry.resolve_holdings("Fidelity")
+
+        async def both() -> list[Any]:
+            return list(await asyncio.gather(read(), read()))
+
+        results = asyncio.run(both())
+
+        assert all(results), "both reads get holdings"
+        assert push_login.launched == 1, "one login, one phone prompt"
+
+    def test_a_crash_mid_login_raises_auth_required_and_spends_the_attempt(
+        self, monkeypatch, fake_http, push_login, seeded_session
+    ):
+        async def broken(page: Any, user: str, password: str) -> None:
+            raise RuntimeError("selector vanished")
+
+        monkeypatch.setattr(fidelity, "_submit_credentials", broken)
+        fake_http(_dead_until_login(push_login))
+
+        with pytest.raises(fidelity.FidelityAuthRequired, match="RuntimeError"):
+            asyncio.run(registry.resolve_holdings("Fidelity")())
+        assert fidelity._push_login_outcome is False
+        assert push_login.stopped == 1
+
+    def test_the_session_probe_never_sends_a_push(
+        self, fake_http, push_login, seeded_session
+    ):
+        """`fidelityAuthenticate` (TUI "Auth Browsers", validate) only probes."""
+        fake_http(lambda method, url, kwargs: FakeResponse(200, {}, url=BOUNCE_URL))
+
+        ok, reason = asyncio.run(
+            fidelity.fidelityAuthenticate({"session": seeded_session})
+        )
+
+        assert ok is False and "fidelity-login" in reason
+        assert push_login.launched == 0

@@ -18,7 +18,7 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
   - `{broker}Trade(session, side, qty, ticker, price)` (plus `account_id` when account-scoped) - `True` placed, `False` definitely not placed, raises when the outcome is unknown. That is the contract new code must meet; most existing brokers do not fully meet it yet (see "Trade outcomes today" below)
   - `{broker}GetHoldings(session, ticker=None)` - `{account_id: [position, ...]}`, `{}` when nothing is held, raises when any account cannot be read
   - `get_{broker}_session()` - takes no arguments and returns the session payload (`None` when not configured, raises when the login failed)
-- Most brokers use API-based authentication; Wells Fargo and Chase use browser automation on every call (see Browser Automation Pattern section). SoFi and Fidelity are HTTP-first, using a browser only to mint a session and never per order: SoFi launches a headless browser once per process to log in and harvest cookies, Fidelity uses a one-time interactive login plus an occasional headless token re-harvest
+- Most brokers use API-based authentication; Wells Fargo and Chase use browser automation on every call (see Browser Automation Pattern section). SoFi and Fidelity are HTTP-first, using a browser only to mint a session and never per order: SoFi launches a headless browser once per process to log in and harvest cookies, Fidelity uses a saved login plus an occasional headless token re-harvest, and a headless push-approved re-login (at most once per process) when the saved login dies
 - `registry.py` - Single source of truth for everything per-broker (ADR 0004): one `BrokerSpec` carries identity, `credentials` (each a `Credential(env, label, required)`, also the setup prompt), `credential_alternatives`, `rate_limit`, the lazy `"module:symbol"` function bindings, the `authenticate`/`health`/`setup` hooks and the capability flags. Callers reach a broker's trade/holdings/validate only through `registry.resolve_trade/holdings/validate`, whose wrapper looks up the session, skips an unconfigured broker, spends one rate-limit slot and then calls the function
 - `browser_utils.py` - Shared zendriver plumbing (`create_browser`, `stop_browser`, page-readiness polling) and the `BrowserBrokerClient` base class (lazy browser, trade lock, order timeout) that Wells Fargo and Chase subclass; SoFi uses it for its once-per-process login and cookie harvest, and Fidelity for login and token re-harvest only
 - `base.py` - Shared infrastructure:
@@ -293,7 +293,7 @@ The following 13 brokers are currently integrated and enabled (canonical order =
 | **Webull** | Official OpenAPI (signed key) | `WEBULL_APP_KEY`, `WEBULL_APP_SECRET` (or `WEBULL_PROFILES` JSON for multiple logins), optional: `WEBULL_API_REGION`, `WEBULL_API_ACCOUNT_IDS`, `WEBULL_TRADING_SESSION`, `WEBULL_TOKEN_REFRESH_DAYS` | Needs a verified trade token per login: `./stockshotgun webull-token` |
 | **Wells Fargo** | Browser automation | `WELLSFARGO_USER`, `WELLSFARGO_PASS` | Zendriver; may need manual CAPTCHA |
 | **Chase** | Browser automation | `CHASE_USER`, `CHASE_PASS` | Zendriver via `browser_utils`; `ChaseClient(BrowserBrokerClient)` |
-| **Fidelity** | Browser login once, then HTTP | optional: `FIDELITY_USER`, `FIDELITY_PASS` (used by `fidelity-login` only) | One-time interactive login via `./stockshotgun fidelity-login`; session reused headlessly from a cookie jar, which is what makes it "configured" |
+| **Fidelity** | Browser login, then HTTP | optional: `FIDELITY_USER`, `FIDELITY_PASS` (used only to log in) | Session reused headlessly from a cookie jar, which is what makes it "configured". A dead jar re-logs in headlessly with the credentials once per process, approved by a tap in the Fidelity app; `./stockshotgun fidelity-login` is the manual login |
 
 All 13 brokers support both `Trade` and `GetHoldings`. Ten also expose a `Validate`
 function (all but Fennel, Wells Fargo, and Chase) — `resolve_validate()`
@@ -404,7 +404,7 @@ The application uses environment variables for configuration, stored in `.env` f
 
 **Broker Credentials:** (see Supported Brokers table for complete list)
 - Each broker requires specific environment variables for authentication; each `BrokerSpec.credentials` entry is also the setup prompt
-- `FIDELITY_USER`, `FIDELITY_PASS` - used only by `./stockshotgun fidelity-login`; the ordinary read and order paths run off the stored cookie jar, not the credentials
+- `FIDELITY_USER`, `FIDELITY_PASS` - used only to log in: by the headless push login when the stored cookie jar is dead, and by `./stockshotgun fidelity-login`; the ordinary read and order paths run off the jar, not the credentials
 - Use `./stockshotgun setup` to interactively configure credentials; it leaves every `.env` line it does not own alone
 - Never commit `.env` file - it's in `.gitignore`
 
@@ -501,16 +501,22 @@ Broker-specific SDKs:
   - No public retail trading API, so holdings and orders go over `curl_cffi` with
     `impersonate="chrome"`, the same approach SoFi uses. Fidelity serves an Akamai bot-detection
     sensor, so the TLS fingerprint is load-bearing — plain `httpx` is not a substitute
-  - `FIDELITY_USER` and `FIDELITY_PASS` are optional and consumed only by the one-time
-    `./stockshotgun fidelity-login` (headed, interactive). It writes a cookie jar and a cached
-    CSRF token/body template under `tokens/` at mode 600; every later call reuses those, and the
-    jar (or the credentials, before the first login) is what counts as Fidelity being configured
+  - `FIDELITY_USER` and `FIDELITY_PASS` are optional and consumed only by a login. A login
+    writes a cookie jar and a cached CSRF token/body template under `tokens/` at mode 600;
+    every later call reuses those, and the jar (or the credentials, before the first login) is
+    what counts as Fidelity being configured
   - The browser is otherwise touched only for a headless CSRF re-harvest when a call comes back
     `403` or bounces to `/prgw/`. That path uses no credentials, so it is safe unattended
-  - A dead session fails loudly, telling the operator to re-run `./stockshotgun fidelity-login`.
-    It never falls through to an automated login (unlike Wells Fargo): Fidelity's login issues an
-    MFA challenge no headless browser can answer, and a silent fall-through would surface as an
-    empty holdings list — which the post-split sweep reads as a state to act on
+  - When the re-harvest also fails the jar is dead. If the credentials are set, ONE headless
+    login per process fills them, chooses Fidelity's push-notification 2FA option, prints that
+    an approval was sent to the phone, and waits (bounded) for the operator to tap Approve in the
+    Fidelity app; it then saves the jar and context and retries the read once. It never
+    answers an SMS or authenticator code, and the session probe (`fidelityAuthenticate`) never
+    starts it
+  - Every other outcome (no credentials, no push option, rejected credentials, no tap in time,
+    the per-process attempt already spent) fails loudly, telling the operator to run
+    `./stockshotgun fidelity-login` (headed, interactive). It never degrades to an empty
+    holdings list, which the post-split sweep would read as a state to act on
   - Authentication checks test `urlsplit(url).path`, never the whole URL: the logged-out bounce
     keeps the original destination in `AuthRedUrl`, so a substring test on the full URL reads a
     redirect as success

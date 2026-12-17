@@ -30,7 +30,7 @@ src/brokers/
 ├── public.py            # REST, API secret -> cached access token
 ├── webull.py            # Official OpenAPI: HMAC-SHA256 signed key + trade token, one or more logins
 ├── sofi.py              # HTTP via curl_cffi; browser once per process to log in
-├── fidelity.py          # HTTP via curl_cffi; browser only for fidelity-login and token re-harvest
+├── fidelity.py          # HTTP via curl_cffi; browser only for login (push or fidelity-login) and token re-harvest
 ├── wellsfargo.py        # Browser automation: WellsFargoClient(BrowserBrokerClient)
 └── chase.py             # Browser automation: ChaseClient(BrowserBrokerClient)
 ```
@@ -140,8 +140,10 @@ was placed.
 An order POST is never resent.
 
 **Fidelity**: the cookie jar is the credential; the session is
-`{"session": FidelitySession}`. A dead session raises and tells the operator to
-run `./stockshotgun fidelity-login`; it never logs in automatically.
+`{"session": FidelitySession}`. A dead session logs in headlessly at most once
+per process, with `FIDELITY_USER`/`FIDELITY_PASS` and a push the operator
+approves in the Fidelity app; any other outcome raises and tells the operator
+to run `./stockshotgun fidelity-login`.
 
 **Schwab**: OAuth via `schwab-py` `easy_client`, token file in `tokens/`.
 

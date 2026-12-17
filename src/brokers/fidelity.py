@@ -17,13 +17,19 @@ escalation ladder:
   ``POST`` to re-cache the CSRF token and body template, re-saves the refreshed
   jar, then hands back to L0 for exactly one retry. No credentials involved, so
   it is safe unattended.
-* **L2** — human required. If L1 also fails the jar itself is dead. We raise
+* **L2** — headless push login, then human. If L1 also fails the jar itself is
+  dead. When ``FIDELITY_USER``/``FIDELITY_PASS`` are set, ONE headless login per
+  process fills them in, picks Fidelity's push-notification 2FA option, and
+  waits (bounded, ``_PUSH_APPROVAL_TIMEOUT``) for the operator to tap Approve in
+  the Fidelity app; on success the jar and context are saved exactly as
+  ``fidelity_interactive_login`` saves them and the read is retried once. It
+  never answers an SMS or authenticator code. Any other outcome — no
+  credentials, no push option offered, rejected credentials, no tap in time, a
+  second dead session in the same process — raises
   :class:`FidelityAuthRequired` telling the operator to run
-  ``./stockshotgun fidelity-login``. We **never** fall through to an automated
-  login: Fidelity's login issues an MFA challenge and a headless browser has
-  nobody to answer it. A silent fall-through would turn "credentials expired"
-  into an empty holdings list, and the post-split sweep reads absence of shares
-  as a state to act on.
+  ``./stockshotgun fidelity-login``. A failure is always a raise, never a
+  fall-through: the post-split sweep reads an empty holdings list as a state to
+  act on.
 
 Two conventions in here differ deliberately from the other broker modules, both
 for the same reason — *a falsy result from Fidelity must never be mistaken for
@@ -51,6 +57,7 @@ import json
 import logging
 import os
 import pickle
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -109,10 +116,47 @@ _POSITION_ROW_TYPE = "POSITION"
 _L2_MESSAGE = (
     "Fidelity session is dead: the cached cookie jar no longer authenticates and a "
     "headless re-harvest could not recover it. Run `./stockshotgun fidelity-login` "
-    "and complete the login (MFA included) at the physical screen. Refusing to "
-    "attempt an automated login — Fidelity challenges it and nobody can answer "
-    "headlessly."
+    "and complete the login (MFA included) at the physical screen."
 )
+
+# L2 headless push login. The login form ids were read off the live page
+# (2026-12-17). The 2FA page is matched by button text as well as the id seen
+# in other Fidelity automation, because its markup was not observable without
+# a live login.
+_LOGIN_USERNAME_SELECTOR = "#dom-username-input"
+_LOGIN_PASSWORD_SELECTOR = "#dom-pswd-input"
+_LOGIN_SUBMIT_SELECTOR = "#dom-login-button"
+_PUSH_OPTION_IDS = ("dom-push-primary-button",)
+_PUSH_OPTION_TEXT = re.compile(
+    r"\bsend (?:a |me a )?(?:push )?notification\b|\bpush notification\b", re.I
+)
+# Fidelity can send the push on its own when the app is the account's default
+# 2FA method; then there is nothing to click, only a page saying it was sent.
+_PUSH_SENT_TEXT = re.compile(
+    r"\bnotification (?:has been |was )?sent\b|\bwe sent (?:a|the) notification\b"
+    r"|\bcheck (?:your|the) (?:phone|device|mobile|fidelity app)\b",
+    re.I,
+)
+# When the 2FA page leads with another method, the push option sits behind a
+# "try another way" list. Opening that list sends nothing by itself.
+_OTHER_OPTIONS_TEXT = re.compile(
+    r"\btry another way\b|\bchoose another (?:way|method)\b|\bother (?:options|ways)\b",
+    re.I,
+)
+_LOGIN_REJECTED_TEXT = re.compile(
+    r"\b(?:username|password)\b[^.]{0,60}\b(?:incorrect|invalid|not recognized|"
+    r"didn't match|did not match|doesn't match)\b|\baccount (?:is |has been )?locked\b",
+    re.I,
+)
+_PUSH_OFFER_TIMEOUT = 45  # seconds after submit to find the push option
+_PUSH_APPROVAL_TIMEOUT = 180  # seconds the operator has to tap Approve
+_PUSH_POLL_INTERVAL = 2  # seconds between page reads while waiting
+_LOGIN_PAGE_ATTEMPTS = 3  # a fresh tab's first navigate can stay on about:blank
+
+# At most ONE headless push login per process, whatever its outcome: a dead
+# session must not spam the operator's phone or trip Fidelity's lockout. None =
+# not tried yet; True/False = the outcome of the one attempt.
+_push_login_outcome: Optional[bool] = None
 
 
 class FidelityError(RuntimeError):
@@ -268,6 +312,178 @@ def _summarise_keys(payload: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
+# L2 headless push login — page driving
+# ---------------------------------------------------------------------------
+
+# Every visible button-like control, tagged with an index so one can be clicked
+# back by selector. Text only, never input values.
+_SNAPSHOT_JS = """(() => {
+  const seen = Array.from(document.querySelectorAll(
+    'button, [role=button], input[type=submit], input[type=button], a'));
+  const buttons = [];
+  seen.forEach((el, i) => {
+    if (!(el.offsetWidth || el.offsetHeight)) return;
+    el.setAttribute('data-ssg-idx', String(i));
+    buttons.push({idx: i, id: el.id || '',
+                  text: (el.innerText || el.value || '').trim().slice(0, 120)});
+  });
+  return JSON.stringify({
+    url: window.location.href,
+    buttons: buttons,
+    text: document.body ? document.body.innerText.slice(0, 4000) : ''
+  });
+})()"""
+
+
+def _redact_digits(text: str) -> str:
+    """Masked phone numbers and account digits never reach a log line."""
+    return re.sub(r"\d", "#", text)
+
+
+def _is_logged_in_url(url: str) -> bool:
+    """Logged-in Fidelity pages sit under /ftgw/; the login and 2FA under /prgw/."""
+    path = urlsplit(url).path
+    return path.startswith("/ftgw/") and not _is_login_path(url)
+
+
+def _find_push_option(buttons: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The control that sends the push notification, or ``None``."""
+    for button in buttons:
+        if button.get("id") in _PUSH_OPTION_IDS:
+            return button
+    for button in buttons:
+        if _PUSH_OPTION_TEXT.search(str(button.get("text") or "")):
+            return button
+    return None
+
+
+async def _page_snapshot(page: Any) -> dict[str, Any]:
+    """URL, visible controls and visible text of the current page."""
+    raw = await page.evaluate(_SNAPSHOT_JS)
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "url": str(data.get("url") or ""),
+        "buttons": [b for b in data.get("buttons") or [] if isinstance(b, dict)],
+        "text": str(data.get("text") or ""),
+    }
+
+
+async def _click_control(page: Any, button: dict[str, Any]) -> None:
+    """Click a control found by ``_page_snapshot`` with a trusted mouse event."""
+    from .browser_utils import trusted_click  # noqa: PLC0415
+
+    element = await page.select(f'[data-ssg-idx="{int(button["idx"])}"]', timeout=10)
+    await trusted_click(element)
+
+
+async def _open_login_page(browser: Any) -> Any:
+    """Land the browser's tab on the login form.
+
+    Navigates with CDP rather than ``browser.get``: live, ``browser.get`` timed
+    out at zendriver's 10s, and the first navigate of a fresh tab sometimes
+    stayed on about:blank, so the navigate is retried until a page lands.
+    """
+    import zendriver.cdp.page as cdp_page  # noqa: PLC0415
+
+    from .browser_utils import dismiss_consent_banner, get_page_url  # noqa: PLC0415
+
+    page = browser.main_tab
+    for _ in range(_LOGIN_PAGE_ATTEMPTS):
+        await asyncio.wait_for(page.send(cdp_page.navigate(url=LOGIN_URL)), timeout=60)
+        for _ in range(15):
+            await asyncio.sleep(1)
+            if (await get_page_url(page)).startswith("https://"):
+                await dismiss_consent_banner(page)
+                return page
+    raise FidelityAuthRequired(
+        _L2_MESSAGE + " (the Fidelity login page never loaded headlessly)"
+    )
+
+
+async def _submit_credentials(page: Any, user: str, password: str) -> None:
+    """Fill the username and password and press Log in. Never logs either."""
+    from .browser_utils import fill_field, trusted_click  # noqa: PLC0415
+
+    await fill_field(await page.select(_LOGIN_USERNAME_SELECTOR, timeout=20), user)
+    await fill_field(await page.select(_LOGIN_PASSWORD_SELECTOR, timeout=10), password)
+    await trusted_click(await page.select(_LOGIN_SUBMIT_SELECTOR, timeout=10))
+
+
+async def _await_push_approval(page: Any) -> None:
+    """After Log in: choose the push option and wait for the operator's tap.
+
+    Returns once the browser reaches a logged-in page. Raises
+    :class:`FidelityAuthRequired` when Fidelity rejects the credentials, offers
+    no push option within ``_PUSH_OFFER_TIMEOUT`` (an SMS or authenticator code
+    is never answered), or nobody approves within ``_PUSH_APPROVAL_TIMEOUT``.
+    """
+    loop = asyncio.get_running_loop()
+    offer_deadline = loop.time() + _PUSH_OFFER_TIMEOUT
+    approval_deadline: Optional[float] = None
+    opened_other_options = False
+
+    while True:
+        snapshot = await _page_snapshot(page)
+        if _is_logged_in_url(snapshot["url"]):
+            if approval_deadline is None:
+                broker_event(
+                    "Fidelity logged in without a 2FA prompt", logger=logger
+                )
+            return
+        if _LOGIN_REJECTED_TEXT.search(snapshot["text"]):
+            # Never retried: a second wrong password moves toward a lockout.
+            raise FidelityAuthRequired(
+                _L2_MESSAGE + " (Fidelity rejected FIDELITY_USER/FIDELITY_PASS)"
+            )
+
+        if approval_deadline is None:
+            push = _find_push_option(snapshot["buttons"])
+            if push is not None:
+                await _click_control(page, push)
+            if push is not None or _PUSH_SENT_TEXT.search(snapshot["text"]):
+                approval_deadline = loop.time() + _PUSH_APPROVAL_TIMEOUT
+                broker_event(
+                    "📱 Fidelity login approval sent to your phone: tap Approve in "
+                    f"the Fidelity app. Waiting up to {_PUSH_APPROVAL_TIMEOUT}s.",
+                    level="warning",
+                    logger=logger,
+                )
+            elif not opened_other_options and (
+                other := next(
+                    (
+                        b
+                        for b in snapshot["buttons"]
+                        if _OTHER_OPTIONS_TEXT.search(str(b.get("text") or ""))
+                    ),
+                    None,
+                )
+            ):
+                opened_other_options = True
+                await _click_control(page, other)
+            elif loop.time() >= offer_deadline:
+                seen = [
+                    _redact_digits(str(b.get("text") or b.get("id") or ""))
+                    for b in snapshot["buttons"]
+                ]
+                raise FidelityAuthRequired(
+                    _L2_MESSAGE + " (Fidelity offered no push-notification option; "
+                    f"controls seen: {[s for s in seen if s][:12]})"
+                )
+        elif loop.time() >= approval_deadline:
+            raise FidelityAuthRequired(
+                _L2_MESSAGE + f" (the Fidelity approval was not tapped within "
+                f"{_PUSH_APPROVAL_TIMEOUT}s)"
+            )
+
+        await asyncio.sleep(_PUSH_POLL_INTERVAL)
+
+
+# ---------------------------------------------------------------------------
 # FidelitySession — owns the state files and the escalation ladder
 # ---------------------------------------------------------------------------
 
@@ -276,8 +492,9 @@ class FidelitySession:
     """Owns ``tokens/fidelity_cookies.pkl`` + ``tokens/fidelity_ctx.json``.
 
     The only component in this module that knows a browser exists, and it only
-    reaches for one at L1 (headless re-harvest) and L2 (headed login, driven by
-    the operator through ``fidelity_interactive_login``).
+    reaches for one at L1 (headless re-harvest) and L2 (one headless push login
+    per process, approved by the operator's tap in the Fidelity app). The
+    headed manual login is ``fidelity_interactive_login``.
     """
 
     def __init__(
@@ -289,6 +506,8 @@ class FidelitySession:
         self.ctx_path = Path(ctx_path)
         # Serialises L1: concurrent holdings reads must not each open a browser.
         self._harvest_lock = asyncio.Lock()
+        # Serialises L2: concurrent reads on a dead jar share one push login.
+        self._push_login_lock = asyncio.Lock()
 
     def account_ids(self) -> list[str]:
         """Account numbers known without a positions read.
@@ -549,7 +768,7 @@ class FidelitySession:
         return status in (0, 401, 403, 419, 500)
 
     async def positions_payload(self) -> dict[str, Any]:
-        """Raw positions JSON, running the full L0 -> L1 -> retry -> L2 ladder."""
+        """Raw positions JSON, running the full L0 -> L1 -> L2 -> retry ladder."""
         ctx = self.load_ctx()
 
         if ctx is not None:
@@ -574,7 +793,9 @@ class FidelitySession:
             )
 
         if not await self.harvest():
-            raise FidelityAuthRequired(_L2_MESSAGE)
+            # L2: the jar is dead. Raises unless a headless push login landed
+            # and its session was harvested.
+            await self.recover_by_push_login()
 
         ctx = self.load_ctx()
         if ctx is None:
@@ -589,6 +810,85 @@ class FidelitySession:
         raise FidelityAuthRequired(
             _L2_MESSAGE + f" (positions still failing after re-harvest: HTTP {status})"
         )
+
+    # -- L2: headless push login ------------------------------------------
+
+    async def recover_by_push_login(self) -> None:
+        """Log in again headlessly with phone approval, at most once per process.
+
+        Returns only when this process holds a freshly logged-in, harvested
+        session; every other outcome raises :class:`FidelityAuthRequired`. A
+        caller that queued behind an attempt already made in this process gets
+        that attempt's outcome and never a second phone prompt.
+        """
+        global _push_login_outcome
+        async with self._push_login_lock:
+            if _push_login_outcome is True:
+                return
+            if _push_login_outcome is False:
+                raise FidelityAuthRequired(
+                    _L2_MESSAGE + " (the one headless push login this process may "
+                    "make was already spent)"
+                )
+            # Spent before it starts: a crash mid-attempt must not buy a retry.
+            _push_login_outcome = False
+            await self._push_login()
+            _push_login_outcome = True
+
+    async def _push_login(self) -> None:
+        """Headless login with FIDELITY_USER/FIDELITY_PASS and push 2FA. Raises on failure."""
+        user = os.getenv("FIDELITY_USER")
+        password = os.getenv("FIDELITY_PASS")
+        if not (user and password):
+            raise FidelityAuthRequired(
+                _L2_MESSAGE + " (FIDELITY_USER/FIDELITY_PASS are not set, so no "
+                "headless push login was tried)"
+            )
+
+        from .browser_utils import (  # noqa: PLC0415
+            create_browser,
+            save_cookie_jar,
+            stop_browser,
+        )
+
+        broker_event(
+            "Fidelity session is dead; logging in headlessly with "
+            "FIDELITY_USER/FIDELITY_PASS (push approval, once per process)",
+            level="warning",
+            logger=logger,
+        )
+        self.cookies_path.parent.mkdir(parents=True, exist_ok=True)
+        browser = None
+        try:
+            browser = await create_browser(headless=True)
+            page = await _open_login_page(browser)
+            await _submit_credentials(page, user, password)
+            await _await_push_approval(page)
+            await save_cookie_jar(browser, self.cookies_path)
+        except FidelityAuthRequired:
+            raise
+        except Exception as exc:
+            broker_event(
+                f"Fidelity headless push login failed: {type(exc).__name__}",
+                level="error",
+                logger=logger,
+                exc=exc,
+            )
+            raise FidelityAuthRequired(
+                _L2_MESSAGE + f" (headless push login failed: {type(exc).__name__})"
+            ) from exc
+        finally:
+            await stop_browser(browser, log=logger)
+
+        broker_event(
+            f"✓ Fidelity approved; cookie jar saved to {self.cookies_path} (mode 600)",
+            logger=logger,
+        )
+        if not await self.harvest(headless=True):
+            raise FidelityAuthRequired(
+                _L2_MESSAGE + " (the push login was approved, but the session token "
+                "could not be harvested from it)"
+            )
 
     # -- L1: headless re-harvest ------------------------------------------
 
@@ -1593,10 +1893,10 @@ async def fidelityValidate(
 async def get_fidelity_session() -> Optional[dict[str, Any]]:
     """The saved browser session (cookie jar + cached context).
 
-    The COOKIE JAR is the real credential. ``FIDELITY_USER``/``_PASS`` are only
-    used by the interactive ``./stockshotgun fidelity-login`` (Fidelity
-    challenges login with MFA), so any process holding a jar is configured --
-    the MCP router included -- and one with neither is not.
+    The COOKIE JAR is the real credential. ``FIDELITY_USER``/``_PASS`` are used
+    only to make a new jar -- by the headless push login when the jar dies, and
+    by the manual ``./stockshotgun fidelity-login`` -- so any process holding a
+    jar is configured -- the MCP router included -- and one with neither is not.
     """
     if not COOKIES_PATH.exists() and not (
         os.getenv("FIDELITY_USER") and os.getenv("FIDELITY_PASS")
@@ -1624,8 +1924,9 @@ async def get_fidelity_session() -> Optional[dict[str, Any]]:
 async def fidelity_interactive_login(headless: bool = False) -> bool:
     """One-time headed login: a human logs in, then we save the jar and context.
 
-    This is the ONLY place credentials are entered, and the human enters them —
-    Fidelity issues an MFA challenge that nothing headless can answer. The
+    The manual fallback to the headless push login (``recover_by_push_login``):
+    the human enters the credentials and answers whichever MFA challenge
+    Fidelity issues, SMS and authenticator codes included. The
     ``headless`` parameter exists for tests and for the rare case of an operator
     driving a remote display; leaving it ``False`` is the supported path.
 
@@ -1713,12 +2014,11 @@ async def fidelity_interactive_login(headless: bool = False) -> bool:
 
 
 async def fidelityAuthenticate(session, progress=None):
-    """Probe the cached session; NEVER log in automatically.
+    """Probe the cached session; never log in from here.
 
-    Fidelity's login answers an MFA challenge no headless browser can satisfy,
-    and a silent fall-through surfaces as an empty holdings list, which the
-    post-split sweep reads as a state to act on. Hand back the one command
-    that fixes it instead.
+    A status probe must not send a phone prompt: the one headless push login a
+    process may make belongs to a real holdings read. Hand back the command
+    that fixes a dead session instead.
     """
     if progress:
         progress("Checking Fidelity session...")

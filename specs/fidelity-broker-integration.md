@@ -67,17 +67,24 @@ re-saves the refreshed jar, and hands control back to L0 for one retry.
 
 No credentials are involved, so this is safe to run unattended.
 
-### L2 — interactive login, human required
+### L2 — headless push login, then a human
 
-Only when L1 also fails, meaning the jar itself is dead. The client **raises with a clear
-instruction to run `./stockshotgun fidelity-login`** and stops.
+Only when L1 also fails, meaning the jar itself is dead.
 
-It must never fall through to an automated login. This is the one place Fidelity differs
-from Wells Fargo, which does fall through: Fidelity's login issues an MFA challenge, and a
-headless browser has nobody to answer it. A silent fall-through there converts a
-"credentials expired" condition into a hang or an empty holdings list, and an empty
-holdings list is dangerous — the post-split sweep reads absence of shares as a state to
-act on.
+*Amended 2026-12-17.* The original design raised here unconditionally, on the assumption
+that Fidelity's MFA challenge needs a human at a screen. The operator is content to approve
+a login with a tap on their phone, as Robinhood's device approval already works, so when
+`FIDELITY_USER`/`FIDELITY_PASS` are set the session first makes **one headless login per
+process**: it fills the credentials, chooses Fidelity's push-notification 2FA option, prints
+that an approval was sent to the phone and how long it waits, and waits (bounded) for the
+tap. On approval it saves the jar and context exactly as `fidelity-login` does and the read
+is retried once. It never answers an SMS or authenticator code.
+
+Every other outcome — no credentials, no push option offered, rejected credentials, no tap in
+time, or the per-process attempt already spent — **raises with a clear instruction to run
+`./stockshotgun fidelity-login`**. The once-per-process cap keeps a dead session from
+spamming the phone or tripping a lockout. Whatever happens, a failure never degrades to an
+empty holdings list: the post-split sweep reads absence of shares as a state to act on.
 
 ## Architecture
 

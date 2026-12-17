@@ -303,8 +303,8 @@ _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Fidelity",
         credentials=(
-            Credential("FIDELITY_USER", "Username (used by fidelity-login only)", required=False),
-            Credential("FIDELITY_PASS", "Password (used by fidelity-login only)", required=False),
+            Credential("FIDELITY_USER", "Username (for logins: headless push and fidelity-login)", required=False),
+            Credential("FIDELITY_PASS", "Password (for logins: headless push and fidelity-login)", required=False),
         ),
         trade="brokers.fidelity:fidelityTrade",
         holdings="brokers.fidelity:fidelityGetHoldings",
@@ -322,7 +322,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         # places a single order per call (`specs/fidelity-broker-integration.md`).
         account_scoped=False,
         notes=(
-            "HTTP-first via curl_cffi; browser only for interactive login. "
+            "HTTP-first via curl_cffi; browser only for login and token re-harvest. "
             "account_scoped deliberately False in v1 — "
             "see specs/fidelity-broker-integration.md"
         ),
