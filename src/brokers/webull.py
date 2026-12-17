@@ -66,6 +66,9 @@ _ISO_8601 = "%Y-%m-%dT%H:%M:%SZ"
 _VERIFY_TIMEOUT_SECONDS = 300
 _VERIFY_POLL_SECONDS = 5
 
+# Refresh error codes that mean the token no longer exists server-side.
+_DEAD_TOKEN_CODES = ("TOKEN_NOT_EXIST", "INVALID_TOKEN")
+
 _TOKEN_DIR = settings.TOKENS_DIR
 _TRADING_SESSIONS = ("CORE", "ALL", "NIGHT")
 
@@ -393,6 +396,16 @@ def _refresh_threshold_days():
         return 3.0
 
 
+def _token_expired(data):
+    """True when the token's absolute expiry has already passed.
+
+    Webull rejects a lapsed token (``INVALID_TOKEN``) even though the cached
+    file still says ``NORMAL``, so the cached status alone is not proof.
+    """
+    expiry = _token_expiry(data)
+    return expiry is not None and expiry <= datetime.now(timezone.utc)
+
+
 def _needs_refresh(data):
     """True when a verified token is close enough to expiry to renew early."""
     expiry = _token_expiry(data)
@@ -411,16 +424,24 @@ async def _refresh_token(profile, token):
             f"Webull token refresh failed for {profile['name']} "
             f"(HTTP {response.status_code}): {response.text[:200]}"
         )
-        return None
     try:
-        return response.json()
+        payload = response.json()
     except ValueError:
         print(f"Webull token refresh returned non-JSON: {response.text[:200]}")
         return None
+    if response.status_code != 200:
+        # Only the error code is passed on: it says whether the token is dead.
+        return {"error_code": payload.get("error_code")} if isinstance(payload, dict) else None
+    return payload
 
 
 async def _try_refresh(profile, cached):
     """Renew a near-expiry token, keeping the old one on any doubt.
+
+    Returns None only when the token is proven dead: past its expiry, or
+    refused by Webull as not existing (``TOKEN_NOT_EXIST``/``INVALID_TOKEN``).
+    A cached ``NORMAL`` status is not proof of life; the Aug 2026 token
+    stayed ``NORMAL`` on disk for three months after it lapsed.
 
     Verified live: this endpoint *extends* the existing token rather than
     issuing a new one -- the token string comes back unchanged with its expiry
@@ -431,25 +452,43 @@ async def _try_refresh(profile, cached):
     the working token untouched instead of stranding the session.
     """
     refreshed = await _refresh_token(profile, cached["token"])
-    if not refreshed or not refreshed.get("token"):
+    if refreshed and refreshed.get("error_code") in _DEAD_TOKEN_CODES:
         print(
-            f"Keeping existing Webull token for {profile['name']} "
-            "(refresh did not return a token)"
+            f"Webull no longer knows the token for {profile['name']} "
+            f"({refreshed['error_code']}); a new one must be verified."
         )
-        return cached["token"]
+        return None
+    if not refreshed or not refreshed.get("token"):
+        return _keep_unless_expired(profile, cached, "refresh did not return a token")
 
     if refreshed.get("status") != "NORMAL":
-        print(
-            f"Keeping existing Webull token for {profile['name']} "
-            f"(refresh returned status {refreshed.get('status')!r})"
+        return _keep_unless_expired(
+            profile, cached, f"refresh returned status {refreshed.get('status')!r}"
         )
-        return cached["token"]
 
     _save_token(profile, refreshed)
     expiry = _token_expiry(refreshed)
     when = expiry.date().isoformat() if expiry else "unknown"
     print(f"✓ Refreshed Webull token for {profile['name']} (now expires {when})")
     return refreshed["token"]
+
+
+def _keep_unless_expired(profile, cached, why):
+    """The cached token when it is still inside its expiry, else None.
+
+    A token already past its expiry is dead whatever its cached status says,
+    so it is not kept.
+    """
+    if _token_expired(cached):
+        when = _token_expiry(cached)
+        print(
+            f"Webull token for {profile['name']} expired on "
+            f"{when.date().isoformat() if when else 'an unknown date'} and could "
+            f"not be renewed ({why})."
+        )
+        return None
+    print(f"Keeping existing Webull token for {profile['name']} ({why})")
+    return cached["token"]
 
 
 async def _check_token(profile, token):
@@ -476,9 +515,20 @@ async def ensure_token(profile, interactive=True):
     if cached and cached.get("status") == "NORMAL":
         # Renew before the 15-day expiry rather than after, so a lapse never
         # costs an SMS round-trip mid-sweep.
-        if _needs_refresh(cached):
-            return await _try_refresh(profile, cached)
-        return cached["token"]
+        if not _needs_refresh(cached):
+            return cached["token"]
+        token = await _try_refresh(profile, cached)
+        if token:
+            return token
+        if not interactive:
+            # Minting texts the operator, so an unattended read never does it.
+            print(
+                f"Webull profile {profile['name']!r} has no live token; "
+                "run `./stockshotgun webull-token`."
+            )
+            return None
+        # The cached token is dead: mint a fresh one rather than reusing it.
+        cached = None
 
     created = await _create_token(profile, cached.get("token") if cached else None)
     if not created or not created.get("token"):
@@ -857,6 +907,8 @@ async def webullHealth(mock: bool = False):
         for profile in profiles:
             cached_token = _load_token(profile)
             status = str(cached_token.get("status") or "unknown") if cached_token else "missing"
+            if status == "NORMAL" and _token_expired(cached_token):
+                status = "EXPIRED"
             statuses.append(f"{profile['name']}={status}")
             if status == "NORMAL":
                 details["profiles_token_ready"] += 1

@@ -337,6 +337,159 @@ class WebullTokenRefreshTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(token, "old-token")
         self.assertEqual(saved, {})
 
+    async def test_expired_token_that_cannot_be_refreshed_is_not_used(self):
+        """Live 2026-12-17: the cached file said NORMAL three months past its
+        expiry, refresh answered TOKEN_NOT_EXIST, and the dead token was kept,
+        so the login failed as "account list could not be read". A token past
+        its expiry is no token, and no new one is created: creating one texts
+        the operator from an unattended holdings read."""
+        created = []
+
+        async def create(*a, **k):
+            created.append(1)
+            return None
+
+        with mock.patch.object(webull, "_create_token", side_effect=create):
+            token, saved = await self._ensure_with(self._token(-95), None)
+        self.assertIsNone(token)
+        self.assertEqual(saved, {})
+        self.assertEqual(created, [])
+
+    async def _mint_after_dead_token(self, cached, refresh_response, interactive=True):
+        """ensure_token with a dead cached token; records what create was given."""
+        profile = {"name": "default", "app_key": "k", "app_secret": "s"}
+        created_with = []
+        saved = {}
+
+        async def create(p, existing_token=None):
+            created_with.append(existing_token)
+            return {"token": "fresh-token", "status": "NORMAL"}
+
+        with (
+            mock.patch.object(webull, "_load_token", return_value=cached),
+            mock.patch.object(webull, "_refresh_token", return_value=refresh_response),
+            mock.patch.object(webull, "_create_token", side_effect=create),
+            mock.patch.object(
+                webull, "_save_token", side_effect=lambda p, d: saved.update(d)
+            ),
+        ):
+            token = await webull.ensure_token(profile, interactive=interactive)
+        return token, created_with, saved
+
+    async def test_webull_token_mints_a_new_token_when_refresh_says_it_is_gone(self):
+        """Live 2026-12-17: `webull-token` could never re-mint, because refresh
+        answered TOKEN_NOT_EXIST and the dead token was kept. The interactive
+        path must go on to create (the SMS flow) without reusing the dead one."""
+        token, created_with, saved = await self._mint_after_dead_token(
+            self._token(-95), {"error_code": "TOKEN_NOT_EXIST"}
+        )
+        self.assertEqual(token, "fresh-token")
+        self.assertEqual(created_with, [None])
+        self.assertEqual(saved.get("token"), "fresh-token")
+
+    async def test_server_dead_token_inside_its_expiry_is_also_replaced(self):
+        token, created_with, _ = await self._mint_after_dead_token(
+            self._token(1), {"error_code": "INVALID_TOKEN"}
+        )
+        self.assertEqual(token, "fresh-token")
+        self.assertEqual(created_with, [None])
+
+    async def test_unattended_read_never_mints_for_a_server_dead_token(self):
+        token, created_with, saved = await self._mint_after_dead_token(
+            self._token(1), {"error_code": "TOKEN_NOT_EXIST"}, interactive=False
+        )
+        self.assertIsNone(token)
+        self.assertEqual(created_with, [])
+        self.assertEqual(saved, {})
+
+    async def test_ambiguous_refresh_error_keeps_a_live_token(self):
+        token, created_with, _ = await self._mint_after_dead_token(
+            self._token(1), {"error_code": "SERVER_BUSY"}
+        )
+        self.assertEqual(token, "old-token")
+        self.assertEqual(created_with, [])
+
+    async def test_dead_legacy_token_file_is_not_resurrected(self):
+        """The pre-profile tokens/webull_openapi.json is adopted when the
+        per-profile file is missing; a dead token there is replaced too, and
+        the fresh token lands in the per-profile file."""
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tokens = Path(tmp)
+            (tokens / "webull_openapi.json").write_text(json.dumps(self._token(-95)))
+            profile = {"name": "default", "app_key": "k", "app_secret": "s"}
+            created_with = []
+
+            async def create(p, existing_token=None):
+                created_with.append(existing_token)
+                return {"token": "fresh-token", "status": "NORMAL"}
+
+            with (
+                mock.patch.object(webull, "_TOKEN_DIR", tokens),
+                mock.patch.object(
+                    webull, "_refresh_token",
+                    return_value={"error_code": "TOKEN_NOT_EXIST"},
+                ),
+                mock.patch.object(webull, "_create_token", side_effect=create),
+            ):
+                token = await webull.ensure_token(profile, interactive=True)
+                again = await webull.ensure_token(profile, interactive=False)
+
+            self.assertEqual(token, "fresh-token")
+            self.assertEqual(created_with, [None])
+            self.assertEqual(again, "fresh-token")
+            stored = json.loads((tokens / "webull_openapi_default.json").read_text())
+            self.assertEqual(stored["token"], "fresh-token")
+
+    async def test_refresh_error_body_passes_on_only_the_error_code(self):
+        class _Resp:
+            status_code = 417
+            text = '{"error_code":"TOKEN_NOT_EXIST","message":"Sorry, token not exist."}'
+
+            def json(self):
+                return json.loads(self.text)
+
+        async def fake_request(*a, **k):
+            return _Resp()
+
+        profile = {"name": "default", "app_key": "k", "app_secret": "s"}
+        with mock.patch.object(webull, "_request", side_effect=fake_request):
+            result = await webull._refresh_token(profile, "old-token")
+        self.assertEqual(result, {"error_code": "TOKEN_NOT_EXIST"})
+
+    async def test_expired_token_is_still_renewed_when_refresh_works(self):
+        new = {
+            "token": "new-token",
+            "status": "NORMAL",
+            "expires": int(
+                (datetime.now(timezone.utc) + timedelta(days=15)).timestamp() * 1000
+            ),
+        }
+        token, saved = await self._ensure_with(self._token(-1), new)
+        self.assertEqual(token, "new-token")
+        self.assertEqual(saved.get("token"), "new-token")
+
+    async def test_login_with_an_expired_token_names_the_token(self):
+        profile = {"name": "default", "app_key": "k", "app_secret": "s", "account_ids": []}
+        with (
+            mock.patch.object(webull, "_load_token", return_value=self._token(-95)),
+            mock.patch.object(webull, "_refresh_token", return_value=None),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no verified token"):
+                await webull._login_profile(profile)
+
+    async def test_health_does_not_count_an_expired_token_as_verified(self):
+        with (
+            mock.patch.dict("os.environ", _ENV, clear=False),
+            mock.patch.object(webull, "_load_token", return_value=self._token(-95)),
+        ):
+            ready, details, lines = await webull.webullHealth(mock=True)
+        self.assertFalse(ready)
+        self.assertEqual(details["profiles_token_ready"], 0)
+        self.assertEqual(details["token_status"], "EXPIRED")
+
     async def test_healthy_token_skips_refresh_entirely(self):
         called = []
 
