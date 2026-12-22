@@ -46,6 +46,17 @@ LEDGER_SCHEMA = """
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS rsa_loops (
+                trade_id INTEGER PRIMARY KEY REFERENCES rsa_trades(id),
+                started REAL NOT NULL, cycles INTEGER NOT NULL, spent_cents INTEGER NOT NULL,
+                cap_cents INTEGER NOT NULL, stopped TEXT, generation INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS rsa_loop_reviews (
+                trade_id INTEGER NOT NULL REFERENCES rsa_trades(id), generation INTEGER NOT NULL,
+                reviewed_at REAL NOT NULL, reason TEXT NOT NULL,
+                PRIMARY KEY(trade_id, generation)
+            );
+
             CREATE TABLE IF NOT EXISTS rsa_positions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 trade_id INTEGER NOT NULL REFERENCES rsa_trades(id),

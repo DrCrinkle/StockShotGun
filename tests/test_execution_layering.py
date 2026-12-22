@@ -32,6 +32,40 @@ def _find_agentic_imports(path: pathlib.Path) -> list[str]:
     return offenders
 
 
+def _routing_misses(source: str, path: str) -> list[str]:
+    """Require placement at the adapter boundary, after its explicit gate."""
+    import ast
+    from brokers import registry
+    adapters = {s.trade.split(':')[-1] for s in registry.all_specs()}
+    tree = ast.parse(source)
+    missing = []
+    for method in ast.walk(tree):
+        if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        calls = [n for n in ast.walk(method) if isinstance(n, ast.Call)]
+        gates = [c.lineno for c in calls if ast.unparse(c.func) == 'self.core.gate_execute_leg']
+        for call in calls:
+            name = ast.unparse(call.func).split('.')[-1]
+            if name in adapters or name in ('trade_fn', 'resolve_trade') or (
+                name == 'trade' and len(call.args) + len(call.keywords) > 1
+            ):
+                if name == 'resolve_trade' and path == 'execution/in_process.py' and method.name == 'resolve_broker':
+                    continue
+                if not (path == 'execution/in_process.py' and method.name == 'place_at_broker'
+                        and any(g < call.lineno for g in gates)):
+                    missing.append(f'{path}:{call.lineno} {name}')
+    return missing
+
+
+def test_build_requires_shared_gate_for_order_dispatch():
+    paths = [p for p in ROOT.rglob('*.py') if 'brokers' not in p.relative_to(ROOT).parts]
+    assert not [item for p in paths for item in _routing_misses(p.read_text(), p.relative_to(ROOT).as_posix())]
+    adapter = (EXEC_DIR / 'in_process.py').read_text()
+    assert _routing_misses(adapter.replace('self.core.gate_execute_leg(', 'removed('), 'execution/in_process.py')
+    for surface in ('cli', 'tui', 'agentic'):
+        assert _routing_misses('async def send():\n    await broker.trade_fn()', f'{surface}/send.py')
+
+
 def test_neutral_execution_modules_do_not_import_agentic():
     # Glob, not an allowlist (final-review M2): EVERY module under
     # execution/ — including files added after this test was written — must

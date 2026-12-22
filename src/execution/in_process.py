@@ -25,7 +25,7 @@ from typing import Any, Awaitable, Callable
 from brokers import registry
 from brokers.errors import BrokerLoginFailed
 from brokers.registry import HoldingsFn, TradeFn, ValidateFn
-from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
+from brokers.accounts import BLIND_ACCOUNT_ID, ConfirmedFills, is_blind
 from enforcement import (
     BrokerAccount,
     EnforcementCore,
@@ -184,9 +184,9 @@ class UnavailableBroker:
             "ok": False,
             "reason": BrokerUnavailable.reason,
             "error": str(self._error()),
-            "requires_mfa": self.spec.requires_mfa,
-            "supports_fractional": self.spec.supports_fractional,
-            "notes": self.spec.notes,
+            "health": "unavailable",
+            "breaker_open": None,
+            **registry.capabilities(self.spec),
         }
 
     async def get_holdings_at_broker(self, ticker: str | None = None) -> Any:
@@ -229,18 +229,14 @@ class InProcessBroker:
 
     @logged_tool(tool="health_check")
     async def health_check(self) -> dict[str, Any]:
-        """Return broker health: rate-limit budget, breaker state, MFA flag.
-
-        Read-only. The engine calls this when populating `list_brokers()`.
-        """
+        """Report local adapter and breaker health, not authenticated readiness."""
         breaker_open = self.core.breaker.is_open(self.name)
         return {
             "broker": self.name,
             "ok": not breaker_open,
             "breaker_open": breaker_open,
-            "requires_mfa": self.broker.spec.requires_mfa,
-            "supports_fractional": self.broker.spec.supports_fractional,
-            "notes": self.broker.spec.notes,
+            "health": "breaker_open" if breaker_open else "available",
+            **registry.capabilities(self.broker.spec),
         }
 
     @logged_tool(tool="get_holdings_at_broker")
@@ -394,7 +390,7 @@ class InProcessBroker:
 
         # Legacy adapters fold lost replies into False. Treat this as unresolved
         # unless the adapter explicitly distinguishes it from a rejection.
-        if trade_result is not True:
+        if trade_result is not True and not isinstance(trade_result, ConfirmedFills):
             definite = trade_result is None or (trade_result is False and self.broker.spec.definitive_refusal)
             reason = 'broker_reported_failure' if definite else 'broker_outcome_unknown'
             self.core.record_leg_outcome(
@@ -417,14 +413,15 @@ class InProcessBroker:
                         else f'{self.name} did not confirm placement; reconcile before retrying'),
             )
 
-        self.core.record_leg_outcome(
-            token=confirmation_token,
-            intent=intent,
-            leg=leg,
-            idempotency_key_value=idem,
-            result="ok",
-            usd_amount=leg_usd(qty, price),
-        )
+        with self.core.audit.serialized():
+            self.core.record_leg_outcome(
+                token=confirmation_token, intent=intent, leg=leg, idempotency_key_value=idem,
+                result='ok', usd_amount=leg_usd(qty, price),
+                missing_fill_details=isinstance(trade_result, ConfirmedFills) and not trade_result.fills,
+            )
+            if isinstance(trade_result, ConfirmedFills):
+                for fill_id, shares, fill_price in trade_result.fills:
+                    self.core.record_fill(execution_key=idem, fill_id=fill_id, price=fill_price, quantity=shares)
         return PlaceResult(
             ok=True,
             broker=self.name,

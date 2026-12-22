@@ -146,6 +146,11 @@ class OrderOutcome:
         return self.execution.legs if self.execution is not None else ()
 
     @property
+    def account_skips(self) -> list[dict[str, Any]]:
+        return [entry for entry in (self.proposal or {}).get('skipped_brokers', [])
+                if entry.get('account_id') and entry.get('reason') != NoBrokerDiscovered.reason]
+
+    @property
     def placed_brokers(self) -> set[str]:
         """Bare broker names with at least one placed leg (never `Broker:acct`)."""
         return {leg.broker for leg in self.legs if leg.ok}
@@ -235,11 +240,14 @@ class Submission:
                 continue
             if list_skips:
                 status["skipped"].extend(skipped)
+            if outcome.account_skips:
+                status['account_skips'] = outcome.account_skips
             statuses.append(status)
         return {
             "successful": successful,
             "failed": failed,
-            "skipped": len(self.validation_skipped) + len(self.discovery_skipped),
+            "skipped": (len(self.validation_skipped) + len(self.discovery_skipped)
+                        + sum(len(o.account_skips) for o in self.outcomes)),
             "statuses": statuses,
         }
 
@@ -456,7 +464,10 @@ async def propose_orders(
         except (GateError, AccountTargetError) as refused:
             raise OrderRefused(order, refused) from refused
         else:
+            assert outcome.proposal is not None
             outcome.discovery_skipped = _discovery_skips(outcome.proposal)
+            for entry in outcome.account_skips:
+                say(f"[eligibility] {entry['broker']} skipped an account: {str(entry['reason']).split(':')[0]}")
         for skip in outcome.discovery_skipped:
             say(f"[discovery] ⚠ {skip.broker} skipped for {order.label}: {skip.reason}")
     return outcomes

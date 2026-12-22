@@ -13,6 +13,7 @@ class _BrokerState:
     consecutive_errors: int = 0
     opened_at: float | None = None
     last_reason: str | None = None
+    last_error_ts: float | None = None
 
 
 class CircuitBreaker:
@@ -84,9 +85,19 @@ class CircuitBreaker:
         with self._lock:
             s = self._state(broker)
             s.consecutive_errors += 1
+            s.last_error_ts = time.time()
             s.last_reason = reason
             if s.consecutive_errors >= self.threshold and s.opened_at is None:
                 s.opened_at = time.time()
+
+    def history(self, broker: str) -> dict[str, int | float | None]:
+        with self._lock:
+            state = self._state(broker)
+            return {'consecutive_errors': state.consecutive_errors, 'last_error_ts': state.last_error_ts}
+
+    def reset_all(self) -> None:
+        with self._lock:
+            self._states.clear()
 
     def force_reset(self, broker: str) -> None:
         """Operator-only reset (ISA ISC-43); agents must not call it. No

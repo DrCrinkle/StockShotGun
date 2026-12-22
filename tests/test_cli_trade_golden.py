@@ -360,7 +360,7 @@ def test_an_account_at_a_broker_that_fails_preflight_does_not_refuse_the_order(t
 
     code, data = asyncio.run(
         run_trade(
-            _args(ticker="KAPA", broker=["Robinhood", "Public"], account=["Robinhood:R1"]),
+            _args(ticker="KAPA", price=1, broker=["Robinhood","Public"], account=["Robinhood:R1"]),
             None,
             _ctx(),
             Brokerage(engine=engine, init_sessions=init_sessions),
@@ -585,7 +585,8 @@ def _estate_with_unloadable(tmp_path, unloadable, placed, *, scoped=()):
         name: BrokerUnavailable(name, _UNLOADABLE) if name == unloadable else broker(name)
         for name in registry.enabled_names()
     }
-    return ExecutionEngine.from_brokers(loaded, core=make_core(tmp_path))
+    from execution.engine import PermissiveAccountStatusProvider
+    return ExecutionEngine.from_brokers(loaded, core=make_core(tmp_path), provider=PermissiveAccountStatusProvider())
 
 
 async def _no_sessions(brokers):
@@ -602,7 +603,7 @@ def test_a_default_buy_places_everywhere_but_a_broker_that_failed_to_load(tmp_pa
     placed: list = []
     engine = _estate_with_unloadable(tmp_path, "Public", placed)
     code, data = asyncio.run(
-        run_trade(_args(ticker="KAPA"), None, _ctx(), Brokerage(engine=engine, init_sessions=_no_sessions))
+        run_trade(_args(ticker="KAPA", price=1), None, _ctx(), Brokerage(engine=engine, init_sessions=_no_sessions))
     )
 
     others = [name for name in registry.enabled_names() if name != "Public"]
@@ -630,7 +631,7 @@ def test_an_account_selection_at_a_broker_that_failed_to_load_is_skipped_not_ref
     engine = _estate_with_unloadable(tmp_path, "Robinhood", placed, scoped=("Fennel",))
     code, data = asyncio.run(
         run_trade(
-            _args(ticker="KAPA", broker=["Robinhood", "Fennel"], account=["Robinhood:R1", "Fennel:A2"]),
+            _args(ticker="KAPA", price=1, broker=["Robinhood","Fennel"], account=["Robinhood:R1", "Fennel:A2"]),
             None,
             _ctx(),
             Brokerage(engine=engine, init_sessions=_no_sessions),

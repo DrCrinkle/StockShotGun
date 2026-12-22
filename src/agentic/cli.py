@@ -55,7 +55,7 @@ from cli_runtime import ExitCode, compute_trade_exit_code
 from enforcement import GateError
 from execution.engine import AccountTargetError, ExecutionEngine, NoBrokerDiscovered
 from execution.ports import ExecutionResult
-from orders.shared_engine import init_live_sessions, shutdown_sessions
+from orders.shared_engine import init_live_sessions, live_engine, shutdown_sessions
 from orders.submission import (
     Order,
     OrderOutcome,
@@ -113,6 +113,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list-brokers", help="show per-broker health + capability flags")
     sub.add_parser("audit-verify", help="walk the audit log hash chain; report integrity")
+    for command in ('reset-halt', 'reset-loop'):
+        reset = sub.add_parser(command, help='operator review in an interactive terminal only')
+        reset.add_argument('--reason', required=True)
+        if command == 'reset-loop':
+            reset.add_argument('trade_id', type=int)
+    fill = sub.add_parser('record-fill', help='record a confirmed broker fill, never an order acceptance')
+    fill.add_argument('execution_key')
+    fill.add_argument('fill_id')
+    for field in ('price', 'quantity', 'quote', 'session-start-equity', 'equity'):
+        fill.add_argument('--' + field, type=float, required=True)
 
     p_h = sub.add_parser("holdings", help="fan-out get_holdings across brokers")
     p_h.add_argument("ticker", nargs="?", default=None, help="optional ticker filter")
@@ -268,7 +278,32 @@ async def _cmd_audit_verify(engine: ExecutionEngine, args: argparse.Namespace) -
     return (int(ExitCode.SUCCESS) if ok else AUDIT_CHAIN_BROKEN), payload
 
 
+async def _operator_action(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    if not sys.stdin.isatty() or args.json:
+        raise GateError('Requires an interactive operator terminal')
+    if args.cmd == 'record-fill':
+        if input('Type FILL to record this confirmed broker execution: ') != 'FILL':
+            raise GateError('No fill recorded')
+        written = engine.core.record_fill(
+            execution_key=args.execution_key, fill_id=args.fill_id, price=args.price,
+            quantity=args.quantity, quote=args.quote,
+            session_start_equity=args.session_start_equity, equity=args.equity,
+        )
+        return 0, {'recorded': written, 'duplicate': not written}
+    if not args.reason.strip() or input(f'Type RESET to confirm {args.cmd}: ') != 'RESET':
+        raise GateError('Reset not confirmed')
+    if args.cmd == 'reset-loop':
+        from rsa_domain.service import RsaService
+        RsaService(settings.store_path()).reset_loop(args.trade_id, args.reason)
+    else:
+        engine.core.reset_halt(args.reason)
+    return 0, {'reset': args.cmd}
+
+
 HANDLERS: dict[str, Callable[[ExecutionEngine, argparse.Namespace], Awaitable[Result]]] = {
+    'reset-halt': _operator_action,
+    'reset-loop': _operator_action,
+    'record-fill': _operator_action,
     "list-brokers": _cmd_list_brokers,
     "holdings": _cmd_holdings,
     "propose": _cmd_propose,
@@ -302,7 +337,7 @@ def run(argv: list[str] | None = None, *, engine: ExecutionEngine | None = None)
         with quiet:
             code, payload = asyncio.run(
                 _run_and_shutdown(
-                    handler, engine or ExecutionEngine.from_all_brokers(), args
+                    handler, engine or live_engine(), args
                 )
             )
     except OrderRefused as refused:

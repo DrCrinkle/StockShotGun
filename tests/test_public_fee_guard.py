@@ -92,6 +92,26 @@ def _at(monkeypatch, moment: datetime) -> None:
     monkeypatch.setattr(market_hours, "utc_now", lambda: moment)
 
 
+@pytest.mark.parametrize('name', [n for n in registry.enabled_names() if n != 'Public'])
+def test_public_session_rule_does_not_change_other_broker_dispatch(name, monkeypatch, broker_sessions):
+    sent = []
+    async def send(session, side, qty, ticker, price, **kwargs):
+        sent.append((side, qty, ticker, price, kwargs))
+        return True
+
+    spec = registry.get(name)
+    assert spec is not None
+    broker_sessions[name] = {'fixture': True}
+    monkeypatch.setattr(registry, '_call_cache', {})
+    monkeypatch.setattr(registry, '_resolve', lambda ref: send)
+    trade = registry.resolve_trade(name)
+    target = {'account_id': 'A'} if spec.account_scoped else {}
+    for moment in (IN_SESSION, AFTER_HOURS):
+        _at(monkeypatch, moment)
+        assert asyncio.run(trade('sell', 1, 'XYZ', 1, **target))
+    assert sent == [('sell', 1, 'XYZ', 1, target)] * 2
+
+
 def _client(monkeypatch, **script) -> _FakeClient:
     client = _FakeClient(**script)
     monkeypatch.setattr(public, "http_client", client)

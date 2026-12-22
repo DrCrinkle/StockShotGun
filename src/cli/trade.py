@@ -74,6 +74,17 @@ async def run_trade(
             f"{args.quantity} {ticker} @ ${args.price if args.price else 'market'} "
             f"across {len(brokers_to_use)} broker(s): {', '.join(brokers_to_use)}\n"
         )
+    reason = getattr(args, 'force_reconcile', None)
+    if reason is not None:
+        import sys
+        from dataclasses import replace
+        if (args.action != 'buy' or context.non_interactive or not sys.stdin.isatty()
+                or context.dry_run or context.mock_brokers or not reason.strip()
+                or len(brokers_to_use) != 1 or not account_selection
+                or len(account_selection.get(brokers_to_use[0], [])) != 1):
+            raise_parser_error(parser, 'Reconciliation requires a reason and one explicit live CLI buy account', context)
+        broker = brokerage or await brokerage_for(context)
+        brokerage = replace(broker, engine=replace(broker.engine, reconcile_reason=reason.strip()))
     messages = MessageSink(context)
     submission = await submit(
         [

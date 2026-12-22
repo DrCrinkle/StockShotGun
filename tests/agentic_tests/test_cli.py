@@ -56,6 +56,22 @@ def _capture(argv: list[str], r: ExecutionEngine) -> tuple[int, str]:
     return rc, buf.getvalue()
 
 
+def test_operator_halt_reset_requires_interactive_review(router, monkeypatch):
+    import sys
+    from enforcement.audit_log import AuditEntry
+    engine, log = router
+    engine.core.audit.append(AuditEntry(ts='', kind='fill', dry_run=False, extra={'halt': 'session_drawdown'}))
+    argv = ['reset-halt', '--reason', 'verified statement']
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
+    assert _capture(argv, engine)[0] != 0
+    assert engine.core.audit.risk_state()[0] == 'session_drawdown'
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda prompt: 'RESET')
+    assert _capture(argv, engine)[0] == 0
+    assert engine.core.audit.risk_state()[0] is None
+    assert not log
+
+
 def test_cli_list_brokers_returns_both(router):
     r, _ = router
     rc, out = _capture(["--json", "list-brokers"], r)

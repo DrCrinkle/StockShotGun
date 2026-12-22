@@ -63,7 +63,71 @@ class EnforcementCore:
             proposal_store=ProposalStore(d / "proposals.sqlite"),
             audit=AuditLog(settings.audit_log_path()),
             breaker=CircuitBreaker(),
+            proposal_ttl_seconds=safety_settings.proposal_ttl_seconds(),
+            reconciliation_epsilon=safety_settings.reconciliation_epsilon(),
         )
+
+    def _require_running(self) -> None:
+        self.audit.require_intact()
+        reason, _ = self.audit.risk_state()
+        if reason:
+            raise GateError(f'Global trading halt: {reason}; operator review required')
+
+    def reset_halt(self, reason: str) -> None:
+        if not reason.strip():
+            raise GateError('A review reason is required')
+        with self.audit.serialized():
+            self.audit.require_intact()
+            self.audit.append(AuditEntry(ts='', kind='operator_reset', dry_run=False, reason=reason.strip()))
+            self.breaker.reset_all()
+
+    def record_fill(self, *, execution_key: str, fill_id: str, price: float, quantity: float,
+                    quote: float | None = None, session_start_equity: float | None = None,
+                    equity: float | None = None) -> bool:
+        """Record confirmed execution evidence. Acceptance alone never generates a fill."""
+        import math
+
+        if not execution_key or not fill_id.strip() or not all(
+            math.isfinite(n) and n > 0 for n in (price, quantity)
+        ) or any(n is not None and (not math.isfinite(n) or n <= 0) for n in (quote, session_start_equity)) \
+                or (equity is not None and not math.isfinite(equity)):
+            raise GateError('Invalid fill observation')
+        with self.audit.serialized():
+            self.audit.require_intact()
+            accepted = None
+            filled = 0.0
+            for event in self.audit.records():
+                extra = event.get('extra', {})
+                if event['dry_run'] or extra.get('idempotency_key') != execution_key:
+                    continue
+                if event['kind'] == 'execute' and event['result'] == 'ok':
+                    accepted = event
+                elif event['kind'] == 'fill':
+                    if extra['fill_id'] == fill_id:
+                        if (price, quantity) != (extra['price'], extra['qty']):
+                            raise GateError('Conflicting fill replay')
+                        return False
+                    filled += extra['qty']
+            if accepted is None or filled + quantity > accepted['extra']['qty'] + 1e-12:
+                raise GateError('Fill does not match an accepted order quantity')
+            deviation = abs(price - quote) * 100 / quote if quote is not None else None
+            drawdown = ((session_start_equity - equity) * 100 / session_start_equity
+                        if session_start_equity is not None and equity is not None else None)
+            limit = safety_settings.trip_percentage('SSG_MAX_FILL_DEVIATION_PCT')
+            loss = safety_settings.trip_percentage('SSG_MAX_DRAWDOWN_PCT')
+            halt = None
+            if limit is not None and (deviation is None or deviation > limit):
+                halt = 'missing_fill_reference' if deviation is None else 'fill_deviation'
+            elif loss is not None and (drawdown is None or drawdown > loss):
+                halt = 'missing_equity_reference' if drawdown is None else 'session_drawdown'
+            self.audit.append(AuditEntry(
+                ts='', kind='fill', dry_run=False, broker=accepted['broker'],
+                account_id=accepted['account_id'], intent_hash=accepted.get('intent_hash'),
+                extra={'idempotency_key': execution_key, 'fill_id': fill_id, 'price': price,
+                       'qty': quantity, 'quote': quote, 'deviation_pct': deviation,
+                       'drawdown_pct': drawdown, 'halt': halt},
+            ))
+            return True
 
     def propose_order(
         self,
@@ -73,6 +137,7 @@ class EnforcementCore:
         ref_price: float,
         stored_qty_by_account: dict[BrokerAccount, float] | None = None,
         force_reconcile: bool = False,
+        reconcile_reason: str | None = None,
     ) -> tuple[Proposal, GateDecision]:
         """Run the full safety pipeline, then mint a proposal token.
 
@@ -88,10 +153,8 @@ class EnforcementCore:
                 self.breaker.check(account.broker)
             kept, skipped = filter_eligible_accounts(normalized, provider)
             if not kept:
-                raise GateError(
-                    "no eligible accounts after settled-cash/PDT filtering; "
-                    "nothing to propose"
-                )
+                refusals = ', '.join(f'{broker}: {why.split(":")[0]}' for broker, _, why in skipped)
+                raise GateError(f'no eligible accounts after settled-cash/PDT filtering: {refusals}')
             filtered = OrderIntent(
                 ticker=normalized.ticker,
                 side=normalized.side,
@@ -100,7 +163,12 @@ class EnforcementCore:
                 price=normalized.price,
                 dry_run=normalized.dry_run,
             )
-            check_reconciliation(
+            if force_reconcile and (not reconcile_reason or not reconcile_reason.strip()
+                                    or len(normalized.targets) != 1 or normalized.dry_run
+                                    or normalized.side.value != 'buy' or not stored_qty_by_account
+                                    or kept[0] not in stored_qty_by_account or kept[0].account_id == 'primary'):
+                raise GateError('Reconciliation requires a measured, named single-account buy and review reason')
+            differences = check_reconciliation(
                 filtered,
                 provider,
                 stored_qty_by_account or {},
@@ -113,8 +181,23 @@ class EnforcementCore:
             estimated_per_leg = {target: unit_cost for target in filtered.targets}
             # Commit the reservation before the next writer checks headroom.
             with self.audit.serialized():
+                self._require_running()
                 check_daily_limit(estimated, self.audit, self.proposal_store.live_commitments())
-                self.audit.require_intact()
+                if filtered.side.value == 'buy':
+                    for target in kept:
+                        reserved = self.audit.reserved_cash(self.proposal_store.buy_commitments(target),
+                                                            getattr(provider, 'observed_since', None))
+                        if reserved and unit_cost + reserved > provider.get_settled_cash(*target.as_tuple()):
+                            raise GateError(f'{target.broker}: insufficient_settled_cash after outstanding buys')
+                if force_reconcile:
+                    if not differences:
+                        raise GateError('No divergence to reconcile')
+                    target, stored, observed = differences[0]
+                    self.audit.append(AuditEntry(
+                        ts='', kind='reconcile_override', dry_run=False, reason=reconcile_reason,
+                        broker=target.broker, account_id=target.account_id, intent_hash=intent_hash(filtered),
+                        extra={'ticker': filtered.ticker, 'stored': stored, 'observed': observed},
+                    ))
                 proposal = _propose_fanout(
                     intent=filtered,
                     estimated_usd_total=estimated,
@@ -190,6 +273,10 @@ class EnforcementCore:
         consumed: LegProposal | None = None
         if leg_token:
             with self.audit.serialized():
+                self._require_running()
+                # Old stored proposals also have to meet today's price policy.
+                if not normalized.dry_run:
+                    check_per_order_limit(estimate_usd(normalized, 0.0))
                 consumed = self.proposal_store.consume_leg(leg_token, intent_hash(normalized))
         try:
             self.breaker.check(leg.broker)
@@ -211,6 +298,7 @@ class EnforcementCore:
         result: str,
         reason: str | None = None,
         usd_amount: float | None = None,
+        missing_fill_details: bool = False,
     ) -> None:
         normalized = intent.normalized()
         # The breaker counts what brokers did; a dry-run leg contacted none,
@@ -220,23 +308,16 @@ class EnforcementCore:
                 self.breaker.record_success(leg.broker)
             else:
                 self.breaker.record_failure(leg.broker, reason or "unknown")
-        self.audit.append(
-            AuditEntry(
-                ts="",
-                kind="execute",
-                intent_hash=intent_hash(normalized),
-                token=token or None,
-                broker=leg.broker,
-                account_id=leg.account_id,
-                dry_run=normalized.dry_run,
-                result=result,
-                reason=reason,
-                extra={
-                    "ticker": normalized.ticker,
-                    "side": normalized.side.value,
-                    "qty": normalized.qty,
-                    "idempotency_key": idempotency_key_value,
-                    "usd_amount": usd_amount,
-                },
-            )
-        )
+        with self.audit.serialized():
+            halt = 'missing_fill_details' if missing_fill_details else None
+            if not normalized.dry_run and result == 'error':
+                _, streaks = self.audit.risk_state()
+                if streaks.get(leg.broker, 0) + 1 >= self.breaker.threshold:
+                    halt = 'consecutive_errors'
+            self.audit.append(AuditEntry(
+                ts='', kind='execute', intent_hash=intent_hash(normalized), token=token or None,
+                broker=leg.broker, account_id=leg.account_id, dry_run=normalized.dry_run,
+                result=result, reason=reason,
+                extra={'ticker': normalized.ticker, 'side': normalized.side.value, 'qty': normalized.qty,
+                       'idempotency_key': idempotency_key_value, 'usd_amount': usd_amount, 'halt': halt},
+            ))

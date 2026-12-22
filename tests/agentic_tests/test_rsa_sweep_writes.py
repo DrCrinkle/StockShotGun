@@ -55,6 +55,28 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
     return db_path, trade_id, router
 
 
+@pytest.mark.parametrize('stop', ['cycles', 'clock', 'spend'])
+def test_trade_loop_limit_survives_reentry(rsa_db_and_router, monkeypatch, stop):
+    from rsa_domain.service import RsaService
+    db, trade_id, router = rsa_db_and_router
+    if stop == 'cycles':
+        for _ in range(30):
+            assert asyncio.run(router.run_sweep(trade_id))['ok']
+    elif stop == 'clock':
+        import time
+        assert asyncio.run(router.run_sweep(trade_id))['ok']
+        future = time.time() + 720 * 3600
+        monkeypatch.setattr(time, 'time', lambda: future)
+    else:
+        monkeypatch.setenv('SSG_MAX_DAILY_USD', '80')
+        assert asyncio.run(router.sell_arrived(trade_id, price=10))['ok']
+    for result in (asyncio.run(router.run_sweep(trade_id)),
+                   asyncio.run(router.sell_arrived(trade_id, price=1))):
+        assert not result['ok'] and result['reason'] == 'loop_limit'
+    RsaService(str(db)).reset_loop(trade_id, 'operator reviewed')
+    assert asyncio.run(router.run_sweep(trade_id))['ok']
+
+
 def test_run_sweep_dry_run_does_not_write_sweep_state(
     rsa_db_and_router: tuple[Path, int, ExecutionEngine]
 ):

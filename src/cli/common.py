@@ -156,10 +156,19 @@ async def submit(
     The CLI stops at the first execute-time rejection and fails the command;
     a gate refusal at propose time fails it before anything executes.
     """
+    from dataclasses import replace
+    from functools import partial
+    from execution.engine import ExecutionEngine
+    from orders.rsa_reader import ledger_quantities
+
+    engine = brokerage.engine
+    if isinstance(engine, ExecutionEngine):
+        # Keep --db-path local to this invocation, not the process singleton.
+        engine = replace(engine, ledger_lookup=partial(ledger_quantities, store_path))
     try:
         submission = await submit_orders(
             orders,
-            engine=brokerage.engine,
+            engine=engine,
             init_sessions=brokerage.init_sessions,
             store_path=store_path,
             dry_run=is_rehearsal(context),

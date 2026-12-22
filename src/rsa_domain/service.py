@@ -246,7 +246,68 @@ class SignalScan:
         return "; ".join(f"{source}: {message}" for source, message in self.errors.items())
 
 
+class LoopLimit(RuntimeError):
+    """A per-trade router workflow needs human review before it can continue."""
+
+
 class RsaService:
+    def loop_step(self, trade_id: int, *, generation: int | None = None, cents: int = 0) -> int:
+        """Claim a cycle or charge that cycle's sell batch before external I/O.
+
+        Generations prevent a stale sweep from spending a newly reset budget.
+        Never automatically reimburse a proposal with an uncertain outcome.
+        """
+        import time
+        from decimal import Decimal
+        from enforcement.safety_settings import max_daily_usd
+
+        cap = int(Decimal(str(max_daily_usd())) * 100)
+        with self._ledger() as ledger, ledger.conn as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not ledger.get_trade(trade_id):
+                raise LookupError('trade not found')
+            now = time.time()
+            db.execute('INSERT INTO rsa_loops(trade_id, started, cycles, spent_cents, cap_cents) '
+                       'VALUES (?, ?, 0, 0, ?) ON CONFLICT DO NOTHING', (trade_id, now, cap))
+            row = db.execute('SELECT * FROM rsa_loops WHERE trade_id=?', (trade_id,)).fetchone()
+            if generation is not None and generation != row['generation']:
+                raise LoopLimit('loop replaced while reading holdings')
+            cap = min(row['cap_cents'], cap)
+            stop = row['stopped']
+            if not stop:
+                if not 0 <= now - row['started'] < 720 * 3600:
+                    stop = 'elapsed time'
+                elif generation is None and row['cycles'] >= 30:
+                    stop = 'cycle count'
+                elif cents < 0 or row['spent_cents'] >= cap or row['spent_cents'] + cents > cap:
+                    stop = 'cumulative spend'
+            if stop:
+                db.execute('UPDATE rsa_loops SET stopped=? WHERE trade_id=?', (stop, trade_id))
+            else:
+                db.execute('UPDATE rsa_loops SET cycles=cycles+?, spent_cents=spent_cents+?, cap_cents=? '
+                           'WHERE trade_id=?', (int(generation is None), cents, cap, trade_id))
+        if stop:
+            raise LoopLimit(f'{stop} limit reached; operator review required')
+        return int(row['generation'])
+
+    def reset_loop(self, trade_id: int, reason: str) -> None:
+        import time
+        from decimal import Decimal
+        from enforcement.safety_settings import max_daily_usd
+
+        if not reason.strip():
+            raise ValueError('review reason required')
+        with self._ledger() as ledger, ledger.conn as db:
+            db.execute('BEGIN IMMEDIATE')
+            now = time.time()
+            recorded = db.execute('INSERT INTO rsa_loop_reviews SELECT trade_id, generation, ?, ? '
+                                  'FROM rsa_loops WHERE trade_id=?', (now, reason.strip(), trade_id))
+            if not recorded.rowcount:
+                raise ValueError('unknown loop')
+            db.execute('UPDATE rsa_loops SET generation=generation+1, started=?, cycles=0, spent_cents=0, '
+                       'cap_cents=?, stopped=NULL WHERE trade_id=?',
+                       (now, int(Decimal(str(max_daily_usd())) * 100), trade_id))
+
     def __init__(self, store_path: str) -> None:
         self.store_path = store_path
 

@@ -21,6 +21,7 @@ from orders.rsa_reader import ledger_reader
 from rsa_domain.service import (
     EdgarFetch,
     InvalidSplitRatio,
+    LoopLimit,
     RsaService,
     SignalScan,
     SignalSource,
@@ -96,20 +97,27 @@ class RsaTools:
         elapsed. `symbol` is where the shares were seen: the ticker, or its
         temporary `{ticker}D` symbol during reorganisation.
         """
-        return await self._sweep(trade_id, self.read_holdings, dry_run=dry_run)
+        result = await self._sweep(trade_id, self.read_holdings, dry_run=dry_run)
+        result.pop('_generation', None)
+        return result
 
     async def _sweep(
         self, trade_id: int, read_holdings: Any, *, dry_run: bool
     ) -> dict[str, Any]:
         today = date.today()
         try:
-            sweep = await self._rsa().sweep_trade(
+            service = self._rsa()
+            generation = service.loop_step(trade_id)
+            sweep = await service.sweep_trade(
                 trade_id,
                 read_holdings,
                 today=today,
                 now=datetime.now(),
                 persist=not dry_run,
             )
+            service.loop_step(trade_id, generation=generation)
+        except LoopLimit as exc:
+            return {'ok': False, 'trade_id': trade_id, 'reason': 'loop_limit', 'detail': str(exc)}
         except LookupError:
             return {"ok": False, "reason": "trade_not_found", "trade_id": trade_id}
         except InvalidSplitRatio as e:
@@ -139,6 +147,7 @@ class RsaTools:
         return {
             "ok": True,
             "trade_id": trade_id,
+            '_generation': generation,
             "ticker": sweep.trade.ticker,
             "split_ratio": sweep.trade.split_ratio,
             "expected_split_date": sweep.trade.expected_split_date,
@@ -329,8 +338,8 @@ class RsaTools:
         (`execution.sell_plan`). Each leg's quantity is the observed
         post-split quantity, and one proposal is minted per quantity. A
         position that cannot be sold safely is listed in `not_proposed`.
-        The price arg, if supplied, applies to every leg; otherwise the
-        proposal is a market-order-shaped intent.
+        The required positive limit applies to every proposed leg. Unpriced
+        candidates are refused rather than sent as live market orders.
         """
         # The sweep's own holdings reads, kept so a blind broker's per-account
         # quantities are known without reading it a second time.
@@ -373,6 +382,23 @@ class RsaTools:
             },
             self.engine.account_scoped,
         )
+
+        if plan.groups:
+            import math
+            from decimal import Decimal, ROUND_CEILING
+            if price is None or not math.isfinite(price) or price <= 0:
+                return {'ok': False, 'reason': 'limit_price_required', 'trade_id': trade_id}
+            notional = sum((
+                Decimal(str(qty)) * Decimal(str(price)) * (
+                    len(ids) if self.engine.account_scoped(name) else len(reads[(name, ticker)])
+                )
+                for qty, group in plan.groups.items() for name, ids in group.items()
+            ), Decimal(0))
+            try:
+                self._rsa().loop_step(trade_id, generation=sweep_result['_generation'],
+                                      cents=int((notional * 100).to_integral_value(rounding=ROUND_CEILING)))
+            except LoopLimit as exc:
+                return {'ok': False, 'trade_id': trade_id, 'reason': 'loop_limit', 'detail': str(exc)}
 
         proposals: list[dict[str, Any]] = []
         for qty, accounts in plan.groups.items():

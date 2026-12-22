@@ -45,6 +45,7 @@ def _run(tmp_path, db, engine, *, broker=None, recap="no signals here", configur
         db_path=db,
         today_mmdd=None,
         default_qty=1,
+        order_limit=['buy:TSLA=1', 'buy:KAPA=1', 'sell:KAPA=1'],
         broker=list(broker) if broker else None,
     )
     context = SimpleNamespace(
@@ -292,6 +293,21 @@ def test_a_narrower_broker_selection_neither_resends_nor_closes(tmp_path):
     assert narrower.calls_to("propose_order") == []
     assert _statuses(db, "buy_signals") == {1: "pending"}
     assert any("Tradier" in line and "TSLA" in line for line in data["messages"])
+
+
+def test_a_cash_skip_is_not_closed_by_a_sibling_placement(tmp_path):
+    db = str(tmp_path / 's.db')
+    _seed_buy(db)
+    proposal = {'proposal_id': 'p1', 'accounts_by_broker': {'TastyTrade': ['A']},
+                'skipped_brokers': [{'broker': 'TastyTrade', 'account_id': 'B',
+                                     'reason': 'insufficient_settled_cash:1<10'}]}
+    first = FakeEngine(proposals=[proposal])
+    _, data = _run(tmp_path, db, first, broker=('TastyTrade',))
+    assert not data['executed_buy_signals']
+    assert any('insufficient_settled_cash' in line for line in data['messages'])
+    second = FakeEngine()
+    _run(tmp_path, db, second, broker=('TastyTrade',))
+    assert _proposed(second) == [('buy', 1, ['TastyTrade'], {'TastyTrade': ['B']})]
 
 
 def test_a_buy_at_a_scoped_broker_is_retried_only_in_the_account_that_failed(tmp_path):
@@ -902,8 +918,10 @@ def _estate_with_unloadable_public(tmp_path, holdings=None):
         list_accounts_fn=accounts,
         account_scoped=True,
     )
+    from execution.engine import PermissiveAccountStatusProvider
     engine = ExecutionEngine.from_brokers(
         {"Robinhood": robinhood, "Public": BrokerUnavailable("Public", _UNLOADABLE)},
+        provider=PermissiveAccountStatusProvider(),
         core=make_core(tmp_path),
     )
     return engine, placed

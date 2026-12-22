@@ -7,6 +7,16 @@ recorded under BLIND_ACCOUNT_ID.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ConfirmedFills:
+    """Broker evidence returned with placement. Each tuple is ID, shares, price."""
+
+    fills: tuple[tuple[str, float, float], ...]
+
+
 BLIND_ACCOUNT_ID = "primary"
 
 

@@ -53,7 +53,7 @@ relative to its own tier, never relative to the fastest broker.
 For every leg classified `share_arrived`:
 
 ```
-sell_arrived(trade_id=<id>, price=<optional limit price>)
+sell_arrived(trade_id=<id>, price=<approved positive limit price>)
 ```
 
 This internally re-sweeps (dry-run) and proposes a sell for the arrived legs it can sell
@@ -88,12 +88,12 @@ arrived positions the tool would not sell, and none of them is retried or worked
 - `blind_broker_accounts_hold_different_quantities` — an account-blind broker whose
   accounts hold different quantities, so no single order size is right for all of them.
 - `blind_position_at_account_scoped_broker` — a position recorded under the blind
-  placeholder at a broker that can target one account (Robinhood, Fennel); no account is
+  placeholder at a broker that can target one account (Robinhood, Fennel, TastyTrade); no account is
   named to sell from.
 
-Report each with its reason and leave the decision to the operator. The account-blind
-brokers are the other eleven (everyone except Robinhood and Fennel), and Fidelity is one
-of them.
+Report each with its reason and leave the decision to the operator. Live proposals
+require a named account (Robinhood, Fennel or TastyTrade). Blind destinations are
+excluded even when holdings happen to match. `loop_limit` requires operator review.
 
 A leg that does reach `execute_order` addressed to a real account on an account-blind
 broker still fails with `reason="account_scoped_dispatch_unsupported"`; `sell_arrived`

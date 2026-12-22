@@ -158,6 +158,12 @@ def _record_outcome(run: _SourceRun, outcome: OrderOutcome, scoped: Scoped) -> l
                 run.done_now.add(broker)
         elif expected <= placed | run.targets.placed_accounts.get(broker, set()):
             run.done_now.add(broker)
+    for skip in outcome.account_skips:
+        broker = skip['broker']
+        if broker in run.sent and scoped(broker):
+            # A skipped sibling did not place. Keep the exact account owed.
+            run.done_now.discard(broker)
+            states.append((broker, str(skip['account_id']), 'failed', str(skip['reason']).split(':')[0]))
     states.extend((broker, "", "done", None) for broker in sorted(run.done_now))
     return states
 
@@ -374,6 +380,20 @@ async def _automate(
     context: Any,
     brokerage: Brokerage | None,
 ) -> tuple[ExitCode, dict[str, Any]]:
+    import math
+    from dataclasses import replace
+    limits: dict[tuple[str, str], float] = {}
+    for value in getattr(args, 'order_limit', None) or []:
+        try:
+            action, pair = value.split(':', 1)
+            ticker, raw = pair.split('=', 1)
+            bound = float(raw)
+            key = (action, ticker.strip().upper())
+            if action not in ('buy', 'sell') or not key[1] or key in limits or not math.isfinite(bound) or bound <= 0:
+                raise ValueError
+            limits[key] = bound
+        except ValueError as exc:
+            raise CliRuntimeError('Expected a unique --order-limit buy:XYZ=5 or sell:XYZ=5', ExitCode.INVALID_ARGS) from exc
     today_mmdd = today_date.strftime("%m/%d")
     _, ingestion = rsa.ingest_recap(recap_text, now)
     available = registry.enabled_names()
@@ -482,7 +502,7 @@ async def _automate(
                 rsa.set_target_states(
                     kind, source_id, [(b, "", "done", None) for b in sorted(run.done_now)], now
                 )
-            orders.extend(planned)
+            orders.extend(replace(o, price=limits.get((o.action, o.ticker))) for o in planned)
             order_runs.extend(run for _ in planned)
             close(run)
 

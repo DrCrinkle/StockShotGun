@@ -111,15 +111,12 @@ signals explicitly approved.
 ## Step 7 — Stage, then execute
 
 ```
-propose_order(ticker=<ticker>, qty=1, side="buy", brokers=<the enabled_brokers list, or None when it is `all`>, dry_run=false)
+propose_order(ticker=<ticker>, qty=1, side="buy", price=<approved positive limit>, brokers=<enabled names or None>, dry_run=false)
 ```
 
-Present `estimated_usd`, `leg_count`, and `skipped_brokers` with reasons (a broker whose
-account discovery failed, reason `account_discovery_failed`; the settled-cash and PDT
-skips exist in the code but cannot occur today, see SKILL.md Gotchas). A tripped circuit
-breaker is not a skip: it rejects the whole proposal (`GateError`). An `estimated_usd` of
-`0.0` on this unpriced order is the limit gate having nothing to measure (SKILL.md
-Gotchas). This is informational, not a commitment.
+Present `estimated_usd`, `leg_count` and every `skipped_brokers` reason, including
+unavailable account data and eligibility failures. If the limit is missing or a gate
+refuses the plan, stop. Approval of one proposal never authorizes a different one.
 
 **A second explicit "yes" is required before executing.** Staging and executing are two
 separate gates; do not execute on the strength of the Step 6 approval.

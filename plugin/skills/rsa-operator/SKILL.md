@@ -37,9 +37,8 @@ The application is hands and ledger. This skill is the brain.
 - **The code enforces**: dollar limits, the corporate-action freeze list, pre-buy
   reconciliation, the circuit breaker, confirmation-token TTL and intent binding,
   per-leg idempotency, and the tamper-evident audit log. Those gates run in
-  `src/enforcement/` on every path and cannot be talked out of a rejection. Two of them
-  have less to act on than their names suggest today, the dollar caps (for an unpriced
-  order) and reconciliation: see the Gotchas below.
+  `src/enforcement/` on every order path. Live proposals require a limit price.
+  Missing eligibility data is a refusal, not an invitation to relax a check.
 
 Never reimplement an enforcement gate in prose, and never work around one. A gate
 rejection is a stop, not an obstacle.
@@ -99,16 +98,10 @@ working around it.
   - `execution["dry_run"]` is true, or `execution["results"]` has zero `ok=True` legs:
     refuses, writes nothing, no `trade_id`. Safety feature. Don't call it at all in
     these cases.
-  - **Duplicate guard**: the call matches an already-recorded OPEN trade (same
-    ticker + ratio + legs). Refuses with `ok:false` but **includes the existing
-    `trade_id`**. This is the exact path hit when retrying after a timeout, and the
-    trade IS already tracked. Treat as success: use that `trade_id` and proceed to
-    dismiss. Do NOT alarm, do NOT insert a row by hand — that creates a duplicate in
-    the live trading database. **One exception to check first:** nothing in the code marks
-    a trade sold (`sold_at` is never written), so every trade stays "open". A genuine
-    re-buy of the same play, with the same ticker, ratio and legs, after the earlier
-    trade was sold gets the same refusal and the OLD `trade_id`, so for a buy that is not
-    a retry the returned `trade_id` is the earlier trade's and the new buy is untracked.
+  - **Duplicate guard**: the same original execution key returns the existing `trade_id`
+    even after a sale. Different keyed buys may have identical holdings. Old unkeyed rows
+    still use open position matching. Verify identity before treating a refusal as a retry;
+    if uncertain, reconcile rather than inserting a second record or dismissing the signal.
   - **Ticker mismatch or other unexpected refusal**: `ok:false` with NO `trade_id`.
     This is the genuine untracked-live-buy problem. Surface it loudly.
 - **NULL `effective_date` is dangerous, not benign.** A calendar signal with no
@@ -118,27 +111,19 @@ working around it.
 - **`dry_run=true` is a full-pipeline rehearsal, not a no-op.** Gates run for real and
   proposals mint for real; nothing places at a broker. Never call `record_rsa_trade`
   from a rehearsal, and never narrate a rehearsal as if it were a trade.
-- **The account-scoped dispatch guard fails real account ids on account-blind brokers.**
-  11 of 13 broker trade functions are account-blind (`account_scoped=False`); only
-  Robinhood and Fennel accept a real `account_id`. A leg addressed to a non-`"primary"`
-  account id on any other broker is refused with
-  `reason="account_scoped_dispatch_unsupported"`. Surface it, don't retry with a
-  different account id, and don't treat it as transient. `sell_arrived` does not produce
-  such legs: for a blind broker it proposes one blind leg or lists the positions under
-  `not_proposed` (see `references/sweep.md`).
-- **A priced order is dollar-capped; an unpriced one is not.** The limit gate estimates an
-  order at `qty × price`, and an order with no `price` (a market order, which is how this
-  skill's `propose_order` calls are written) is estimated at $0, so it counts toward
-  neither the per-order nor the per-day cap. A `$0.00` `estimated_usd` means the caps had
-  nothing to measure, not that the order is free.
+- **Live proposals need a positive limit and bounded destinations.** Only Robinhood,
+  Fennel and TastyTrade support named legs. The live engine excludes blind destinations.
+  Do not alter a rejected plan, substitute a different account or retry without review.
+- **Loop limits persist.** Each router sweep or sell-plan attempt uses one cycle per trade.
+  Stop on `loop_limit`: 30 cycles, 720 elapsed hours or the cumulative spend budget.
+  Only a local operator can authorize a fresh generation.
 - **A failed leg is not always proof nothing was placed.** A leg counts as placed only
   when the broker's trade function returns `True`, but most brokers catch an exception
   raised while placing and report the account as not placed, and Chase and Wells Fargo
   still return `False` for some outcomes after the order was submitted.
-- **Pre-buy reconciliation and the settled-cash / PDT filters do not fire today.** The
-  engine supplies the reconciliation gate no stored quantity, and the production account
-  provider reports ample cash and no day trades, so a proposal clearing them is no
-  evidence of either.
+- **Eligibility is per account.** Only TastyTrade currently supplies cash-account data,
+  positions and a day-trade count. Treat missing data as a refusal, not spare capacity.
+  Disclose every exclusion. Reconciliation exceptions are local operator decisions only.
 - **Approved is not executed.** Every `execute_order` call needs its own fresh explicit
   "yes" in the current session. An earlier approval, even for the same ticker, does not
   carry forward. A proposal whose TTL expired means re-proposing, not reusing the token.
@@ -164,7 +149,7 @@ User: "rsa review"
 ```
 User: "sweep the KAPA trade, check for arrived shares"
 → run_sweep(trade_id, dry_run=false)
-→ sell_arrived(trade_id) for share_arrived legs → proposal shown → "yes" → execute_order
+→ sell_arrived(trade_id, price=<approved limit>) → proposal shown → "yes" → execute_order(dry_run=false)
 → summary per broker against its own clearing-tier expectations
 ```
 

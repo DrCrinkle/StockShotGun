@@ -64,6 +64,45 @@ def fake_router(core: EnforcementCore) -> tuple[ExecutionEngine, list[Any]]:
     return router, log
 
 
+def test_fastmcp_admission_defaults_expiry_and_caps(fake_router, monkeypatch):
+    import time
+    import json
+    from agentic._subprocess import _extract_dict
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    router, calls = fake_router
+    app = build_router_fastmcp_server(router)
+    order = dict(ticker='TEST', qty=1, price=501, side='buy', brokers=['FakeA'])
+    monkeypatch.setenv('SSG_MAX_ORDER_USD', '500')
+
+    async def holdings(ticker=None):
+        return {'account': [{'symbol': 'TEST', 'quantity': 1, 'access_token': 'redaction-fixture'}]}
+
+    from dataclasses import replace
+    port = router.broker_servers['FakeA']
+    monkeypatch.setattr(port, 'broker', replace(port.broker, holdings_fn=holdings))
+
+    async def exercise():
+        with pytest.raises(ToolError, match='per-order'):
+            await app.call_tool('propose_order', dict(order, dry_run=False))
+        order['price'] = 5
+        with pytest.raises(ToolError, match='unknown broker'):
+            await app.call_tool('propose_order', dict(order, brokers=['all'], dry_run=False))
+        data = _extract_dict(await app.call_tool('get_holdings', {'brokers': ['FakeA']}))
+        assert 'redaction-fixture' not in json.dumps(data) and data['brokers'][0]['ok']
+        assert _extract_dict(await app.call_tool('place_order', order))['dry_run'] is True
+        plan = _extract_dict(await app.call_tool('propose_order', dict(order, dry_run=False)))
+        args = {'proposal_id': plan['proposal_id']}
+        omitted = _extract_dict(await app.call_tool('execute_order', args))
+        assert omitted.get('reason') == 'dry_run_mismatch'
+        monkeypatch.setattr(time, 'time', lambda: plan['valid_until_ts'] + 1)
+        expired = _extract_dict(await app.call_tool('execute_order', dict(args, dry_run=False)))
+        assert expired['results'][0]['reason'] == 'token_expired'
+
+    asyncio.run(exercise())
+    assert calls == []
+
+
 def test_router_lists_all_brokers(fake_router):
     router, _ = fake_router
     out = asyncio.run(router.list_brokers())

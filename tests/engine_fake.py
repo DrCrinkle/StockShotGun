@@ -131,7 +131,7 @@ class FakeEngine:
         self,
         *,
         proposal_id: str,
-        dry_run: bool = False,
+        dry_run: bool = True,
     ) -> ExecutionResult:
         self.calls.append(
             ("execute_order", {"proposal_id": proposal_id, "dry_run": dry_run})

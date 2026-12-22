@@ -59,6 +59,32 @@ def _trades(store_path):
     return RsaService(store_path).status().trades
 
 
+def test_overlapping_sweeps_report_account_total_not_lot_quantity(tmp_path):
+    from orders.rsa_reader import ledger_quantities
+    from enforcement import BrokerAccount, GateError
+    from rsa_domain.ledger import RsaStore
+    from rsa_domain.sweep import SweepStatus
+    from enforcement.account_checks import check_reconciliation
+    from enforcement.types import OrderIntent, OrderSide
+    from enforcement.account_checks import AccountSnapshot
+    import pytest
+
+    path = str(tmp_path / 'ledger.db')
+    store = RsaStore(path)
+    target = BrokerAccount('TastyTrade', 'A')
+    for _ in range(2):
+        store.record_trade('XYZ', '1:10', [('TastyTrade', 'A', 1)], now=datetime(2026, 1, 1))
+    for pid in (1, 2):
+        store.record_sweep(pid, SweepStatus.PROCESSING, 2, 1, '2026-01-02T01:00:00')
+    store.close()
+    recorded = ledger_quantities(path, 'XYZ', (target,))
+    assert recorded == {target: 2}
+    intent = OrderIntent('XYZ', OrderSide.BUY, 1, (target,), price=5)
+    assert not check_reconciliation(intent, AccountSnapshot('XYZ', {target: (100, 0, 2)}), recorded)
+    with pytest.raises(GateError, match='diverge'):
+        check_reconciliation(intent, AccountSnapshot('XYZ', {target: (100, 0, 4)}), recorded)
+
+
 def test_a_placed_buy_writes_the_ledger(tmp_path):
     db = str(tmp_path / "automation.sqlite3")
     messages = _record(db, _outcome())

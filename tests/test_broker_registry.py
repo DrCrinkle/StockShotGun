@@ -55,6 +55,45 @@ def test_every_spec_resolves_to_callables():
             assert callable(registry.resolve_setup(spec.name)), spec.name
 
 
+def test_list_brokers_reports_capabilities_even_when_unavailable(tmp_path, monkeypatch):
+    """Local health is separate from account readiness and static capabilities."""
+    import asyncio
+
+    from execution.engine import ExecutionEngine
+    from harness import break_broker_modules, make_core
+
+    async def failed_probe():
+        raise RuntimeError("probe unavailable")
+
+    break_broker_modules(monkeypatch, "Tradier")
+    core = make_core(tmp_path, threshold=1)
+    core.breaker.record_failure("Robinhood", "offline")
+    router = ExecutionEngine.from_all_brokers(core=core)
+    monkeypatch.setattr(router.broker_servers["Fennel"], "health_check", failed_probe)
+    result = asyncio.run(router.list_brokers())
+    rows = {row["broker"]: row for row in result["brokers"]}
+    assert list(rows) == registry.enabled_names()
+    assert result["count"] == len(rows)
+    for name, row in rows.items():
+        assert row["health"] in {"available", "breaker_open", "unavailable"}, name
+        assert row["ok"] is (row["health"] == "available"), name
+        assert row["auth_method"] and row["auth_method"] != "unknown", name
+        for flag in ("requires_mfa", "supports_fractional", "supports_pre_market"):
+            assert row[flag] is None or isinstance(row[flag], bool), (name, flag)
+    assert rows["Fennel"]["health"] == "unavailable"
+    assert rows["Fennel"]["auth_method"] == "personal_access_token"
+    assert rows["Tradier"]["health"] == "unavailable"
+    assert rows["Tradier"]["auth_method"] == "api_token"
+    assert rows["Tradier"]["supports_pre_market"] is None
+    assert rows["Robinhood"]["health"] == "breaker_open"
+    assert rows["Robinhood"]["requires_mfa"] is True
+    assert rows["TastyTrade"]["health"] == "available"
+    assert rows["TastyTrade"]["auth_method"] == "oauth2"
+    assert rows["TastyTrade"]["supports_fractional"] is True
+    assert rows["Webull"]["supports_pre_market"] is True
+    assert rows["Webull"]["supports_fractional"] is None
+
+
 def test_validate_presence_matches_spec():
     """resolve_validate returns None exactly when the spec declares no validate."""
     for spec in registry.all_specs():

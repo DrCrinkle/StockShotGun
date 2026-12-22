@@ -18,6 +18,36 @@ import os
 from agentic._subprocess import SubprocessBrokerProxy
 
 
+def test_mcp_network_is_disabled_before_connect():
+    import socket
+    import pytest
+    # Use only loopback and no listener. The guard must reject before any I/O.
+    with socket.socket() as sock, pytest.raises(RuntimeError, match='offline MCP'):
+        sock.connect(('127.0.0.1', 0))
+
+
+def test_router_stdio_lists_every_enabled_broker(tmp_path):
+    import sys
+    from brokers.registry import enabled_names
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    async def check():
+        params = StdioServerParameters(command=sys.executable, args=['-m', 'agentic.router'], env={
+            'PYTHONPATH': 'src', 'PYTHON_DOTENV_DISABLED': '1', 'HOME': str(tmp_path),
+            'SSG_STATE_DIR': str(tmp_path), 'SSG_MCP_LOG_DIR': str(tmp_path),
+            'SSG_DB_PATH': str(tmp_path / 'state.db'),
+        })
+        async with stdio_client(params) as (reader, writer):
+            async with ClientSession(reader, writer) as client:
+                await client.initialize()
+                reply = await client.call_tool('list_brokers', {})
+                assert not reply.isError and reply.structuredContent
+                assert [e['broker'] for e in reply.structuredContent['brokers']] == enabled_names()
+
+    asyncio.run(asyncio.wait_for(check(), 30))
+
+
 def test_subprocess_proxy_health_check():
     """`SubprocessBrokerProxy` spawns the broker MCP and returns its health dict."""
 

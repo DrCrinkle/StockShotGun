@@ -165,6 +165,8 @@ def _trade_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _automate_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument('--order-limit', action='append', metavar='SIDE:TICKER=PRICE',
+                         help='Limit price per side and ticker (repeat for every live order)')
     parser.add_argument(
         "--recap-file",
         default="",
@@ -354,6 +356,8 @@ def reject_unhonored_account(args) -> None:
 async def run_cli(args, parser, context) -> tuple[ExitCode, dict[str, Any]]:
     command = COMMANDS.get(args.action)
     if args.from_file:
+        if getattr(args, 'force_reconcile', None) is not None:
+            raise_parser_error(parser, '--force-reconcile is not supported for batches', context)
         if command is not None and not command.accepts_from_file:
             raise_parser_error(
                 parser,
@@ -466,6 +470,9 @@ def build_parser():
             description=command.description,
         )
         command.add_args(sub)
+        if command.name == 'buy':
+            sub.add_argument('--force-reconcile', metavar='REASON',
+                             help='Interactive, one named account only: record an exception for measured drift')
         if command.honors_account:
             # Only on the commands that read it, never on the shared parent:
             # every other subcommand rejects it as an unrecognized argument.

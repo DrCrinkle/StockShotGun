@@ -77,8 +77,10 @@ class BrokerSpec:
     # sys.stdout: `(stream) -> restore`, where `restore()` puts the SDK's
     # previous stream back. The TUI routes it into its response panel.
     redirect_output: Optional[str] = None
-    requires_mfa: bool = False
-    supports_fractional: bool = False
+    # Adapter capabilities, not account permissions. None means unknown (or
+    # conditional on the login flow), not a documented lack of support.
+    requires_mfa: bool | None = None
+    supports_fractional: bool | None = None
     # One flag for the one fact (ADR 0007): this broker places per account.
     # True means three things at once, which is why they are not separate
     # flags: the trade fn accepts an `account_id: str` keyword and, given one,
@@ -101,6 +103,10 @@ class BrokerSpec:
     notes: str = ""
     # Opt in only when the adapter raises on every unknown post-submit outcome.
     definitive_refusal: bool = False
+    auth_method: str = "unknown"
+    supports_pre_market: bool | None = None
+    # Fresh cash, five-day trade count and symbol quantity for a named account.
+    account_snapshot: str | None = None
 
     @property
     def session_key(self) -> str:
@@ -135,6 +141,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.robinhood:get_robinhood_session",
         redirect_output="brokers.robinhood:redirect_output",
         rate_limit=5,  # conservative
+        auth_method="username_password",
         requires_mfa=True,
         # `robinTrade` takes `account_id`, places exactly one order for it and
         # refuses an id absent from the login; `get_robinhood_session` publishes
@@ -153,6 +160,8 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.tradier:tradierValidate",
         session_getter="brokers.tradier:get_tradier_session",
         rate_limit=2,  # 120 per minute
+        auth_method="api_token",
+        requires_mfa=False,
         notes="API-token auth",
     ),
     BrokerSpec(
@@ -163,12 +172,17 @@ _SPECS: tuple[BrokerSpec, ...] = (
             Credential("TASTY_REFRESH_TOKEN", "OAuth Refresh Token"),
         ),
         trade="brokers.tastytrade:tastyTrade",
+        account_scoped=True,
+        account_snapshot="brokers.tastytrade:tastyAccountSnapshot",
         holdings="brokers.tastytrade:tastyGetHoldings",
         validate="brokers.tastytrade:tastyValidate",
         setup="brokers.tastytrade_setup:setup_tastytrade",
         session_getter="brokers.tastytrade:get_tastytrade_session",
         rate_limit=10,
-        notes="Username/password",
+        auth_method="oauth2",
+        requires_mfa=False,  # The adapter uses a refresh token.
+        supports_fractional=True,
+        notes="OAuth 2.0 refresh token",
     ),
     BrokerSpec(
         name="Public",
@@ -180,7 +194,9 @@ _SPECS: tuple[BrokerSpec, ...] = (
         holdings="brokers.public:publicGetHoldings",
         session_getter="brokers.public:get_public_session",
         rate_limit=20,
-        notes="API-token auth",
+        auth_method="api_secret",
+        requires_mfa=False,
+        notes="API secret exchanged for an access token; sells restricted to regular hours",
     ),
     BrokerSpec(
         name="Firstrade",
@@ -194,6 +210,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.firstrade:firstradeValidate",
         session_getter="brokers.firstrade:get_firstrade_session",
         rate_limit=5,  # conservative
+        auth_method="username_password",
         requires_mfa=True,
         notes="Username/password + MFA",
     ),
@@ -206,6 +223,8 @@ _SPECS: tuple[BrokerSpec, ...] = (
         holdings="brokers.fennel:fennelGetHoldings",
         session_getter="brokers.fennel:get_fennel_session",
         rate_limit=10,
+        auth_method="personal_access_token",
+        requires_mfa=False,
         # `fennelTrade` takes an optional `account_id` and, when given one,
         # places exactly ONE order for that account, so each leg is one gated,
         # audited live order.
@@ -225,6 +244,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.schwab:schwabValidate",
         session_getter="brokers.schwab:get_schwab_session",
         rate_limit=5,  # conservative
+        auth_method="oauth2",
         notes="OAuth 2.0; token cached in tokens/",
     ),
     BrokerSpec(
@@ -238,6 +258,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         validate="brokers.bbae:bbaeValidate",
         session_getter="brokers.bbae:get_bbae_session",
         rate_limit=5,  # conservative
+        auth_method="username_password",
         notes="May require CAPTCHA/OTP",
     ),
     BrokerSpec(
@@ -253,7 +274,8 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.sofi:get_sofi_session",
         rate_limit=5,  # conservative
         authenticate="brokers.sofi:sofiAuthenticate",
-        notes="Username/password",
+        auth_method="browser_login",
+        notes="Username/password; optional TOTP",
     ),
     BrokerSpec(
         name="Webull",
@@ -274,7 +296,10 @@ _SPECS: tuple[BrokerSpec, ...] = (
         credential_alternatives=(("WEBULL_PROFILES",),),
         authenticate="brokers.webull:webullAuthenticate",
         health="brokers.webull:webullHealth",
-        notes="Official signed-key OpenAPI; needs a verified trade token",
+        auth_method="signed_key_and_trade_token",
+        requires_mfa=True,  # SMS when minting the trade token.
+        supports_pre_market=True,
+        notes="Verified trade token required; extended hours need a limit order and session ALL",
     ),
     BrokerSpec(
         name="WellsFargo",
@@ -287,6 +312,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.wellsfargo:get_wellsfargo_session",
         rate_limit=5,  # conservative
         authenticate="brokers.wellsfargo:wellsfargoAuthenticate",
+        auth_method="browser_login",
         notes="Browser automation via Zendriver",
     ),
     BrokerSpec(
@@ -300,6 +326,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         session_getter="brokers.chase:get_chase_session",
         rate_limit=5,  # conservative (browser automation)
         authenticate="brokers.chase:chaseAuthenticate",
+        auth_method="browser_login",
         notes="Browser automation",
     ),
     BrokerSpec(
@@ -316,6 +343,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         rate_limit=2,  # conservative: undocumented web endpoints
         authenticate="brokers.fidelity:fidelityAuthenticate",
         health="brokers.fidelity:fidelityHealth",
+        auth_method="browser_login",
         requires_mfa=True,  # login only, not per-order
         supports_fractional=True,  # metadata only; RSA buys 1 whole share
         # Deliberately False: Fidelity is a genuine multi-account broker at the
@@ -342,6 +370,18 @@ BROKERS: dict[str, BrokerSpec] = {spec.name: spec for spec in _SPECS}
 def get(name: str) -> Optional[BrokerSpec]:
     """Return the spec for ``name`` (display name), or ``None`` if unknown."""
     return BROKERS.get(name)
+
+
+def capabilities(broker: BrokerSpec | str) -> dict[str, Any]:
+    """Static, public metadata is available even when a broker failed to load."""
+    spec = get(broker) if isinstance(broker, str) else broker
+    return {
+        "auth_method": spec.auth_method if spec else "unknown",
+        "requires_mfa": spec.requires_mfa if spec else None,
+        "supports_fractional": spec.supports_fractional if spec else None,
+        "supports_pre_market": spec.supports_pre_market if spec else None,
+        "notes": spec.notes if spec else "",
+    }
 
 
 def all_specs() -> list[BrokerSpec]:
@@ -442,6 +482,13 @@ def _without_first_param(fn: Callable[..., Any]) -> Any:
 
     sig = inspect.signature(fn)
     return sig.replace(parameters=list(sig.parameters.values())[1:])
+
+
+def resolve_account_snapshot(name: str) -> Callable[..., Any] | None:
+    spec = get(name)
+    if spec is None or not spec.account_snapshot:
+        return None
+    return _broker_call(spec, spec.account_snapshot)
 
 
 def resolve_trade(name: str) -> TradeFn:

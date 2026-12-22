@@ -58,9 +58,30 @@ def circuit_cooldown_seconds() -> float:
     return _number("SSG_CIRCUIT_COOLDOWN_S", DEFAULT_COOLDOWN_SECONDS, integer=False, minimum=0)
 
 
+def proposal_ttl_seconds() -> float:
+    return _number('SSG_PROPOSAL_TTL_S', 300, integer=True, minimum=1)
+
+
+def reconciliation_epsilon() -> float:
+    return _number('SSG_RECONCILIATION_EPSILON', 0, integer=False, minimum=0)
+
+
+def trip_percentage(name: str) -> float | None:
+    if not os.getenv(name, '').strip():
+        return None
+    value = _number(name, 0, integer=False, minimum=0)
+    if value <= 0 or value > 100:
+        raise MalformedSafetySetting(f'{name} must be in (0, 100]')
+    return value
+
+
 def check_all() -> None:
     """Read every safety setting, raising on the first malformed one."""
     max_order_usd()
     max_daily_usd()
     circuit_threshold()
     circuit_cooldown_seconds()
+    proposal_ttl_seconds()
+    reconciliation_epsilon()
+    trip_percentage('SSG_MAX_FILL_DEVIATION_PCT')
+    trip_percentage('SSG_MAX_DRAWDOWN_PCT')

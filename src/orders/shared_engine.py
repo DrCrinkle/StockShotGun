@@ -14,13 +14,24 @@ _engine: ExecutionEngine | None = None
 _engine_lock = asyncio.Lock()
 
 
+def live_engine() -> ExecutionEngine:
+    """Production composition root shared by CLI, TUI and agent surfaces."""
+    import settings
+    from functools import partial
+    from orders.rsa_reader import ledger_quantities
+
+    engine = ExecutionEngine.from_all_brokers()
+    engine.ledger_lookup = partial(ledger_quantities, settings.store_path())
+    return engine
+
+
 async def get_engine() -> ExecutionEngine:
     """Built on first use, so a command that never trades or reads holdings
     never resolves a broker module."""
     global _engine
     async with _engine_lock:
         if _engine is None:
-            _engine = ExecutionEngine.from_all_brokers()
+            _engine = live_engine()
         return _engine
 
 

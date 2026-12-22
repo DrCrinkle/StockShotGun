@@ -91,6 +91,7 @@ def _automate(recap_file, db, engine, context=None, broker=("Public",), default_
         db_path=db,
         today_mmdd=None,
         default_qty=default_qty,
+        order_limit=['sell:KAPA=1'],
         broker=list(broker) if broker else None,
     )
     return asyncio.run(

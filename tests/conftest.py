@@ -1,9 +1,32 @@
 from __future__ import annotations
 
+import os
+import socket
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+# Set before test collection imports settings or starts a child process.
+os.environ['PYTHON_DOTENV_DISABLED'] = '1'
+
+
+@pytest.fixture(autouse=True)
+def _offline_mcp(request, monkeypatch, tmp_path):
+    if 'agentic_tests' not in request.path.parts:
+        return
+    for key in ('SSG_STATE_DIR', 'SSG_MCP_LOG_DIR'):
+        monkeypatch.setenv(key, str(tmp_path))
+
+    def guard(original):
+        def checked(sock, address, *args, **kwargs):
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                raise RuntimeError('offline MCP tests cannot connect to network addresses')
+            return original(sock, address, *args, **kwargs)
+        return checked
+
+    for method in ('connect', 'connect_ex'):
+        monkeypatch.setattr(socket.socket, method, guard(getattr(socket.socket, method)))
 
 
 @pytest.fixture(autouse=True)

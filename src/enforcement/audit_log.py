@@ -48,14 +48,48 @@ class AuditLog:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._locked = False
 
     @contextmanager
     def serialized(self) -> Iterator[None]:
         """Serialize admission and log writers across independent processes on this host."""
-        with self._lock, self.path.open('a', encoding='utf-8') as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            yield  # closing this descriptor releases the lock, including on error
+        with self._lock:
+            if self._locked:
+                yield
+                return
+            with self.path.open('a', encoding='utf-8') as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                self._locked = True
+                try:
+                    yield
+                finally:
+                    self._locked = False
+
+    def records(self) -> Iterator[dict[str, Any]]:
+        with self.path.open(encoding='utf-8') as stream:
+            for line in stream:
+                if line.strip():
+                    yield json.loads(line)
+
+    def risk_state(self) -> tuple[str | None, dict[str, int]]:
+        """Shared restart-safe state from the existing audit trail. Call under serialized()."""
+        halt = None
+        streaks: dict[str, int] = {}
+        for event in self.records():
+            if event['kind'] == 'operator_reset':
+                halt = None
+                streaks.clear()
+            if event.get('dry_run'):
+                continue
+            if event['kind'] == 'execute' and event.get('broker'):
+                broker = event['broker']
+                if event['result'] == 'error':
+                    streaks[broker] = streaks.get(broker, 0) + 1
+                elif event['result'] == 'ok':
+                    streaks[broker] = 0
+            halt = halt or event.get('extra', {}).get('halt')
+        return halt, streaks
 
     def _read_tail_hash(self) -> str:
         if not self.path.exists():
@@ -115,6 +149,23 @@ class AuditLog:
         ok, _, msg = self.verify()
         if not ok:
             raise AuditChainBroken(f"audit log tamper detected: {msg}")
+
+    def reserved_cash(self, pending: dict[str, float], observed_since: float | None = None) -> float:
+        """Outstanding offers and unconfirmed buys are absent from a settled balance."""
+        if not pending:
+            return 0.0
+        for event in self.records():
+            if event.get('kind') != 'execute' or event.get('dry_run'):
+                continue
+            if (observed_since is not None and event['result'] == 'ok' and event.get('token') in pending
+                    and datetime.fromisoformat(event['ts']).timestamp() >= observed_since):
+                from enforcement.errors import GateError
+                raise GateError('Account snapshot is stale after another placement; refresh before proposing')
+            if event['result'] == 'ok' or event.get('reason') in (
+                'broker_reported_failure', 'broker_login_failed', 'circuit_open'
+            ):
+                pending.pop(str(event.get('token')), None)
+        return sum(pending.values())
 
     def sum_executed_usd_today(self, pending: dict[str, float] | None = None) -> float:
         """Today's live executions plus any outstanding commitments, counted exactly once.

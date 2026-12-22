@@ -76,17 +76,19 @@ def test_a_proposal_executed_after_its_broker_failed_to_load_fails_that_leg(tmp_
         return {}
 
     core = make_core(tmp_path)
+    from execution.engine import PermissiveAccountStatusProvider
     loaded = ExecutionEngine.from_brokers(
-        {"Public": fake_broker("Public", trade_fn=trade, holdings_fn=holdings)}, core=core
+        {"Public": fake_broker("Public", trade_fn=trade, holdings_fn=holdings)}, core=core,
+        provider=PermissiveAccountStatusProvider(),
     )
     proposal = asyncio.run(
-        loaded.propose_order(ticker="KAPA", qty=1, side="buy", brokers=["Public"], dry_run=False)
+        loaded.propose_order(ticker="KAPA", qty=1, price=1, side="buy", brokers=["Public"], dry_run=False)
     )
 
     unloaded = ExecutionEngine.from_brokers(
         {"Public": BrokerUnavailable("Public", "ImportError: no SDK")}, core=core
     )
-    executed = asyncio.run(unloaded.execute_order(proposal_id=proposal["proposal_id"]))
+    executed = asyncio.run(unloaded.execute_order(proposal_id=proposal["proposal_id"], dry_run=False))
 
     (leg,) = executed.legs
     assert (leg.ok, leg.reason) == (False, "broker_unavailable")

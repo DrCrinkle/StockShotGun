@@ -5,7 +5,7 @@ project: StockShotGun
 effort: E3
 effort_source: classifier
 phase: climbing
-progress: 58/86
+progress: 83/86
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
 updated: 2026-12-21
@@ -94,75 +94,75 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 - [x] ISC-4: The router registers `place_order(ticker, qty, side, brokers?, price?, dry_run, proposal_id?)` for multi-broker orders.
 - [x] ISC-4.1: Each failed `BrokerPort` leg yields a structured failure without cancelling its siblings.
 - [x] ISC-5: `get_holdings(ticker?, brokers?)` returns per-account holdings for the selected brokers.
-- [ ] ISC-6: `list_brokers()` returns a complete capability record per enabled broker (health, authentication method, MFA, fractional support, pre-market support).
+- [x] ISC-6: `list_brokers()` returns a complete capability record per enabled broker (health, authentication method, MFA, fractional support, pre-market support).
 - [x] ISC-7: `get_rsa_trade(trade_id)` returns the requested trade with every recorded position.
 - [x] ISC-8: `run_sweep(trade_id, dry_run=True)` returns per-position classifications using the shared RSA service without persisting observations by default.
 - [x] ISC-9: `propose_order` returns a buy or sell plan identified by an expiring `proposal_id`.
 - [x] ISC-10: `execute_order(proposal_id)` dispatches only the stored plan via broker ports.
 - [x] ISC-10.1: The router-facing `place_at_broker` tool independently validates its account-specific confirmation before dispatch.
-- [ ] ISC-10.2: Each broker has isolated breaker history including consecutive errors with a last-error timestamp.
+- [x] ISC-10.2: Each broker has isolated breaker history including consecutive errors with a last-error timestamp.
 
 **Safety**
 - [x] ISC-11: Every live leg requires a confirmation issued by the shared proposal flow.
 - [x] ISC-12: The server rejects expired confirmations at consumption (default lifetime 300 seconds).
-- [ ] ISC-12.1: An environment setting configures proposal lifetime independently of code changes.
+- [x] ISC-12.1: An environment setting configures proposal lifetime independently of code changes.
 - [x] ISC-12.2: A second consumption of the same leg is refused.
-- [ ] ISC-13: The server enforces the per-order cap across all order types (default $500, `SSG_MAX_ORDER_USD`). Priced estimates alone are insufficient.
-- [ ] ISC-14: Aggregate commitments across all brokers stay within the daily cap (default $2,000, `SSG_MAX_DAILY_USD`), including unpriced orders.
+- [x] ISC-13: The server enforces the per-order cap across all order types (default $500, `SSG_MAX_ORDER_USD`). Priced estimates alone are insufficient.
+- [x] ISC-14: Aggregate commitments across all brokers stay within the daily cap (default $2,000, `SSG_MAX_DAILY_USD`), including unpriced orders.
 - [x] ISC-15: Omitting the mode on `place_order` selects rehearsal.
-- [ ] ISC-15.1: `execute_order` requires an explicit live mode rather than defaulting to live.
+- [x] ISC-15.1: `execute_order` requires an explicit live mode rather than defaulting to live.
 - [x] ISC-16: Anti: MCP responses, errors or log records contain broker credentials, session tokens, OAuth material or cookies.
 - [x] ISC-17: Anti: an MCP placement dispatches without a valid, unexpired, unused leg confirmation.
-- [ ] ISC-18: Anti: a literal `brokers=["all"]` expands to live targets. Omitted selection is distinct from the retired alias.
+- [x] ISC-18: Anti: a literal `brokers=["all"]` expands to live targets. Omitted selection is distinct from the retired alias.
 - [x] ISC-19: Anti: MCP tools run raw SQL or mutate persistence outside the broker, enforcement or RSA primitives.
 
 **RSA agent workflow**
 - [x] ISC-20: `docs/agentic/RSA_AGENT.md` walks through approved buy → record → wait → sweep → approved sale.
 - [x] ISC-21: The workflow distinguishes discretionary decisions from deterministic checks.
-- [ ] ISC-22: The workflow compares realized post-split shares × current price with pre-split cost basis within each broker's processing window.
+- [x] ISC-22: The workflow compares realized post-split shares × current price with pre-split cost basis within each broker's processing window.
 - [x] ISC-23: The workflow explains why a failed broker read leaves other sweep results usable.
-- [ ] ISC-24: The workflow accurately describes the current RSA persistence contract (execution identity, position writes, sweep history, replay prevention).
-- [ ] ISC-47: The workflow names iteration, total spend, wall-clock termination limits for one loop.
-- [ ] ISC-47.1: Hitting any loop limit stops subsequent actions until the principal intervenes.
+- [x] ISC-24: The workflow accurately describes the current RSA persistence contract (execution identity, position writes, sweep history, replay prevention).
+- [x] ISC-47: The workflow names iteration, total spend, wall-clock termination limits for one loop.
+- [x] ISC-47.1: Hitting any loop limit stops subsequent actions until the principal intervenes.
 
 **Migration path**
-- [ ] ISC-25: The supported CLI preserves the original buy command's observable behavior after migration.
-- [ ] ISC-26: Launching without arguments preserves the original interactive order flow.
+- [x] ISC-25: The supported CLI preserves the original buy command's observable behavior after migration.
+- [x] ISC-26: Launching without arguments preserves the original interactive order flow.
 - [x] ISC-27: The documented `python -m agentic.router` entry point starts in offline smoke mode.
-- [ ] ISC-27.1: A client can call `list_brokers` over the initialized router stdio transport.
+- [x] ISC-27.1: A client can call `list_brokers` over the initialized router stdio transport.
 - [x] ISC-28: README's Agentic mode explains the multi-broker advantage over Robinhood's single-broker MCP.
 - [x] ISC-29: ADR 0003 records why the router was chosen over direct coordination of separate broker servers.
 
 **Observability**
-- [ ] ISC-30: Each MCP invocation produces one complete structured event (tool name, redacted arguments, result summary, duration, mode).
+- [x] ISC-30: Each MCP invocation produces one complete structured event (tool name, redacted arguments, result summary, duration, mode).
 - [x] ISC-31: MCP events use one file per day under the configured log directory (`logs/` by default).
 - [x] ISC-32: The top-level `dry_run` field distinguishes explicit live versus simulated order calls.
 
 **Testing**
-- [ ] ISC-33: Mock-backed MCP integration tests exercise every required gate (limits, expiry, omitted-mode defaults, credential redaction).
+- [x] ISC-33: Mock-backed MCP integration tests exercise every required gate (limits, expiry, omitted-mode defaults, credential redaction).
 - [x] ISC-34: An automated test observes rejection of a confirmation after its deadline.
-- [ ] ISC-35: A test proves a $501 order at a $500 cap never reaches the adapter.
-- [ ] ISC-36: Anti: an MCP test contacts a live broker.
+- [x] ISC-35: A test proves a $501 order at a $500 cap never reaches the adapter.
+- [x] ISC-36: Anti: an MCP test contacts a live broker.
 
 **Experiential antecedent**
-- [ ] ISC-37: README's Agentic mode opens with a self-contained demo of at most 30 lines from install through server startup, broker listing, $50 TSLA multi-broker rehearsal.
-- [ ] ISC-38: A clean clone reaches the demo's successful rehearsal in under five minutes without unscripted steps.
+- [x] ISC-37: README's Agentic mode opens with a self-contained demo of at most 30 lines from install through server startup, broker listing, $50 TSLA multi-broker rehearsal.
+- [ ] ISC-38: A clean clone reaches the demo's successful rehearsal in under five minutes without unscripted steps. The exact timed replay was denied. Separate smoke results cannot establish duration.
 
 **Execution invariants**
 - [x] ISC-39: A per-leg confirmation cannot authorize an intent different from its normalized proposal (SHA-256 binding, deadline checked separately).
 - [x] ISC-40: Replaying an already-consumed proposal never repeats the placement for that leg.
 - [x] ISC-40.1: Live legs carry deterministic idempotency keys per confirmation, broker, account.
-- [ ] ISC-41: A buy is refused when real holdings differ from ledger quantities beyond the configured tolerance (default zero).
-- [ ] ISC-41.1: An explicit `--force-reconcile` exception leaves an audit event.
+- [x] ISC-41: A buy is refused when real holdings differ from ledger quantities beyond the configured tolerance (default zero).
+- [x] ISC-41.1: An explicit `--force-reconcile` exception leaves an audit event.
 - [x] ISC-42: A symbol on `SSG_FROZEN_TICKERS` receives an explicit freeze refusal.
-- [ ] ISC-43: Any configured trip condition halts all order tools until out-of-band CLI reset (consecutive errors, excessive fill deviation, session drawdown).
+- [x] ISC-43: Any configured trip condition halts all order tools until out-of-band CLI reset (consecutive errors, excessive fill deviation, session drawdown).
 - [x] ISC-43.1: The individual broker breaker opens at its configured error threshold (default three).
-- [ ] ISC-44: Buy planning excludes accounts with insufficient settled cash using real balances, reporting the skip.
-- [ ] ISC-44.1: Buy planning excludes accounts at the day-trade limit using real counts, reporting the skip.
-- [ ] ISC-45: Every proposal, execution or fill event is represented in the linked audit history.
+- [ ] ISC-44: Buy planning excludes accounts with insufficient settled cash using real balances, reporting the skip. Direct settlement evidence remains unverified.
+- [x] ISC-44.1: Buy planning excludes accounts at the day-trade limit using real counts, reporting the skip.
+- [ ] ISC-45: Every proposal, execution or fill event is represented in the linked audit history. Immediate TastyTrade fills are linked. Delayed fills require an operator report.
 - [x] ISC-45.1: The agent CLI `audit-verify` command distinguishes an intact history from a damaged one.
 - [x] ISC-46: All order surfaces reach the same per-leg gate before live adapter dispatch.
-- [ ] ISC-46.1: Anti: the build accepts an order path that omits the shared execution gate.
+- [x] ISC-46.1: Anti: the build accepts an order path that omits the shared execution gate.
 - [x] ISC-46.2: Fractional quantities retain the requested decimal representation at the broker order boundary (TastyTrade regression: 0.6).
 - [x] ISC-46.3: Fidelity recovery permits one bounded operator-approved headless push attempt per process followed by a single read retry.
 - [x] ISC-46.4: Failed Fidelity recovery raises `FidelityAuthRequired` rather than returning an empty portfolio.
@@ -171,7 +171,7 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 - [x] ISC-60: Public refuses sells outside its scheduled regular session before any order POST (09:30–16:00 New York, 13:00 on scheduled early closes).
 - [x] ISC-60.1: Public preflight keeps an out-of-session automated sell owed.
 - [x] ISC-60.2: Public's sell-session rule never blocks a buy.
-- [ ] ISC-60.3: The Public session rule leaves every other broker's behavior unchanged.
+- [x] ISC-60.3: The Public session rule leaves every other broker's behavior unchanged.
 - [x] ISC-61: The Public sell report flags attributable charges above $0.01 with `PUBLIC FEE CHARGED` (fee fields, withheld proceeds, separate debits).
 - [x] ISC-62: Anti: an unreadable or unattributable charge is reported as no fee.
 - [x] ISC-62.1: An error reading fees cannot reverse a placed sell.
@@ -288,6 +288,28 @@ Run from the repository root using the isolated harness below. Each command cove
 | ISC-68.1 | bash | Rehearsal | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k unexpired_live` | | | build | 1 |
 | ISC-69.1 | bash | Sold siblings | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_record_rsa_trade.py -k sold_sibling` | | | build | 1 |
 | ISC-70.1 | bash | Stale reads | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_rsa_store.py tests/test_rsa_service.py` | | | build | 1 |
+| ISC-6 | bash | Full broker metadata including unavailable ports | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_broker_registry.py -k reports_capabilities` | | | build | 1 |
+| ISC-10.2 | bash | Distinct broker streaks and timestamps | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k error_history` | | | build | 1 |
+| ISC-12.1 | bash | Configured lifetime and malformed values | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k ttl_configuration` | | | build | 1 |
+| ISC-13 | bash | No unbounded live proposal | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_propose_order_golden.py -k bounded_price` | | | build | 1 |
+| ISC-14 | bash | Aggregate live commitments | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k 'daily or reserve_the_same'` | | | build | 1 |
+| ISC-15.1 | bash | Missing mode cannot dispatch | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k fastmcp_admission` | | | build | 1 |
+| ISC-18 | bash | Retired alias refused via actual handler | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k fastmcp_admission` | | | build | 1 |
+| ISC-26 | bash | Interactive widget lifecycle with a fake engine | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_tui_session_shutdown.py` | | | build | 1 |
+| ISC-27.1 | bash | Initialized router client via stdio | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_subprocess.py -k router_stdio` | | | build | 1 |
+| ISC-30 | bash | All registered MCP handlers | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_telemetry.py -k every_registered_tool` | | | build | 1 |
+| ISC-33 | bash | Offline RPC boundary scenarios | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k fastmcp_admission` | | | build | 1 |
+| ISC-35 | bash | $501 fails before adapter at $500 cap | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k fastmcp_admission` | | | build | 1 |
+| ISC-36 | bash | Isolate all MCP tests including children in a Linux network namespace | exit 0 | `UV_OFFLINE=1 UV_NO_SYNC=1 bash scripts/verify.sh` | | | build | 1 |
+| ISC-41 | bash | Reconcile fresh holdings against durable account totals | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_rsa_ledger_capture.py tests/agentic_tests/test_propose_order_golden.py -k 'overlapping_sweeps or live_snapshot'` | | | build | 1 |
+| ISC-41.1 | bash | Single-target measured exception logged before admission | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/test_cli_command_flags.py -k 'reconciliation_requires or force'` | | | build | 1 |
+| ISC-43 | bash | Persistent global halt and human reset | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/agentic_tests/test_cli.py tests/test_tastytrade_order.py -k 'error_history or real_fill or operator_halt or immediate_fill or filled_without_detail'` | | | build | 1 |
+| ISC-44 | bash | Cash bound, concurrent reservations and stale snapshot rejection | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/agentic_tests/test_propose_order_golden.py tests/test_automate_targets.py -k 'snapshot or concurrent_plans or cash_skip'` | | | build | 1 |
+| ISC-44.1 | bash | Trade count threshold and missing counts | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_propose_order_golden.py -k live_snapshot` | | | build | 1 |
+| ISC-45 | bash | Confirmed partial and immediate fills linked once | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/test_tastytrade_order.py -k 'real_fill or immediate_fill or filled_without_detail'` | | | build | 1 |
+| ISC-46.1 | bash | Build-required placement route check with negative controls | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_execution_layering.py` | | | build | 1 |
+| ISC-47.1 | bash | Per-trade cycle, time and spend exhaustion holds on reentry | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_rsa_sweep_writes.py -k trade_loop_limit` | | | build | 1 |
+| ISC-60.3 | bash | Compare non-Public dispatches either side of session close | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k session_rule_does` | | | build | 1 |
 
 ## Harness
 
@@ -330,6 +352,13 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 | F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
 ## Decisions
+
+- **2026-12-22 · verification for ERR-20261222-035401-06bc.** Of 28 open at `6bc12fd`, 25 now have local evidence. The suite passed 1,188 tests with one dependency warning, including 178 MCP tests under network isolation and mypy on 188 files. The CLI rehearsal retained 10 TSLA across 13 mock destinations, the TUI drew and exited without submitting, and the initialized router returned all enabled names. The README demo uses two mock destinations at $25 each. The independent review's cash reservation, overlapping lot, late cash and missing fill cases were reproduced and corrected. The gate measures submitted commitments, not eventual execution proceeds.
+- **Remaining evidence:** ISC-38 needs the exact clean-checkout timing that the permission check refused. ISC-44 needs authoritative settled-cash semantics beyond the installed SDK's cash, pending cash, withdrawal and available-funds fields. ISC-45 needs complete delayed-fill coverage, not just immediate fills and confirmed operator reports. No live access was used. No command run here proves live settlement, ongoing drawdown monitoring or a broker fill feed.
+
+- **2026-12-21 · ERR-20261222-035401-06bc, integration review.** The only approved mismatch exception is one explicit account on an interactive CLI buy with a recorded reason and measured drift. It cannot replace account evidence, caps or a halt. The budget covers concurrent priced commitments, including account-level cash reservations. Same-account observations are totals, not additive lots. Confirmed immediate fills are distinct from placement. Configured controls halt when a fill lacks required reference data. Late fills need operator evidence. The clean-install timer was denied, so ISC-38 remains open.
+
+- **2026-12-21 · ERR-20261222-035401-06bc — close the 28 open requirements at 6bc12fd.** ISC-6, ISC-10.2, ISC-12.1, ISC-13, ISC-14, ISC-15.1, ISC-18, ISC-22, ISC-24, ISC-47, ISC-47.1, ISC-25, ISC-26, ISC-27.1, ISC-30, ISC-33, ISC-35, ISC-36, ISC-37, ISC-38, ISC-41, ISC-41.1, ISC-43, ISC-44, ISC-44.1, ISC-45, ISC-46.1, ISC-60.3. Approved fail-closed design: reject unbounded live orders, skip buys without verified data, preserve simulated rehearsals, make trip thresholds configurable. Existing Python modules and pytest only, offline. Unverified real-account fields must never be populated from test defaults. No real orders or credentialed acceptance. Preserve all existing guards. Reference: current README command shapes and docs/state-machines.md.
 
 - **2026-12-21 · refined: ERR-20261222-033520-7e6a, acceptance record after 9035898.** The 66 granularity findings came from bundled promises, obsolete tool labels, ranges used as IDs, missing checks and the duplicate ISC-47. Preserve every distinct ID. ISC-47 now names the documented limits, ISC-47.1 the actual stop. Separate expiry from single use, smoke from stdio, defaults by operation, per-broker trips from global suspension, audit verification from fill coverage, configuration from behavior, and fee observation from placement. Earlier inline evidence remains in `git show 9035898:ISA.md`. Keep the feature inventory as historical context; the flat criteria are the only current registry. No runtime or trading policy change in this revision.
 - **Evidence limits:** ADRs 0004–0007 supersede the package-per-broker layout, root main.py, router-level token argument and direct SDK dispatch. Current smoke mode does not exercise an initialized router client. Real balance, position and day-trade providers, market valuation, global stop, loop limits and fresh-install timing remain open. The earlier 9.4-second run reused an existing session. Public's observation window cannot prove the absence of delayed charges or unscheduled market closures. Historical production observations are not new live checks.

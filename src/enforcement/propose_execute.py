@@ -120,6 +120,15 @@ class ProposalStore:
                 self.conn.rollback()
                 raise
 
+    def buy_commitments(self, account: BrokerAccount) -> dict[str, float]:
+        with self._lock:
+            return dict(self.conn.execute(
+                'SELECT l.token, l.estimated_usd FROM leg_proposals l JOIN proposals p USING (proposal_id) '
+                "WHERE p.dry_run=0 AND p.side='buy' AND l.broker=? AND l.account_id=? "
+                'AND (l.consumed_at IS NOT NULL OR l.valid_until_ts>?)',
+                (account.broker, account.account_id, time.time()),
+            ))
+
     def live_commitments(self) -> dict[str, float]:
         """Unexpired offers plus dispatched legs, before subtracting known outcomes."""
         with self._lock:

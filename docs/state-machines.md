@@ -61,7 +61,7 @@ Each row is **from state / event and guard / next state and side effects**. Stor
 | Consumed | Successful audited execution / definite refusal or breaker refusal | Replace estimate with audited UTC-day amount / release. A missing or uncertain result stays reserved, not automatically timed out. |
 | History / intact | Append | Serialize tail read and line write across cooperating processes. Broken verification stops admission. The audit and proposal DB are not a single commit. |
 
-The budget is per **engine leg**. The current price-less reference is zero (the open policy in `ISA.md`); it is not a market quote, and a blind broker's downstream order count is not priced separately. Outstanding estimates are rebuilt from the shared proposals store and execution history. Keep those stores paired. The locking implementation requires Unix `flock` on the same log file. It does not coordinate independent machines or guarantee crash durability of remote orders.
+The budget is per **engine leg**. Live admission now rejects missing or nonpositive prices and excludes destinations where one leg could fan out inside the adapter. Rehearsal is not evidence of eligibility. The cap measures limit notional, not realized proceeds or commissions. Outstanding estimates are rebuilt from the shared proposals store and execution history. Keep those stores paired. The locking implementation requires Unix `flock` on the same log file. It does not coordinate independent machines or guarantee crash durability of remote orders.
 
 ## 3. Sources and queues
 
@@ -144,6 +144,26 @@ The additive `rsa_execution_legs` and `rsa_position_sales` tables preserve exist
 
 Adapter examples with distinct terminal semantics: `webull.ensure_token` distinguishes pending, verified, refresh-needed and unusable status; only verified state is reusable. `FidelityClient.trade` places at most one candidate and raises on an unresolved reply. `tradierTrade` repeats one quantity per login account and returns whether any succeeded. Chase distinguishes open, cancelled and full or partial execution; a partial result is not evidence of full liquidation. Public's sell-session refusal precedes submission, and fee observation is separate from placement. These distinctions are why a leg count must not be reported as a count of completed fills.
 
+## 7. Admission, risk and loop controls
+
+`enforcement/gate.py`, `orders/rsa_reader.py`, `execution/engine.py`, `rsa_domain/service.py`, `agentic/router/rsa_tools.py`. Dates below are continuous elapsed time, not a count of trading sessions. A local breaker cooldown never clears the durable global halt.
+
+| Machine / from | Event and guard | To / effect |
+|---|---|---|
+| Account / unknown | Fresh account-specific observations | Only verified, eligible destinations remain. Missing cash or trade counts exclude the account. Unbounded fan-out cannot become a live proposal. |
+| Eligibility / eligible | Competing buys for the same account | Recheck outstanding commitments under the admission lock. Refuse if combined reservations exceed available cash. A skipped sibling remains owed. |
+| Reconciliation / observed | Multiple positions share one account and ticker | Use one newest account total, not one total per lot. Include later purchases. Conflicting same-time observations refuse. |
+| Reconciliation / divergent | Beyond configured tolerance | Refuse. Only a single named interactive CLI buy can request a reasoned exception. It must leave an audit record before proposal and cannot supply missing evidence. |
+| Proposal / issued | Router execute omits mode | Rehearsal by default; a live proposal rejects mode mismatch without consuming it. |
+| Execution / accepted | Broker-confirmed fill arrives | Link by execution key and fill ID. Reject duplicate conflicts and excess quantities. Partial fills do not double-charge the original commitment. |
+| Risk / running | Consecutive broker errors, observed deviation or drawdown over configured limit, or missing configured fill reference | Shared global stop persists across restarts. No automatic reset. Other calls already dispatched cannot be recalled. |
+| Risk / halted | Interactive operator review and reset | Record reset in the audit trail. New proposals and dispatches still require ordinary checks. |
+| Trade loop / absent | First router sweep or sell plan | Create a durable generation. Count the attempt once, including a dry sweep. A dry sweep does not write position observations. |
+| Trade loop / active | Further attempts or priced sell groups | Refuse after 30 attempts or 720 hours. Reserve group notionals in cents against the original daily-cap amount for the entire loop. A lower current cap tightens the limit. |
+| Trade loop / stopped | Interactive local review with reason | Persist a review and start a new generation. Prior-generation observations cannot reserve its funds. |
+
+Live buy support is limited to the implemented TastyTrade cash-account observations. The available-cash floor is the minimum of cash balance, withdrawal availability and available trading funds when pending cash is zero. It is not a direct settled-cash field. Limits govern admitted notional, not commissions or guaranteed execution price. The audit accepts immediate TastyTrade fills and manual confirmed reports; there is no ongoing broker-side fill feed. A delayed fill or change in equity cannot trigger a check until reported.
+
 ## Verification and maintenance
 
 Use a disposable store with `PYTHON_DOTENV_DISABLED=1`, `SSG_DB_PATH`, `SSG_STATE_DIR` and `SSG_MCP_LOG_DIR` directed at scratch locations. Run `.venv/bin/python -m pytest -q -p no:cacheprovider` and the project's mypy check. Do not point tests at real brokers. When changing a writer, update the corresponding row and issue here, including the previous failing trace and a passing test. Reopen an issue if its regression fails; do not erase the original trace.
@@ -157,4 +177,4 @@ The initial focused tests failed in 31 cases before production changes. Two late
 | `test_blind_adapters_keep_empty_dispatch_accounts` | A holding plus empty B looked like A alone | Firstrade and TastyTrade return B as empty. |
 | `test_unrecorded_empty_sibling_blocks_a_blind_sale` | Router dropped zero balances before sizing | No proposal for the whole login. |
 
-Local verification: 1,127 pytest cases passed (one third-party deprecation warning); mypy checked 188 files with no errors. The CLI mock rehearsal returned one simulated success and no placement. Offline tests cover independent connections, task interleavings and simulated interruptions, not real fills or power-loss recovery.
+Local verification after the admission changes: 1,188 pytest cases passed (one third-party deprecation warning); mypy checked 188 files with no errors. The Linux verification gate ran the MCP suite in an isolated network namespace. The CLI mock rehearsal returned one simulated success and no placement. Offline tests cover independent connections, task interleavings and simulated interruptions, not real fills or power-loss recovery.

@@ -40,12 +40,12 @@
                                      │
                 ┌────────────────────▼────────────────────┐
                 │  agent reviews classifications          │
-                │  ARRIVED legs → sell_arrived            │
+                │  ARRIVED → check value, date and proof  │
                 │  AMBIGUOUS legs → wait or escalate      │
                 │  AWAITING_SPLIT → wait                  │
                 │  ERROR → surface to principal           │
                 └────────────────────┬────────────────────┘
-                                     │ ARRIVED present
+                                     │ verified, priced candidates
                           ┌──────────▼──────────┐
                           │  sell_arrived       │
                           │  (proposes sells)   │
@@ -61,44 +61,60 @@
 
 | The agent decides | The code enforces |
 |-------------------|-------------------|
-| Which RSA opportunity to enter (ticker, ratio, ETA) | Dollar limits per order + per day (ISC-13/14), for orders that carry a price (see below) |
+| Which RSA opportunity to enter (ticker, ratio, ETA) | Checks priced proposals against order and daily dollar limits (ISC-13/14) |
 | Which brokers to fan out across | Per-symbol freeze list (ISC-42) |
 | When to sweep (cadence — daily by default) | Intent-binding hash on every proposal (ISC-39) |
 | When a sweep result is "ready enough" to propose a sell | Per-leg single-use tokens (ISC-11/12/40) |
 | Whether to escalate AMBIGUOUS classifications early | Circuit breaker on consecutive broker errors (ISC-43) |
-| When to terminate the loop (timing, drawdown, fatigue) | Tamper-evident audit log of every propose + execute (ISC-45) |
+| Whether to stop early and escalate | Tamper-evident order audit history |
 | Whether to retry a partial-failure broker | A leg addressed to a real account on an account-blind broker fails (`account_scoped_dispatch_unsupported`) |
 
-**The agent never bypasses code.** If it tries to execute without a valid proposal_id, the router returns `rejected: true, reason: proposal_not_found`. If it tries to execute with a stale or tampered token, the broker leg returns `reason: intent_mismatch` or `reason: token_already_used`. If a priced order would breach a dollar limit, `propose_order` raises before any token is minted.
+The router rejects unknown proposals (`proposal_not_found`) and mode changes (`dry_run_mismatch`). Individual leg checks reject altered intent or reused confirmations. A refused proposal does not authorize a placement.
 
-**What the gates do not cover today** (as the code stands; decisions for the operator, not behavior to work around):
-
-- **Market orders are not dollar-capped.** An order with no `price` is estimated at a $0 reference price, so it adds nothing toward `SSG_MAX_ORDER_USD` or `SSG_MAX_DAILY_USD`. A priced (limit) order is estimated at `qty × price × legs`.
-- **Reconciliation never fires.** The engine passes the gate no stored quantity and the account-status provider reports 0 observed shares, so the pre-buy reconciliation check has nothing to compare.
-- **Settled-cash and PDT checks pass.** The production `PermissiveAccountStatusProvider` reports ample settled cash and no day trades, so those filters drop no account.
+Use a finite, positive limit price for live proposals. A rehearsal is not proof of available cash, day-trade eligibility, reconciled holdings or a fill. Surface exclusions and stop on missing evidence rather than changing the order to get past a refusal. A sell limit is a minimum acceptable price, not a cap on actual proceeds.
 
 ## The sell-trigger heuristic
 
-For each per-broker, per-account `Position` in an RSA trade, `run_sweep` returns a `resolved_status`. The agent's sell-trigger rule:
+**`share_arrived` is a candidate, not permission to sell.** Review each broker and account separately. Match the trade and position to the dated buy fills, confirm the split's effective date, then use a fresh holdings observation and a timestamped quote for the same post-split security. Record the quote source, currency and time alongside the sweep date. Never infer settlement from the date alone.
 
-1. **`share_arrived`** — sell. The broker's reported holdings have settled to the post-split quantity. This is the canonical "ready" signal.
-2. **`ambiguous`** — wait OR escalate. Observed quantity equals both `pre_split_qty` and `expected_post_qty`, which means either (a) the split was 1:1, or (b) the broker hasn't updated holdings yet. `resolve_ambiguous_with_date` (`src/rsa_domain/sweep.py`) upgrades AMBIGUOUS → SHARE_ARRIVED when `today > expected_split_date + processing_window_days` for that broker's profile. If the per-broker window hasn't elapsed, the agent waits.
-3. **`awaiting_split`** — wait. Observed quantity equals `pre_split_qty` but `pre_split_qty != expected_post_qty`. The split has not processed yet. No action.
-4. **`fractional_pending`** — wait. The broker is mid-roundup for sub-share quantities. Most brokers settle these within 1-3 trading days.
-5. **`processing`** — wait. Observed quantity is 0 or in flux. The broker is mid-settlement.
-6. **`skipped`** — nothing was read: the broker has no session (not configured). Not written to the ledger.
-7. **`error`** — surface to principal. The broker's holdings could not be read (login failed, rate-limit, SDK exception). Not written to the ledger.
+Compare the shares actually delivered with the original investment, not with a projected round-up:
 
-Per-broker `processing_window_days` lives in `src/rsa_domain/sweep.py::BROKER_PROFILES`. Default for unknown brokers is 20 days.
+- **Post-split value** = `observed_qty × current price` for the verified lot. `expected_post_qty` is a rounded-up estimate, not the realized share count.
+- **Pre-split cost basis** = sum of confirmed pre-split fill quantities × their respective fill prices, plus attributable acquisition costs. Compare like currencies. Show value minus basis and account separately for known selling or reorganization fees. An unfilled limit is not proceeds; only confirmed sale fills establish realized profit or loss.
+- If the date, basis, current price, sellable shares or attribution to this lot is missing or stale, report **unknown** and hold. Do not substitute zero, a proposed price, a broker-wide total or another account's basis. Show losses and unresolved fees to the principal. The router does not make an economic decision or supply the missing evidence.
+
+**Example.** A confirmed 2026-05-08 buy of 100 shares at $0.30 cost $30 before fees. A 1:25 split takes effect 2026-05-11. On 2026-05-14, Fennel reports four delivered shares and a verified 14:00 UTC quote is $8.50. The gross value is $34, or $4 above pre-split cost basis before fees. Show the comparison for approval, not as a $4 realized gain. If a sibling account still shows 100 shares, do not value them at the post-split price.
+
+### Processing windows and classifications
+
+Use the returned `processing_window_days` for each position. `BROKER_PROFILES` in `src/rsa_domain/sweep.py` uses **calendar days** from `expected_split_date`, not from purchase or first sweep:
+
+| Days | Broker |
+|---:|---|
+| 5 | Schwab |
+| 10 | Chase, WellsFargo |
+| 15 | Robinhood, TastyTrade |
+| 20 | Fennel, Tradier, Fidelity and the fallback for unknown profiles |
+| 25 | BBAE, Firstrade, Public, SoFi, Webull |
+
+`run_sweep` returns both `initial_status` and `resolved_status`. The window resolves **only** `ambiguous`; another status does not become an arrival just because the window elapsed.
+
+1. **`share_arrived`** — check the evidence and economics above, even within the window. A reduced quantity can qualify below the expected count. Reconcile any shortfall before proposing.
+2. **`ambiguous`** — observed, pre-split and expected quantities coincide, as with a single share rounded back to one. Wait through the last day. Only `today > expected_split_date + processing_window_days` changes the classification to `share_arrived`. For the Fennel example, an ambiguous holding stays ambiguous through 2026-05-31 and changes on 2026-06-01. Without a date it stays ambiguous. A date-based change still needs broker confirmation.
+3. **`awaiting_split`** — unchanged quantity differs from the expected count. Wait.
+4. **`fractional_pending`** — less than one share is visible. Check for actual delivery or cash in lieu; a round-up is not guaranteed.
+5. **`processing`** — zero, missing or otherwise unresolved quantity. Wait. Escalate unresolved positions after their respective windows, not as completed sales.
+6. **`skipped`** — no session, an already sold position or a superseded observation. No new observation is recorded.
+7. **`error`** — report the failed broker read. Do not overwrite its last good observation.
 
 Each result also carries `symbol`: where the shares were seen, the ticker or its temporary `{ticker}D` symbol (a broker that shows nothing under the ticker is read a second time under `{ticker}D`).
 
 ### What `sell_arrived` proposes
 
-`sell_arrived(trade_id, price=None)` re-sweeps and proposes sells for the `share_arrived` positions, one proposal per distinct observed quantity. It never executes. Each leg's quantity is the observed post-split quantity.
+`sell_arrived(trade_id, price=<positive limit>)` re-sweeps and proposes sells grouped by quantity. It never executes. Each successful entry in `proposals` has its own `proposal_id`. One price applies to every group. Check the fresh legs against the reviewed lots; if a group includes an unverified account, do not execute that group. Check individual refusals even if the overall response says `ok`.
 
-- **Account-scoped brokers** (Robinhood, Fennel): each arrived position is sold in its own account, as its own leg.
-- **Account-blind brokers** (the other eleven): the broker's trade function places the same order in every account on the login, so it gets ONE blind leg, and only when every position at that broker has arrived and every account that holds the ticker holds the same quantity. Otherwise the positions are listed under `not_proposed`.
+- **Account-scoped brokers** (Robinhood, Fennel, TastyTrade): each eligible account gets a leg for its observed quantity.
+- **Account-blind brokers**: the production engine excludes these destinations from live proposals until fan-out is bounded. For planning and fixtures, the planner groups the broker into one blind leg only when all its positions have arrived and every reported account, including empty destinations, shows the same positive quantity. That quantity applies **per account**, not to the broker total. A holdings map cannot establish the existence or size of an omitted account. Hold if the actual destinations cannot be verified.
 - **`not_proposed`** appears in the result only when non-empty; each entry names the broker, account, symbol, `observed_qty` and a `reason`:
   - `held_under_temporary_symbol` — the shares sit under `{ticker}D`. Selling as `{ticker}D` would slip past a freeze on `{ticker}`, so it is the operator's call.
   - `blind_broker_positions_not_all_arrived` — a blind broker with some positions not yet arrived.
@@ -107,51 +123,50 @@ Each result also carries `symbol`: where the shares were seen, the ticker or its
 
 ## Per-broker failure semantics during sweep
 
-`run_sweep` reads each broker that has a position in the trade once, concurrently, through the engine's holdings reader. **Per-broker failures isolate.** One broker's auth-expired or SDK-explosion does NOT halt classification of the other brokers' positions. The failing broker's positions get `resolved_status: error` with the message in `error`; the summary count includes them under `error`. The agent decides whether to:
-
-- proceed with the sells for the brokers that did report (typical)
-- pause the whole loop and surface the failing broker to the principal (when a critical broker is down)
-
-The router does not make this call — it surfaces structured per-broker results and lets the agent (or the principal) decide.
-
-A holdings read that cannot see every account raises rather than returning a partial map, so a missing account is never read as 0 shares.
+`run_sweep` reads brokers concurrently and shares each broker's result across its positions. A failed primary read gives that broker's positions `resolved_status: error` with an `error` message and a count in `summary`. Sibling brokers still return useful results. A failed temporary-symbol lookup after a successful empty primary read keeps the primary result. Neither an empty result nor an absent account proves a sale. Escalate the uncertainty; review unaffected positions separately.
 
 ## Persistence contract
 
-The agent reads RSA state through three tables, all in the SQLite store: `logs/automation.sqlite3` under the project root by default, or `SSG_DB_PATH` (absolute) when set (`settings.store_path()`).
+The router uses `RsaService` and `RsaStore` in `src/rsa_domain/service.py` and `src/rsa_domain/ledger.py`. The ledger lives in one SQLite file, `logs/automation.sqlite3` under the project root by default, or the absolute `SSG_DB_PATH`. Use the tools, not direct table writes.
 
-| Table | Written by | What the agent reads |
-|-------|------------|----------------------|
-| `rsa_trades` | `RsaStore.record_trade`, called by `RsaService.record_trade` (the `record_rsa_trade` tool); the agent reads via `get_rsa_trade` | `ticker`, `split_ratio`, `expected_split_date`, `created_at` |
-| `rsa_positions` | the same call, in the same transaction: one position per leg that placed, at the order's quantity (a blind leg is split into one position per account that holds the ticker); the agent reads via `get_rsa_trade` | `broker`, `account_id`, `pre_split_qty` |
-| `sweep_state` | `RsaStore.record_sweep` when a sweep persists; the agent reads via `get_rsa_trade` | `status`, `observed_qty`, `expected_post_qty`, `last_checked`, `sold_at` |
+**Record a buy.** After a live router buy, pass the exact `execute_order` result to `record_rsa_trade`, with the ticker, split ratio and known ISO effective date. The CLI/TUI submission flow records eligible buys through the same service. Only `ok: true` legs enter the ledger. A mismatched ticker, sell, rehearsal (including a dry-run success leg), no successful legs, nonpositive or fractional quantity, invalid ratio or invalid supplied date is refused. A placement receipt is not fill evidence.
 
-`sweep_history` keeps every observation. The agent never writes these tables directly: positions exist because the agent called `record_rsa_trade` after a live buy (ADR 0002's lazy discovery describes the older flow; the ledger now writes positions at buy time). `run_sweep(dry_run=True)` is the default and writes nothing; `run_sweep(dry_run=False)` records each position whose holdings were actually read, the same write `python3 src/main.py sweep --from-trade <id>` does. `sell_arrived` always sweeps as a dry run.
+| Table | What persists |
+|---|---|
+| `rsa_trades` | Trade ID, ticker, split terms, optional signal link, creation time and notes. Creation time is not the buy fill date. |
+| `rsa_positions` | One row per trade, broker and account after expansion. `pre_split_qty` is the order quantity, not the broker's total or a verified fill. |
+| `rsa_execution_legs` | Original dispatch identity: `(broker, account_id, execution_key)` links the leg's `idempotency_key` to the trade **before** any account expansion. |
+| `sweep_state` | Latest accepted status and quantities, first and last check times, and any recorded `sold_at`. |
+| `sweep_history` | One append per accepted persisted observation, including its time and details. |
+| `rsa_position_sales` | A disposition recorded before there was a `sweep_state` row. |
 
-`record_rsa_trade` refuses, writing nothing, when the execution was for another ticker, was a dry run, placed no leg, has a quantity that is not a whole number >= 1, has an unreadable ratio or date, or exactly duplicates an open trade's positions (the response then carries the existing `trade_id`). Because nothing marks a trade closed (see below), the duplicate refusal also applies to a genuine re-buy of the same play with identical positions after a sell.
+**Blind buys.** If the holdings read shows at least two real accounts holding the symbol, the service expands a blind buy into a position for each. Otherwise, including an unreadable snapshot, it keeps one blind position. Check `account_expansion` notes when present. Pre-existing holdings can look like purchases; do not attribute them to this trade without proof.
+
+**Replay.** The service checks for duplicates under a SQLite writer lock and commits the trade, positions and any keys together. Any previously recorded original leg key refuses the whole replay with the existing `trade_id`, even after sale or a changed holdings snapshot. Distinct fully keyed executions may create identical open positions. For an older trade without keys, the service also compares open positions by ticker, normalized ratio and the set of broker, account and quantity tuples, ignoring expanded account IDs for incoming blind brokers. An incoming execution without a distinct key for every successful leg uses that fallback against all open trades and stores no partial key set. Inspect the returned trade on a duplicate; never place a second order to retry a ledger write.
+
+**Observations and sales.** `get_rsa_trade` returns the trade and positions with the latest `sweep_status`, quantities, `last_checked` and combined `sold_at`, not the key set, full history, fill prices or a quote. `run_sweep` defaults to `dry_run=True` and `sell_arrived` uses an internal dry sweep: neither persists observations. With `dry_run=False`, each accepted position updates state and appends history in one transaction; see `persisted_position_ids`. Failed, skipped, older and already sold observations do not overwrite state. Proposal-only sweeps also check for a newer observation or sale after the read.
+
+`RsaStore.mark_sold` preserves the first disposition time. A recorded sale excludes the position from subsequent planning; the trade stays open while any position lacks `sold_at`. The router does not call `mark_sold` on order acceptance. Reconcile confirmed fills and outstanding orders separately before any retry. A missing `sold_at` is not proof the shares remain available.
 
 ## Termination conditions
 
-An RSA agent loop **must** name explicit termination conditions in the agent's own prompt. The infrastructure provides primitives; the agent is responsible for using them.
+One loop follows a single `trade_id` from its first router sweep. The first limit reached stops further sweeps and sell proposals until the principal reviews the trade and explicitly authorizes a fresh loop. Neither a restart nor midnight grants a fresh budget. `RsaService.loop_step` checks the `rsa_loops` row under a SQLite writer lock. Each RPC consumes a cycle, including a dry sweep; dry mode never persists holdings. A stopped loop returns `loop_limit`. Only the interactive local `agentic.cli reset-loop` review starts a new generation and records the reason in `rsa_loop_reviews`. Plans reserve the whole estimated amount before minting, so failed or expired offers do not automatically restore loop headroom. Do not run an unattended loop.
 
-| Condition | What stops the loop |
-|-----------|---------------------|
-| **Max iterations** | Stop after N sweep cycles even if positions remain. Suggested default: 30 (≈1 month at daily cadence). |
-| **Max wall-clock** | Stop after T hours of agent execution time, independent of iteration count. |
-| **Max sell spend** | Stop if cumulative sell-side dollars exceed a configured cap (mirrors per-day buy limit). |
-| **Principal halt** | Any non-OK response to the principal's confirmation prompts halts the loop. |
-| **Circuit breaker open** | If `list_brokers` shows N+ brokers with `breaker_open: true`, the agent halts and escalates. |
-| **All positions sold** | When the agent's own record of executed sells covers every position of the trade, the loop is complete. The ledger does not record this: `RsaStore.mark_sold` exists but nothing calls it, so `sold_at` stays empty and `get_rsa_trade` / `status` keep showing the trade open. |
+| Limit | How to count |
+|---|---|
+| **30 cycles** | Count each `run_sweep` or `sell_arrived` attempt once, including dry sweeps and failed reads. The sweep inside `sell_arrived` is that call's cycle, not another one. No 31st attempt. |
+| **720 hours** | Stop at 30 elapsed days from the first cycle, including idle time, independent of the split date and broker window. Recheck after slow reads and before proposing. |
+| **Total spend** | Cap cumulative sell notional at `SSG_MAX_DAILY_USD` (default $2,000) for the **whole loop**, without daily replenishment. Before proposing, sum positive limit price × quantity per destination across all groups and brokers, including each blind destination. Stop if the next batch would exceed the remaining amount, or if no headroom remains. Do not count execution of an already budgeted proposal a second time. |
 
-Agents that run unbounded against a live broker layer are the classic blowup. Don't ship an RSA loop without explicit termination conditions.
+If the prior usage, price or fan-out cannot be established, stop rather than assume unused budget. A proposal estimates notional, not cash paid, fees or sale proceeds. Do not bypass a stop with a fresh proposal or an alternate order tool. A declined or missing approval also stops execution. Escalate breaker refusals and uncertain outcomes. Finish only when each position's disposition is confirmed.
 
 ## The two-step gate (non-negotiable)
 
 Every order — buy AND sell, every iteration of the loop — goes through the two-step propose/execute flow:
 
-1. **propose_order** — agent supplies intent, router runs the enforcement pipeline (freeze, circuit, settled cash, reconciliation, limits; see "What the gates do not cover today" for which of those can fire), audit log gets a `propose` entry, per-leg tokens get minted. Returns `proposal_id`.
-2. **principal confirmation** — agent surfaces the proposal_id + estimated_usd + skipped_brokers to the principal. Live execution requires explicit `--live` from a human.
-3. **execute_order** — agent calls with `proposal_id`. Router looks up per-leg tokens; each broker leg validates its own token against its single-target intent and places the order. Per-leg outcomes return in the response; partial failure is first-class. A leg counts as placed only when the broker's trade function returns `True`. The converse does not hold: most brokers catch an exception raised while placing and report the account as not placed, and Chase and Wells Fargo still return `False` for some post-submit outcomes, so a failed leg there is not proof that nothing was placed (see "Trade outcomes today" in `CLAUDE.md`).
+1. **Propose** — rehearse with `dry_run=True`. Request a separate priced live plan via `propose_order` or `sell_arrived`. The gate checks the intent and issues expiring per-leg confirmations for accepted proposals.
+2. **Principal confirmation** — show each `proposal_id`, price, quantities, destinations, estimate, exclusions and evidence. Obtain explicit approval for that exact plan. A proposal ID is not proof of human consent.
+3. **Execute** — call `execute_order` with the approved `proposal_id` and explicit `dry_run=False` (the agent CLI uses `--live`). Each leg validates its own single-use confirmation. Inspect all outcomes: a successful placement is not a fill, and a failed or timed-out leg is not necessarily proof of non-placement. Reconcile uncertain results before any further action.
 
 **There is no single-call live order path.** `place_order` with `dry_run=False` and no `proposal_id` is explicitly rejected (ISC-18).
 

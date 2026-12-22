@@ -200,7 +200,7 @@ def build_router_fastmcp_server(router: ExecutionEngine, rsa: RsaTools | None = 
         price: float | None = None,
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        """Run safety gates and mint a single-use confirmation_token.
+        """Run safety checks and mint a proposal_id with single-use leg confirmations.
 
         Surface the returned token + estimate to the principal. The token
         expires (default 300s) and is bound to this exact intent — any change
@@ -218,7 +218,7 @@ def build_router_fastmcp_server(router: ExecutionEngine, rsa: RsaTools | None = 
     @app.tool()
     async def execute_order(
         proposal_id: str,
-        dry_run: bool = False,
+        dry_run: bool = True,
     ) -> dict[str, Any]:
         """Place the order fan-out using a previously minted proposal_id.
 
@@ -263,7 +263,8 @@ def build_router_fastmcp_server(router: ExecutionEngine, rsa: RsaTools | None = 
 def run_stdio() -> None:
     """`python -m agentic.router`: serve the router over stdio, or print every
     broker's health under `smoke_only()`."""
-    router = ExecutionEngine.from_all_brokers()
+    from orders.shared_engine import live_engine
+    router = live_engine()
     if smoke_only():
         import json
 

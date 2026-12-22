@@ -72,7 +72,7 @@ class MockEngine:
         self._proposals[proposal_id] = proposal
         return proposal
 
-    async def execute_order(self, *, proposal_id: str, dry_run: bool = False) -> ExecutionResult:
+    async def execute_order(self, *, proposal_id: str, dry_run: bool = True) -> ExecutionResult:
         proposal = self._proposals[proposal_id]
         return ExecutionResult(
             proposal_id=proposal_id,

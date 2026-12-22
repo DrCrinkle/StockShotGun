@@ -7,7 +7,11 @@ Imports only `execution/`, `enforcement/`, `brokers/` and the stdlib — never
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
+
+from enforcement.account_checks import AccountSnapshot
+from enforcement.limits import estimate_usd
 from typing import Any
 
 from brokers import registry
@@ -53,10 +57,7 @@ class UnknownBroker(LookupError):
 
 
 class PermissiveAccountStatusProvider:
-    """No broker reports settled cash, day-trade counts or a reconciliation
-    quantity to the gate yet, so those checks pass. Swap in a real provider per
-    broker as each exposes them.
-    """
+    """For explicit simulations only. Production buys use fresh per-account evidence."""
 
     def get_settled_cash(self, broker: str, account_id: str) -> float:
         return 10_000_000.0
@@ -203,10 +204,12 @@ class ExecutionEngine:
 
     broker_servers: dict[str, BrokerPort]
     core: EnforcementCore
-    provider: AccountStatusProvider
+    provider: AccountStatusProvider | None
     # Each broker's pre-flight check (`validate_targets`); a broker without
     # one passes pre-flight.
     validators: dict[str, ValidateFn] = field(default_factory=dict)
+    ledger_lookup: Callable[[str, tuple[BrokerAccount, ...]], dict[BrokerAccount, float]] | None = None
+    reconcile_reason: str | None = None
 
     @classmethod
     def from_all_brokers(
@@ -243,7 +246,7 @@ class ExecutionEngine:
         return cls(
             broker_servers=servers,
             core=c,
-            provider=provider or PermissiveAccountStatusProvider(),
+            provider=provider,
             validators=validators,
         )
 
@@ -285,7 +288,8 @@ class ExecutionEngine:
         items: list[dict[str, Any]] = []
         for name, res in zip(self.broker_servers.keys(), results):
             if isinstance(res, BaseException):
-                items.append({"broker": name, "ok": False, "error": str(res)})
+                items.append({**registry.capabilities(name), 'broker': name, 'ok': False,
+                              'health': 'unavailable', 'breaker_open': None, 'error': str(res)})
             else:
                 items.append(res)
         return {"brokers": items, "count": len(items)}
@@ -535,11 +539,56 @@ class ExecutionEngine:
             price=price,
             dry_run=dry_run,
         )
+        provider = self.provider
+        stored: dict[BrokerAccount, float] = {}
+        if provider is None and not dry_run:
+            # A blind adapter may multiply the quantity after admission. A single
+            # leg is not a financial bound until it names exactly one destination.
+            for name in list(accounts_by_broker):
+                if not self.account_scoped(name):
+                    discovery_skips.append((name, 'Live account fan-out unavailable; cannot bound commitment'))
+                    del accounts_by_broker[name]
+            if not accounts_by_broker:
+                raise NoBrokerDiscovered(discovery_skips)
+            intent = self._build_intent(ticker=ticker, side=side, qty=qty, accounts_by_broker=accounts_by_broker,
+                                        price=price, dry_run=False).normalized()
+            estimate_usd(intent, 0.0)
+            snapshot = AccountSnapshot(intent.ticker)
+            if intent.side == OrderSide.BUY:
+                async def observe(target: BrokerAccount) -> None:
+                    reader = registry.resolve_account_snapshot(target.broker)
+                    if reader is None:
+                        return
+                    try:
+                        facts = await asyncio.wait_for(reader(target.account_id, intent.ticker), timeout=15)
+                    except Exception:
+                        # Missing facts become per-account skips, never permission.
+                        return
+                    if facts is not None:
+                        snapshot.facts[target] = facts
+
+                await asyncio.gather(*(observe(t) for t in intent.targets))
+                if snapshot.facts:
+                    if self.ledger_lookup is None:
+                        raise GateError('Ledger unavailable for buy reconciliation')
+                    stored = self.ledger_lookup(intent.ticker, tuple(snapshot.facts))
+            provider = snapshot
+        if self.reconcile_reason and (dry_run or len(intent.targets) != 1 or intent.side != OrderSide.BUY):
+            raise GateError('Reconciliation exception requires one live buy account')
         proposal, decision = self.core.propose_order(
             intent,
-            self.provider,
+            provider if provider is not None else PermissiveAccountStatusProvider(),
             ref_price=price if price is not None else 0.0,
+            stored_qty_by_account=stored,
+            force_reconcile=bool(self.reconcile_reason),
+            reconcile_reason=self.reconcile_reason,
         )
+        # Only show the actual reserved targets, not accounts dropped by the gate.
+        reserved = {(leg.broker, leg.account_id) for leg in proposal.legs}
+        accounts_by_broker = {
+            name: selected for name, ids in accounts_by_broker.items()
+            if (selected := [a for a in ids if (name, a) in reserved])
+        }
         return {
             "proposal_id": proposal.proposal_id,
             "valid_until_ts": proposal.valid_until_ts,
@@ -578,7 +627,7 @@ class ExecutionEngine:
         self,
         *,
         proposal_id: str,
-        dry_run: bool = False,
+        dry_run: bool = True,
     ) -> ExecutionResult:
         """Fan out the live order using a previously minted fan-out proposal.
 
