@@ -473,7 +473,7 @@ def test_scoped_broker_sells_whole_shares_per_account(recap_file, db):
     assert _sell_proposals(engine) == [(1, {"Robinhood": ["R2"]})]
 
 
-def test_blind_broker_still_sells_its_total_in_one_blind_order(recap_file, db):
+def test_blind_broker_cannot_broadcast_unequal_holdings(recap_file, db):
     _seed_sell(db, "KAPA")
     engine = FakeEngine(
         holdings={
@@ -485,7 +485,26 @@ def test_blind_broker_still_sells_its_total_in_one_blind_order(recap_file, db):
     )
     _automate(recap_file, db, engine)
 
-    assert _sell_proposals(engine) == [(5, None)]
+    assert _sell_proposals(engine) == []
+    assert _statuses(db, 'pending_sell_triggers') == {1: 'pending'}
+    engine.holdings['Public']['a2'][0]['quantity'] = 3
+    _automate(recap_file, db, engine)
+    assert _sell_proposals(engine) == [(3, None)]
+
+
+def test_automate_preserves_terms_of_due_signal(recap_file, db):
+    from datetime import timedelta
+    from rsa_domain.service import RsaService
+
+    _seed_buys(db, 'XYZ')
+    now = datetime.now()
+    tomorrow = (now + timedelta(days=1)).strftime('%m/%d')
+    service = RsaService(db)
+    service.ingest_recap(f'-UPCOMING BUYS-\n-{tomorrow}-\nXYZ - 1:20 - round 2', now)
+    _, data = _automate(recap_file, db, FakeEngine())
+    assert data['executed_buy_signals'] == [1]
+    [trade] = service.status().trades
+    assert (trade.split_ratio, trade.signal_id, trade.expected_split_date) == ('1:10', 1, None)
 
 
 def test_trigger_stays_pending_until_every_scoped_account_sold(recap_file, db):

@@ -99,6 +99,8 @@ class BrokerSpec:
     # keeping its code and credentials; no broker is switched off today.
     enabled: bool = True
     notes: str = ""
+    # Opt in only when the adapter raises on every unknown post-submit outcome.
+    definitive_refusal: bool = False
 
     @property
     def session_key(self) -> str:
@@ -302,6 +304,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
     ),
     BrokerSpec(
         name="Fidelity",
+        definitive_refusal=True,
         credentials=(
             Credential("FIDELITY_USER", "Username (for logins: headless push and fidelity-login)", required=False),
             Credential("FIDELITY_PASS", "Password (for logins: headless push and fidelity-login)", required=False),

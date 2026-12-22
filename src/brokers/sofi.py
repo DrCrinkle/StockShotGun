@@ -771,8 +771,7 @@ async def sofiGetHoldings(session, ticker=None):
                     }
                 )
 
-            if formatted_positions:
-                holdings_data[account_number] = formatted_positions
+            holdings_data[account_number] = formatted_positions
 
         return holdings_data
 

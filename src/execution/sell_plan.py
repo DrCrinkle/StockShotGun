@@ -59,6 +59,15 @@ class SellPlan:
         self.groups.setdefault(qty, {}).setdefault(broker, []).append(account_id)
 
 
+def blind_sell_quantity(held: Mapping[str, float]) -> float | None:
+    """One order is repeated per account. Never broadcast an aggregate."""
+    quantities = set(held.values())
+    if len(quantities) != 1:
+        return None
+    qty = quantities.pop()
+    return qty if qty > 0 else None
+
+
 def scoped_sell_legs(held: Mapping[str, float]) -> dict[float, list[str]]:
     """The sell legs at an account-scoped broker: each account sells what it
     holds, in its own account. Accounts holding the same quantity share one
@@ -84,7 +93,7 @@ def plan_sell(
     """The sell legs for `positions` (one trade's, every status).
 
     `held_by_broker` is what each broker's holdings read showed of `ticker`,
-    per account, for accounts holding any. `account_scoped(broker)` says
+    per account, including empty destinations. `account_scoped(broker)` says
     whether the broker can place on one named account.
     """
     plan = SellPlan()
@@ -121,9 +130,9 @@ def plan_sell(
         if len(sellable) != len(at_broker):
             plan.refused.extend(Refusal(p, BLIND_NOT_ALL_ARRIVED) for p in sellable)
             continue
-        quantities = set(held_by_broker.get(broker, {}).values())
-        if len(quantities) != 1:
+        common_qty = blind_sell_quantity(held_by_broker.get(broker, {}))
+        if common_qty is None:
             plan.refused.extend(Refusal(p, BLIND_UNEQUAL_QUANTITIES) for p in sellable)
             continue
-        plan._add(quantities.pop(), broker, BLIND_ACCOUNT_ID)
+        plan._add(common_qty, broker, BLIND_ACCOUNT_ID)
     return plan

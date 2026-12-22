@@ -91,6 +91,8 @@ def fake_broker(
         name=name,
         credentials=(),
         trade=_UNRESOLVED_REF,
+        # Scripted False represents a known refusal; lost replies raise.
+        definitive_refusal=True,
         holdings=_UNRESOLVED_REF,
         session_getter=_UNRESOLVED_REF,
         rate_limit=1,

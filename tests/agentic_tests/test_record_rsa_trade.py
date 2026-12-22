@@ -16,9 +16,10 @@ from typing import Any
 import pytest
 
 from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.in_process import InProcessBroker
 from rsa_domain.ledger import RsaStore
 from rsa_domain.sweep import SweepStatus
-from harness import make_core, rsa_router
+from harness import fake_broker, make_core, rsa_router, seed_trade
 
 
 @pytest.fixture
@@ -226,9 +227,6 @@ def test_second_buy_after_first_trade_fully_sold_is_not_a_duplicate(
 
     store = RsaStore(str(db_path))
     positions = store.list_positions(first["trade_id"])
-    # A position needs a sweep_state row before it can be marked sold
-    # (mark_sold only UPDATEs an existing row) — mirrors the real
-    # run_sweep -> sell_arrived -> mark_sold lifecycle.
     store.record_sweep(
         position_id=positions[0]["id"],
         status=SweepStatus.SHARE_ARRIVED,
@@ -239,6 +237,12 @@ def test_second_buy_after_first_trade_fully_sold_is_not_a_duplicate(
     store.mark_sold(positions[0]["id"], sold_at="2026-06-01T00:00:00")
     store.close()
 
+    replay = asyncio.run(router.record_rsa_trade(
+        ticker="AREB", split_ratio="1:25", execution=execution
+    ))
+    assert not replay["ok"] and replay["trade_id"] == first["trade_id"]
+
+    execution["results"][0]["idempotency_key"] = "second-buy"
     second = asyncio.run(router.record_rsa_trade(
         ticker="AREB", split_ratio="1:25", execution=execution
     ))
@@ -249,6 +253,70 @@ def test_second_buy_after_first_trade_fully_sold_is_not_a_duplicate(
     trades = store.list_trades()
     store.close()
     assert len(trades) == 2
+
+
+def test_distinct_executions_can_have_identical_open_positions(router_and_db):
+    router, db_path = router_and_db
+    execution = _execution([_leg("Fennel", "acct1")])
+    for key in ("buy-one", "buy-two"):
+        execution["results"][0]["idempotency_key"] = key
+        out = asyncio.run(router.record_rsa_trade(
+            ticker="AREB", split_ratio="1:25", execution=execution
+        ))
+        assert out["ok"], out
+    store = RsaStore(str(db_path))
+    assert len(store.list_trades()) == 2
+    store.close()
+
+
+@pytest.mark.parametrize("invalid", ["sell", "dry_leg", "truthy_failure"])
+def test_only_successful_live_buy_legs_enter_the_ledger(router_and_db, invalid):
+    router, db_path = router_and_db
+    leg = _leg("Fennel", "acct1")
+    execution = _execution([leg])
+    if invalid == "sell":
+        execution["side"] = "sell"
+    elif invalid == "dry_leg":
+        leg["dry_run"] = True
+    else:
+        leg["ok"] = "false"
+    out = asyncio.run(router.record_rsa_trade(
+        ticker="AREB", split_ratio="1:25", execution=execution
+    ))
+    assert not out["ok"]
+    store = RsaStore(str(db_path))
+    assert not store.list_trades()
+    store.close()
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_sell_arrived_respects_a_sold_sibling_even_when_its_holding_is_visible(tmp_path, scoped):
+    db = tmp_path / "ledger.db"
+    trade_id, (sold, _) = seed_trade(db, "AREB", "1:25", [("Test", a, 25) for a in ("A", "B")])
+    store = RsaStore(str(db))
+    store.record_sweep(sold, SweepStatus.SHARE_ARRIVED, 1, 1, "2026-05-01T00:00:00")
+    store.mark_sold(sold, "2026-05-02T00:00:00")
+    store.close()
+
+    async def accounts():
+        return ["A", "B"]
+
+    async def holdings(ticker=None):
+        return {a: [{"symbol": "AREB", "quantity": 1}] for a in ("A", "B")}
+
+    async def trade(*args, **kwargs):
+        pytest.fail("the router should only propose")
+
+    spec = fake_broker("Test", trade_fn=trade, holdings_fn=holdings,
+                       list_accounts_fn=accounts if scoped else None, account_scoped=scoped)
+    core = make_core(tmp_path)
+    router = rsa_router(broker_servers={"Test": InProcessBroker(spec, core=core)}, core=core,
+                        provider=PermissiveAccountStatusProvider(), store_path=str(db))
+    out = asyncio.run(router.sell_arrived(trade_id, price=5))
+    if scoped:
+        assert out["proposals"][0]["legs"] == [{"broker": "Test", "account_id": "B"}]
+    else:
+        assert not out["ok"] and not out.get("proposals")
 
 
 def test_bad_expected_split_date_is_refused_and_writes_nothing(router_and_db):

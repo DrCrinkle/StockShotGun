@@ -416,9 +416,9 @@ class AutomationRecapStore:
                     kind, source_id, broker, account_id, state, note, updated_at
                 )
                 SELECT 'sell', ?, broker, account_id, state,
-                       'sold for superseded trigger #' || source_id, ?
+                       CASE WHEN state = 'held' THEN note ELSE 'sold for superseded trigger #' || source_id END, ?
                 FROM automation_targets
-                WHERE kind = 'sell' AND source_id = ? AND state IN ('done', 'placed')
+                WHERE kind = 'sell' AND source_id = ? AND state IN ('done', 'placed', 'held')
                 ON CONFLICT DO NOTHING
                 """,
                 (new_id, now_iso, trigger_id),
@@ -437,11 +437,58 @@ class AutomationRecapStore:
         """Add each of `brokers` the source has no row for as 'owed'. A broker
         already done, owed or released keeps its state."""
         with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            if not self._pending(kind, source_id):
+                return
             self.conn.executemany(
                 "INSERT INTO automation_targets(kind, source_id, broker, account_id, state, "
                 "updated_at) VALUES (?, ?, ?, '', 'owed', ?) ON CONFLICT DO NOTHING",
                 [(kind, source_id, broker, now.isoformat()) for broker in brokers],
             )
+
+    def _pending(self, kind: str, source_id: int) -> bool:
+        table = {'buy': 'buy_signals', 'sell': 'pending_sell_triggers'}[kind]
+        return self.conn.execute(
+            f"SELECT 1 FROM {table} WHERE id=? AND status='pending'", (source_id,)
+        ).fetchone() is not None
+
+    def finish_source(self, kind: str, source_id: int, empty: set[str], now: datetime) -> bool:
+        """Final recheck in the same writer transaction as the terminal decision."""
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            if not self._pending(kind, source_id):
+                return False
+            for row in self.automation_targets(kind, source_id):
+                if row['account_id'] or row['state'] in ('done', 'released'):
+                    continue
+                if kind != 'sell' or row['state'] != 'owed' or row['broker'] not in empty:
+                    return False
+            if kind == 'buy':
+                self.mark_buy_signals_executed([source_id], now)
+            else:
+                self.mark_sell_triggers_executed([source_id], now)
+            return True
+
+    def claim_targets(
+        self, kind: str, source_id: int, accounts: dict[str, list[str]], proposal_id: str, now: datetime
+    ) -> bool:
+        """Claim the whole proposal or none. A crash leaves a durable reconciliation hold."""
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            if not accounts or not self._pending(kind, source_id):
+                return False
+            seen = {(r['broker'], r['account_id']): r['state'] for r in self.automation_targets(kind, source_id)}
+            for broker, ids in accounts.items():
+                if seen.get((broker, '')) != 'owed' or any(
+                    seen.get((broker, account)) in ('placed', 'released') for account in ids
+                ):
+                    return False
+            self.conn.executemany(
+                "UPDATE automation_targets SET state='held', note=?, updated_at=? "
+                "WHERE kind=? AND source_id=? AND broker=? AND account_id=''",
+                [(proposal_id, now.isoformat(), kind, source_id, b) for b in accounts],
+            )
+        return True
 
     def set_target_states(
         self,
@@ -449,11 +496,27 @@ class AutomationRecapStore:
         source_id: int,
         states: list[tuple[str, str, str, str | None]],
         now: datetime,
+        proposal_id: str | None = None,
     ) -> None:
         """Write `(broker, account_id, state, note)` rows in one transaction.
         A target that placed ('placed', or a broker 'done') never moves back:
         a later 'failed' or 'owed' for it is ignored."""
         with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            writes = [(source_id, *state) for state in states]
+            if kind == 'sell' and proposal_id:
+                # A recap may supersede a trigger during dispatch. Resolve only
+                # holds inherited from this proposal, even after several edits.
+                inherited = self.conn.execute(
+                    "WITH RECURSIVE successors(id) AS ("
+                    " SELECT superseded_by FROM pending_sell_triggers WHERE id=?"
+                    " UNION SELECT t.superseded_by FROM pending_sell_triggers t JOIN successors s ON s.id=t.id) "
+                    "SELECT source_id, broker FROM automation_targets JOIN successors ON id=source_id "
+                    "WHERE kind='sell' AND account_id='' AND state='held' AND note=?",
+                    (source_id, proposal_id),
+                )
+                for successor, name in inherited:
+                    writes.extend((successor, *state) for state in states if state[0] == name)
             self.conn.executemany(
                 """
                 INSERT INTO automation_targets(
@@ -463,11 +526,12 @@ class AutomationRecapStore:
                     state = excluded.state,
                     note = excluded.note,
                     updated_at = excluded.updated_at
-                WHERE automation_targets.state NOT IN ('placed', 'done')
+                WHERE automation_targets.state NOT IN ('placed', 'done', 'released')
+                  AND (automation_targets.state != 'held' OR automation_targets.note = ?)
                 """,
                 [
-                    (kind, source_id, broker, account_id, state, note, now.isoformat())
-                    for broker, account_id, state, note in states
+                    (kind, target_id, broker, account_id, state, note, now.isoformat(), proposal_id)
+                    for target_id, broker, account_id, state, note in writes
                 ],
             )
 
@@ -519,7 +583,7 @@ class AutomationRecapStore:
             return
         placeholders = ",".join("?" for _ in signal_ids)
         self.conn.execute(
-            f"UPDATE buy_signals SET status='executed', executed_at=? WHERE id IN ({placeholders})",
+            f"UPDATE buy_signals SET status='executed', executed_at=? WHERE status='pending' AND id IN ({placeholders})",
             (now.isoformat(), *signal_ids),
         )
         self.conn.commit()
@@ -531,7 +595,7 @@ class AutomationRecapStore:
             return
         placeholders = ",".join("?" for _ in trigger_ids)
         self.conn.execute(
-            f"UPDATE pending_sell_triggers SET status='executed', executed_at=? WHERE id IN ({placeholders})",
+            f"UPDATE pending_sell_triggers SET status='executed', executed_at=? WHERE status='pending' AND id IN ({placeholders})",
             (now.isoformat(), *trigger_ids),
         )
         self.conn.commit()
@@ -599,6 +663,7 @@ class AutomationRecapStore:
         in particular this prevents dismissing an already-'promoted' signal,
         which would orphan its pending buy_signals row."""
         with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT * FROM calendar_signals WHERE id = ?", (signal_id,)
             ).fetchone()
@@ -634,6 +699,7 @@ class AutomationRecapStore:
         Also refuses when a buy signal with the same terms (ticker, date,
         ratio, no round) already exists, pending or executed."""
         with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT * FROM calendar_signals WHERE id = ?", (signal_id,)
             ).fetchone()
@@ -749,6 +815,7 @@ class AutomationRecapStore:
         """Dismiss a 'new' lead with a reason (the audit trail). Raises
         `ValueError` if it doesn't exist or isn't 'new'."""
         with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT status FROM edgar_leads WHERE id = ?", (lead_id,)
             ).fetchone()

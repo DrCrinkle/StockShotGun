@@ -176,6 +176,28 @@ def test_robinhood_account_with_no_positions_reads_as_empty(monkeypatch):
     assert asyncio.run(robinhood.robinGetHoldings({"account_ids": ["R1"]})) == {}
 
 
+def test_blind_adapters_keep_empty_dispatch_accounts(monkeypatch):
+    from types import SimpleNamespace
+    from brokers import tastytrade
+
+    class Accounts:
+        account_numbers = ['A', 'B']
+
+        def get_positions(self, account):
+            return {'items': [{'symbol': 'XYZ', 'quantity': 2}] if account == 'A' else []}
+
+    async def positions(session):
+        return []
+
+    async def accounts(session):
+        return [SimpleNamespace(account_number='B', get_positions=positions)]
+
+    monkeypatch.setattr(firstrade.ft_account, 'FTAccountData', lambda session: Accounts())
+    monkeypatch.setattr(tastytrade.Account, 'get', accounts)
+    assert asyncio.run(firstrade.firstradeGetHoldings(object(), 'XYZ'))['B'] == []
+    assert asyncio.run(tastytrade.tastyGetHoldings(object(), 'XYZ')) == {'B': []}
+
+
 def test_firstrade_raises_on_an_error_reply_to_the_positions_read(monkeypatch):
     """The SDK hands back the reply body whatever the HTTP status."""
 

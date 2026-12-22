@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -47,6 +50,13 @@ class AuditLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
 
+    @contextmanager
+    def serialized(self) -> Iterator[None]:
+        """Serialize admission and log writers across independent processes on this host."""
+        with self._lock, self.path.open('a', encoding='utf-8') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            yield  # closing this descriptor releases the lock, including on error
+
     def _read_tail_hash(self) -> str:
         if not self.path.exists():
             return GENESIS_HASH
@@ -64,7 +74,7 @@ class AuditLog:
         return last
 
     def append(self, entry: AuditEntry) -> AuditEntry:
-        with self._lock:
+        with self.serialized():
             entry.ts = datetime.now(UTC).isoformat()
             entry.prev_hash = self._read_tail_hash()
             entry.this_hash = ""
@@ -106,12 +116,15 @@ class AuditLog:
         if not ok:
             raise AuditChainBroken(f"audit log tamper detected: {msg}")
 
-    def sum_executed_usd_today(self) -> float:
-        """Sum `extra.usd_amount` for execute entries with dry_run=False on the
-        current UTC date. Used by the per-day limit gate.
+    def sum_executed_usd_today(self, pending: dict[str, float] | None = None) -> float:
+        """Today's live executions plus any outstanding commitments, counted exactly once.
+
+        A confirmed outcome replaces the reservation even across a UTC day change.
+        Missing replies and ambiguous failures stay reserved pending reconciliation.
         """
+        outstanding = dict(pending or {})
         if not self.path.exists():
-            return 0.0
+            return sum(outstanding.values())
         today = datetime.now(UTC).date().isoformat()
         total = 0.0
         with self.path.open("r", encoding="utf-8") as f:
@@ -127,6 +140,8 @@ class AuditLog:
                     continue
                 if rec.get("dry_run"):
                     continue
+                if rec.get('result') == 'ok' or rec.get('reason') in ('broker_reported_failure', 'broker_login_failed', 'circuit_open'):
+                    outstanding.pop(rec.get('token'), None)
                 if rec.get("result") != "ok":
                     continue
                 if not str(rec.get("ts", "")).startswith(today):
@@ -134,4 +149,4 @@ class AuditLog:
                 amt = rec.get("extra", {}).get("usd_amount")
                 if isinstance(amt, (int, float)):
                     total += float(amt)
-        return total
+        return total + sum(outstanding.values())

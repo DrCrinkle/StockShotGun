@@ -103,8 +103,8 @@ async def tastyGetHoldings(session, ticker=None):
     holdings_data = {}
     for account in accounts:
         positions = await account.get_positions(session)
-        if not positions:
-            continue
+        if positions is None:
+            raise RuntimeError('TastyTrade did not return positions for an account')
 
         formatted_positions = []
         for position in positions:

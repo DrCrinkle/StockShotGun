@@ -43,7 +43,7 @@ from cli_runtime import CliRuntimeError, ExitCode
 from rsa_domain.service import RsaService, SourceTargets, TargetState
 from brokers import holdings as holdings_reader, registry
 from brokers.accounts import is_blind
-from execution.sell_plan import scoped_sell_legs
+from execution.sell_plan import blind_sell_quantity, scoped_sell_legs
 from cli.common import (
     Brokerage,
     MessageSink,
@@ -74,6 +74,8 @@ class _SourceRun:
     source_id: int
     ticker: str
     targets: SourceTargets
+    ratio: str | None = None
+    split_date: str | None = None
     # Broker -> the accounts this run's orders must place in there, or None
     # for "the broker as a whole" (a blind broker, or a buy at an
     # account-scoped broker that goes to every account discovery finds).
@@ -202,8 +204,7 @@ async def _plan_sells(engine: Any, run: _SourceRun, brokers: list[str], say: Emi
     An account-scoped broker sells each account's own whole shares in that
     account (`scoped_sell_legs`, the sizing `sell_arrived` uses), skipping
     accounts that already sold for this trigger; an account holding none is
-    never asked to sell. An account-blind broker gets one blind order of its
-    total, which its trade fn places in every account. A broker whose
+    never asked to sell. An account-blind broker gets only a common per-account quantity. A broker whose
     holdings cannot be read, or that reports shares under no account at an
     account-scoped broker, is reported and stays owed.
     """
@@ -237,9 +238,15 @@ async def _plan_sells(engine: Any, run: _SourceRun, brokers: list[str], say: Emi
             elif broker not in run.unnamed:
                 run.nothing_to_sell.add(broker)
             continue
-        total = int(holdings_reader.total_quantity(entry["holdings"], ticker))
-        if total > 0:
-            orders.append(_sell(ticker, total, broker, None))
+        held = holdings_reader.quantity_by_account(entry['holdings'], ticker, include_empty=True)
+        if not any(held.values()):
+            run.nothing_to_sell.add(broker)
+            continue
+        qty = blind_sell_quantity(held)
+        if qty is None:
+            say(f'⚠ {broker}: unequal {ticker} holdings; cannot target accounts, still owed')
+        elif int(qty) > 0:
+            orders.append(_sell(ticker, int(qty), broker, None))
             run.sent[broker] = None
         else:
             run.nothing_to_sell.add(broker)
@@ -286,6 +293,9 @@ def _plan_buy(run: _SourceRun, brokers: list[str], quantity: int, scoped: Scoped
             price=None,
             brokers=tuple(send),
             accounts=accounts or None,
+            signal_id=run.source_id,
+            split_ratio=run.ratio,
+            expected_split_date=run.split_date,
         )
     ]
 
@@ -371,8 +381,9 @@ async def _automate(
     rehearsal = is_rehearsal(context)
 
     # (kind, id, ticker, brokers this run selects for it)
+    due = {s.id: s for s in rsa.due_buys(today_date)}
     selections: list[tuple[str, int, str, list[str]]] = [
-        ("buy", signal.id, signal.ticker, list(buy_brokers)) for signal in rsa.due_buys(today_date)
+        ("buy", signal.id, signal.ticker, list(buy_brokers)) for signal in due.values()
     ] + [
         ("sell", trigger.id, trigger.ticker, _sell_selection(trigger.brokers, args.broker, available))
         for trigger in rsa.pending_sells()
@@ -404,11 +415,9 @@ async def _automate(
     def close(run: _SourceRun) -> None:
         if run.closed or rehearsal or not run.closable():
             return
-        if run.kind == "buy":
-            rsa.mark_buy_executed(run.source_id, now)
-        else:
-            rsa.mark_sell_executed(run.source_id, now)
-        run.closed = True
+        run.closed = rsa.finish_source(run.kind, run.source_id, run.nothing_to_sell, now)
+        if not run.closed:
+            run.targets = rsa.source_targets(run.kind, run.source_id)
 
     if selections:
         brokerage = brokerage or await brokerage_for(context)
@@ -440,7 +449,13 @@ async def _automate(
                 )
                 targets = rsa.source_targets(kind, source_id)
             run = _SourceRun(kind, source_id, ticker, targets)
+            if kind == 'buy':
+                run.ratio = due[source_id].ratio
+                run.split_date = due[source_id].expected_split_date
             runs.append(run)
+            for name, state in targets.brokers.items():
+                if state == 'held':
+                    messages(f'⚠ {run.label}: {name} dispatch unresolved; reconcile before retrying')
             for broker in released:
                 gone = "registered" if why_not(broker) == "no longer registered" else "configured"
                 messages(f"⚠ {run.label}: released {broker}, which is no longer {gone}")
@@ -449,7 +464,7 @@ async def _automate(
             for broker in targets.owed():
                 if broker not in selection:
                     messages(f"⚠ {run.label}: still owed at {broker} (not selected this run)")
-            if not targets.owed() and not run.placed_any:
+            if not targets.owed() and not run.placed_any and 'held' not in targets.brokers.values():
                 # Stuck: nothing to send and nothing placed, so this run
                 # cannot close it. Every run says so, and what would.
                 messages(f"⚠ {run.label}: {_stuck(kind, targets)}")
@@ -471,20 +486,48 @@ async def _automate(
             order_runs.extend(run for _ in planned)
             close(run)
 
-    def record(outcome: OrderOutcome) -> None:
-        """Runs right after each order executes, so a later order that is
-        rejected or raises cannot lose what this one placed. A rehearsal
-        placed nothing."""
-        if rehearsal or outcome.rejected:
+    def claim(outcome: OrderOutcome) -> None:
+        if rehearsal:
             return
         run = order_runs[outcome.index]
-        states = _record_outcome(run, outcome, scoped)
-        rsa.set_target_states(run.kind, run.source_id, states, now)
+        proposal = outcome.proposal
+        assert proposal is not None
+        if not rsa.claim_targets(run.kind, run.source_id, proposal['accounts_by_broker'],
+                                 proposal['proposal_id'], datetime.now()):
+            raise CliRuntimeError(f'{run.label}: stale plan or unresolved dispatch; reconcile before retrying',
+                                  ExitCode.FULL_BROKER_FAILURE)
+
+    def record(outcome: OrderOutcome) -> None:
+        if rehearsal:
+            return
+        run = order_runs[outcome.index]
+        proposal = outcome.proposal
+        assert proposal is not None and brokerage is not None
+        unknown = {leg.broker for leg in outcome.legs if not leg.ok and leg.reason in (
+            'broker_sdk_failure', 'exception', 'broker_outcome_unknown', 'token_already_used'
+        )}
+        states = _record_outcome(run, outcome, brokerage.engine.account_scoped)
+        for broker in proposal['accounts_by_broker']:
+            if broker in unknown:
+                run.done_now.discard(broker)
+                run.targets.brokers[broker] = 'held'
+                messages(f'⚠ {run.label}: {broker} outcome unknown; reconcile before retrying')
+            elif broker not in run.done_now:
+                states.append((broker, '', 'owed', None))
+        # A held broker cannot be retried until its uncertain legs are reconciled.
+        states = [s for s in states if s[0] not in unknown or s[2] == 'placed']
+        rsa.set_target_states(run.kind, run.source_id, states, datetime.now(), proposal['proposal_id'])
         close(run)
+
+    def holds() -> list[dict[str, Any]]:
+        return [dict(kind=r.kind, id=r.source_id, ticker=r.ticker,
+                     brokers=[b for b, state in r.targets.brokers.items() if state == 'held'])
+                for r in runs if 'held' in r.targets.brokers.values()]
 
     def envelope(**fields: Any) -> dict[str, Any]:
         return {
             "automation": True,
+            **({'held': holds()} if holds() else {}),
             **fields,
             "ingestion": ingestion,
             "today_mmdd": today_mmdd,
@@ -501,6 +544,8 @@ async def _automate(
         }
 
     if not orders:
+        if holds():
+            return ExitCode.FULL_BROKER_FAILURE, envelope(message='Reconciliation required', generated_orders=0)
         return ExitCode.SUCCESS, envelope(
             message="No due actions generated from recap", generated_orders=0
         )
@@ -513,6 +558,7 @@ async def _automate(
             context=context,
             store_path=rsa.store_path,
             messages=messages,
+            before_execute=claim,
             on_executed=record,
         )
     except CliRuntimeError as error:
@@ -530,6 +576,8 @@ async def _automate(
     # Skips are counted, not listed in the per-order statuses.
     exit_code, results = render_submission(submission, context, nothing_proposed=None)
 
+    if holds() and exit_code == ExitCode.SUCCESS:
+        exit_code = ExitCode.PARTIAL_BROKER_FAILURE if results['successful'] else ExitCode.FULL_BROKER_FAILURE
     if not submission.proposed:
         return exit_code, envelope(
             generated_orders=len(orders),

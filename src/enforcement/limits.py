@@ -32,9 +32,9 @@ def check_per_order_limit(estimated: float) -> None:
         )
 
 
-def check_daily_limit(estimated: float, audit: AuditLog) -> None:
+def check_daily_limit(estimated: float, audit: AuditLog, pending: dict[str, float] | None = None) -> None:
     cap = safety_settings.max_daily_usd()
-    spent_today = audit.sum_executed_usd_today()
+    spent_today = audit.sum_executed_usd_today(pending)
     if spent_today + estimated > cap:
         raise DailyLimitExceeded(
             f"order estimate ${estimated:.2f} + today's executed "

@@ -4,6 +4,7 @@ Orders go through the same submission flow as the CLI (`orders.submission`);
 this module only collects them and renders what became of them.
 """
 
+import math
 import sys
 import urwid
 import asyncio
@@ -105,7 +106,7 @@ def run_tui():
         body.append(
             urwid.Button(
                 "Submit All Orders",
-                on_press=lambda button: asyncio.create_task(submit_all_orders(button)),
+                on_press=start_submission,
             )
         )
         body.append(
@@ -151,9 +152,10 @@ def run_tui():
 
     def edit_price(edit, content):
         try:
-            current_order["price"] = float(content)
+            price = float(content) if content.strip() else None
         except ValueError:
-            current_order["price"] = None
+            price = math.nan
+        current_order["price"] = price if price is None or (math.isfinite(price) and price > 0) else "invalid"
         update_order_summary()
 
     def exit_program(button):
@@ -163,7 +165,10 @@ def run_tui():
         if not current_order["selected_brokers"]:
             response_box.add_response("No brokers selected!")
             return
-        if not all([current_order["ticker"], current_order["quantity"]]):
+        if current_order["price"] == "invalid":
+            response_box.add_response("Invalid limit: enter a positive price or clear the field for market.")
+            return
+        if not (current_order["ticker"] or "").strip() or (current_order["quantity"] or 0) <= 0:
             response_box.add_response(
                 "Please fill in all order details (Ticker, Quantity)!"
             )
@@ -235,23 +240,37 @@ def run_tui():
         broker_statuses.update(states)
         update_broker_status_text()
 
-    async def submit_all_orders(button):
+    submitting = False
+
+    def start_submission(button):
+        nonlocal submitting, orders
+        if submitting:
+            response_box.add_response("Batch in progress. New orders remain queued.")
+            return
         if not orders:
             response_box.add_response("No orders to submit!")
             return
+        # Detach at click time, not when the scheduled task first runs.
+        submitting = True
+        batch, orders = orders, []
+        update_order_summary()
+        asyncio.create_task(submit_all_orders(batch))
 
-        response_box.add_separator("Submitting Orders")
-        response_box.add_response(f"Submitting {len(orders)} orders...")
-        show_broker_states(
-            broker_status.queued(b for order in orders for b in order["selected_brokers"])
-        )
-        executed = []
+    async def submit_all_orders(batch):
+        nonlocal submitting
+        started = False
+
+        def before_execute(outcome):
+            nonlocal started
+            started = True
 
         def on_executed(outcome):
-            executed.append(outcome)
             show_broker_states(broker_status.advance(broker_statuses, [outcome]))
 
         try:
+            response_box.add_separator("Submitting Orders")
+            response_box.add_response(f"Submitting {len(batch)} orders...")
+            show_broker_states(broker_status.queued(b for o in batch for b in o["selected_brokers"]))
             submission = await submit_orders(
                 [
                     Order(
@@ -261,7 +280,7 @@ def run_tui():
                         price=order["price"],
                         brokers=tuple(order["selected_brokers"]),
                     )
-                    for order in orders
+                    for order in batch
                 ],
                 engine=await get_engine(),
                 init_sessions=init_live_sessions,
@@ -270,6 +289,7 @@ def run_tui():
                 emit=response_box.add_response,
                 # Interactive: a rejected order is shown and the rest still run.
                 stop_on_rejection=False,
+                before_execute=before_execute,
                 on_executed=on_executed,
             )
         except OrderRefused as refused:
@@ -282,10 +302,10 @@ def run_tui():
             show_broker_states(broker_status.settle(broker_statuses))
             response_box.add_response(f"✗ Error processing orders: {str(e)}")
             traceback.print_exc()
-            if not executed:
-                # Nothing was placed (e.g. a session failed to start): keep
-                # the queue so the operator can submit it again.
-                return
+            if not started:
+                orders[:0] = batch
+            else:
+                response_box.add_response("Dispatch started. Reconcile broker orders before re-entering this batch.")
         else:
             show_broker_states(
                 broker_status.settle(broker_status.advance(broker_statuses, submission.outcomes))
@@ -307,8 +327,9 @@ def run_tui():
                     f"🎯 Total Results: {', '.join(summary_parts)}", force_redraw=True
                 )
 
-        orders.clear()
-        update_order_summary()
+        finally:
+            submitting = False
+            update_order_summary()
 
     async def show_holdings_screen(button):
         selected_brokers = current_order["selected_brokers"]
@@ -556,8 +577,7 @@ def run_tui():
 
     def show_main_screen(button=None):
         reset_current_order()
-        main_view = create_main_menu()
-        frame.body = urwid.Padding(main_view, left=2, right=2)
+        frame.body = urwid.Padding(main, left=2, right=2)
         loop.unhandled_input = default_input_handler
         loop.draw_screen()
 

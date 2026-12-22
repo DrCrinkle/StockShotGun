@@ -165,6 +165,29 @@ class RsaStoreSweepTests(unittest.TestCase):
         self.assertEqual(history[0]["status"], "processing")
         self.assertEqual(history[1]["status"], "share_arrived")
 
+    def test_sale_before_first_sweep_is_terminal_without_a_fictional_observation(self) -> None:
+        sold_at = "2026-05-20T09:00:00"
+        self.store.mark_sold(self.position_id, sold_at)
+        self.store.mark_sold(self.position_id, "2026-05-20T10:00:00")
+        self.store.record_sweep(
+            self.position_id, SweepStatus.SHARE_ARRIVED, 1, 1, "2026-05-20T11:00:00"
+        )
+        position = self.store.list_positions(self.trade_id)[0]
+        self.assertEqual(position["sold_at"], sold_at)
+        self.assertIsNone(position["status"])
+        self.assertIsNone(position["last_checked"])
+        self.assertIsNone(position["first_checked"])
+        self.assertEqual(self.store.conn.execute("SELECT COUNT(*) FROM sweep_history").fetchone()[0], 0)
+
+    def test_stale_writer_cannot_reverse_state_even_with_a_different_iso_offset(self) -> None:
+        latest = "2026-05-20T09:00:00-05:00"
+        self.store.record_sweep(self.position_id, SweepStatus.PROCESSING, 0, 1, latest)
+        self.store.record_sweep(
+            self.position_id, SweepStatus.SHARE_ARRIVED, 1, 1, "2026-05-20T13:59:59.999999+00:00"
+        )
+        position = self.store.list_positions(self.trade_id)[0]
+        self.assertEqual((position["status"], position["last_checked"]), ("processing", latest))
+
     def test_mark_sold_sets_sold_at(self) -> None:
         self.store.record_sweep(
             self.position_id,

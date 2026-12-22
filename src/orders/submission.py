@@ -48,6 +48,8 @@ class Order:
     accounts: dict[str, list[str]] | None = None
     # Reverse-split ratio for the RSA ledger; None resolves it from a staged signal.
     split_ratio: str | None = None
+    signal_id: int | None = None
+    expected_split_date: str | None = None
 
     def __post_init__(self) -> None:
         if self.action not in ("buy", "sell"):
@@ -310,8 +312,8 @@ def ledger_terms(order: Order, store_path: str) -> LedgerTerms:
     Read before anything executes: a surface may mark the signal executed as
     soon as its order runs, after which the store no longer offers it.
     """
-    if order.split_ratio:
-        return LedgerTerms(order.split_ratio)
+    if order.signal_id is not None or order.split_ratio:
+        return LedgerTerms(order.split_ratio, order.expected_split_date, order.signal_id)
     try:
         terms = RsaService(store_path).split_terms(order.ticker, date.today())
     except Exception as exc:  # noqa: BLE001 — reported when the buy is recorded
@@ -468,6 +470,7 @@ async def execute_proposed(
     dry_run: bool,
     emit: Emit,
     stop_on_rejection: bool,
+    before_execute: Callable[[OrderOutcome], None] | None = None,
     on_executed: Callable[[OrderOutcome], None] | None = None,
 ) -> Submission:
     """The second half of the flow: execute every proposed outcome in order,
@@ -497,6 +500,8 @@ async def execute_proposed(
                 f"executing proposal {proposal_id[:12]}… for {outcome.order.label} "
                 f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
+            if before_execute is not None:
+                before_execute(outcome)
             executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
             outcome.execution = executed
             _report_execution(executed, outcome.order.label, say)
@@ -525,6 +530,7 @@ async def submit_orders(
     dry_run: bool,
     emit: Emit,
     stop_on_rejection: bool,
+    before_execute: Callable[[OrderOutcome], None] | None = None,
     on_executed: Callable[[OrderOutcome], None] | None = None,
 ) -> Submission:
     """Run `orders` through the engine and return what became of each:
@@ -543,6 +549,7 @@ async def submit_orders(
         dry_run=dry_run,
         emit=emit,
         stop_on_rejection=stop_on_rejection,
+        before_execute=before_execute,
         on_executed=on_executed,
     )
 

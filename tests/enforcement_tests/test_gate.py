@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -132,6 +134,88 @@ def test_daily_limit_enforced(core: EnforcementCore, monkeypatch: pytest.MonkeyP
     intent = _buy_intent(qty=20.0, price=5.0)
     with pytest.raises(DailyLimitExceeded):
         core.propose_order(intent, FakeProvider(), ref_price=5.0)
+
+
+def test_daily_limit_counts_only_unexpired_live_proposals(
+    core: EnforcementCore, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("SSG_MAX_DAILY_USD", "50")
+    intent = _buy_intent(dry_run=False)
+    provider = FakeProvider()
+    dry = _buy_intent()
+    rehearsal, _ = core.propose_order(dry, provider, ref_price=5.0)
+    core.gate_execute_leg(rehearsal.legs[0].token, dry, dry.targets[0])
+    core.record_leg_outcome(
+        token=rehearsal.legs[0].token, intent=dry, leg=dry.targets[0],
+        idempotency_key_value="dry", result="ok", usd_amount=50.0,
+    )
+    core.propose_order(dry, provider, ref_price=5.0)
+    pending, _ = core.propose_order(intent, provider, ref_price=5.0)
+    for candidate in (intent, dry):
+        with pytest.raises(DailyLimitExceeded):
+            core.propose_order(candidate, provider, ref_price=5.0)
+    monkeypatch.setattr(time, "time", lambda: pending.valid_until_ts)
+    core.propose_order(intent, provider, ref_price=5.0)
+    with pytest.raises(TokenExpired):
+        core.gate_execute_leg(pending.legs[0].token, intent, intent.targets[0])
+
+
+@pytest.mark.parametrize("reason", [None, "broker_sdk_failure", "broker_reported_failure"])
+def test_daily_limit_tracks_each_leg_through_consumption_and_outcome(
+    core: EnforcementCore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str | None
+):
+    monkeypatch.setenv("SSG_MAX_DAILY_USD", "100")
+    intent = _buy_intent(dry_run=False)
+    both = replace(intent, targets=(*intent.targets, BrokerAccount("Robinhood", "acc2")))
+    provider = FakeProvider()
+    proposal, _ = core.propose_order(both, provider, ref_price=5.0)
+    token = proposal.legs[0].token
+    sibling = make_core(tmp_path)
+    decision, _ = sibling.gate_execute_leg(token, intent, intent.targets[0])
+    # While the SDK call runs, expiry frees the unused sibling, not this leg.
+    monkeypatch.setattr(time, "time", lambda: proposal.valid_until_ts + 1)
+    with pytest.raises(DailyLimitExceeded):
+        core.propose_order(both, provider, ref_price=5.0)
+    sibling.record_leg_outcome(
+        token=token, intent=intent, leg=intent.targets[0],
+        idempotency_key_value=decision.idempotency_key or "",
+        result="ok" if reason is None else "error", reason=reason, usd_amount=50.0,
+    )
+    if reason == "broker_reported_failure":
+        core.propose_order(both, provider, ref_price=5.0)
+    else:
+        # Confirmed or ambiguous: exactly $50 remains committed, not $0 or $100.
+        with pytest.raises(DailyLimitExceeded):
+            core.propose_order(both, provider, ref_price=5.0)
+        core.propose_order(intent, provider, ref_price=5.0)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_proposals_cannot_share_daily_headroom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("SSG_MAX_DAILY_USD", "50")
+    cores = [make_core(tmp_path) for _ in range(2)]
+
+    def propose(core: EnforcementCore) -> bool:
+        try:
+            core.propose_order(_buy_intent(dry_run=False), FakeProvider(), ref_price=5.0)
+        except DailyLimitExceeded:
+            return False
+        return True
+
+    assert sorted(await asyncio.gather(*(asyncio.to_thread(propose, c) for c in cores))) == [False, True]
+    assert cores[0].audit.verify() == (True, 2, None)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_audit_writers_keep_one_chain(tmp_path: Path):
+    writers = [make_core(tmp_path).audit for _ in range(4)]
+    await asyncio.gather(*(
+        asyncio.to_thread(writer.append, AuditEntry(ts="", kind="propose"))
+        for writer in writers for _ in range(8)
+    ))
+    assert writers[0].verify() == (True, 32, None)
 
 
 def test_frozen_ticker_rejected(core: EnforcementCore, monkeypatch: pytest.MonkeyPatch):

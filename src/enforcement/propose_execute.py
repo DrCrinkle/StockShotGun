@@ -120,6 +120,15 @@ class ProposalStore:
                 self.conn.rollback()
                 raise
 
+    def live_commitments(self) -> dict[str, float]:
+        """Unexpired offers plus dispatched legs, before subtracting known outcomes."""
+        with self._lock:
+            return dict(self.conn.execute(
+                'SELECT l.token, l.estimated_usd FROM leg_proposals l '
+                'JOIN proposals p USING (proposal_id) WHERE p.dry_run=0 AND l.estimated_usd>0 '
+                'AND (l.consumed_at IS NOT NULL OR l.valid_until_ts>?)', (time.time(),)
+            ))
+
     def get_proposal(self, proposal_id: str) -> Proposal | None:
         with self._lock:
             head = self.conn.execute(
@@ -156,7 +165,6 @@ class ProposalStore:
         transaction; concurrent second-consume calls on the same leg token
         deterministically lose the race.
         """
-        now = time.time()
         with self._lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
@@ -167,7 +175,7 @@ class ProposalStore:
                     raise TokenInvalid("leg confirmation token not recognized")
                 if row["consumed_at"] is not None:
                     raise TokenAlreadyUsed("leg confirmation token already consumed")
-                if now >= float(row["valid_until_ts"]):
+                if time.time() >= float(row["valid_until_ts"]):
                     raise TokenExpired("leg confirmation token expired")
                 if row["intent_hash"] != supplied_intent_hash:
                     raise IntentMismatch(

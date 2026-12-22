@@ -34,14 +34,16 @@ def quantity(position: Position) -> float:
         return 0.0
 
 
-def quantity_by_account(holdings: Any, ticker: str) -> dict[str, float]:
-    """Shares of `ticker` per account, for accounts that hold any."""
+def quantity_by_account(holdings: Any, ticker: str, *, include_empty: bool = False) -> dict[str, float]:
+    """Keep zeroes when planning sales that would hit every account."""
     key = ticker.upper()
     found: dict[str, float] = {}
     for account_id, position in positions(holdings):
         symbol = position.get("symbol")
         if isinstance(symbol, str) and symbol.upper() == key:
             found[account_id] = found.get(account_id, 0.0) + quantity(position)
+    if include_empty and isinstance(holdings, dict):
+        return {str(a): found.get(str(a), 0.0) for a in holdings}
     return {account: qty for account, qty in found.items() if qty}
 
 

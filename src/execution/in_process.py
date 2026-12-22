@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from brokers import registry
+from brokers.errors import BrokerLoginFailed
 from brokers.registry import HoldingsFn, TradeFn, ValidateFn
 from brokers.accounts import BLIND_ACCOUNT_ID, is_blind
 from enforcement import (
@@ -370,14 +371,15 @@ class InProcessBroker:
                 )
             else:
                 trade_result = await self.broker.trade_fn(side, qty, ticker, price)
-        except Exception as e:  # SDK exceptions vary widely — surface as a leg-failure
+        except Exception as e:  # Only a proven pre-dispatch failure is retryable.
+            reason = 'broker_login_failed' if isinstance(e, BrokerLoginFailed) else 'broker_sdk_failure'
             self.core.record_leg_outcome(
                 token=confirmation_token,
                 intent=intent,
                 leg=leg,
                 idempotency_key_value=idem,
                 result="error",
-                reason="broker_sdk_failure",
+                reason=reason,
                 usd_amount=leg_usd(qty, price),
             )
             return PlaceResult(
@@ -386,23 +388,22 @@ class InProcessBroker:
                 account_id=account_id,
                 idempotency_key=idem,
                 dry_run=False,
-                reason="broker_sdk_failure",
+                reason=reason,
                 detail=str(e),
             )
 
-        # Only `True` means the broker placed the order. `False` is a definite
-        # refusal; `None` is a broker that was skipped (no session) or bailed
-        # before sending (no token, no accounts). Neither placed anything, so
-        # neither may be recorded as placed. An outcome the broker cannot know
-        # (a timeout after submit) must RAISE, which records broker_sdk_failure.
+        # Legacy adapters fold lost replies into False. Treat this as unresolved
+        # unless the adapter explicitly distinguishes it from a rejection.
         if trade_result is not True:
+            definite = trade_result is None or (trade_result is False and self.broker.spec.definitive_refusal)
+            reason = 'broker_reported_failure' if definite else 'broker_outcome_unknown'
             self.core.record_leg_outcome(
                 token=confirmation_token,
                 intent=intent,
                 leg=leg,
                 idempotency_key_value=idem,
                 result="error",
-                reason="broker_reported_failure",
+                reason=reason,
                 usd_amount=leg_usd(qty, price),
             )
             return PlaceResult(
@@ -411,12 +412,9 @@ class InProcessBroker:
                 account_id=account_id,
                 idempotency_key=idem,
                 dry_run=False,
-                reason="broker_reported_failure",
-                detail=(
-                    f"{self.name} trade fn returned "
-                    f"{trade_result if trade_result in (False, None) else type(trade_result).__name__}"
-                    " (order not placed)"
-                ),
+                reason=reason,
+                detail=(f'{self.name} trade fn returned {trade_result} (order not placed)' if definite
+                        else f'{self.name} did not confirm placement; reconcile before retrying'),
             )
 
         self.core.record_leg_outcome(

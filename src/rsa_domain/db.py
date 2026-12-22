@@ -56,6 +56,22 @@ LEDGER_SCHEMA = """
                 UNIQUE(trade_id, broker, account_id)
             );
 
+            CREATE INDEX IF NOT EXISTS ix_rsa_trades_ticker ON rsa_trades(ticker);
+
+            -- Keys identify original dispatch legs, not expanded holdings snapshots.
+            CREATE TABLE IF NOT EXISTS rsa_execution_legs (
+                broker TEXT NOT NULL, account_id TEXT NOT NULL, execution_key TEXT NOT NULL,
+                trade_id INTEGER NOT NULL REFERENCES rsa_trades(id),
+                PRIMARY KEY (broker, account_id, execution_key)
+            );
+            CREATE INDEX IF NOT EXISTS ix_rsa_execution_trade ON rsa_execution_legs(trade_id);
+
+            -- A confirmed disposition can predate the first holdings observation.
+            CREATE TABLE IF NOT EXISTS rsa_position_sales (
+                position_id INTEGER PRIMARY KEY REFERENCES rsa_positions(id),
+                sold_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS sweep_state (
                 position_id INTEGER PRIMARY KEY REFERENCES rsa_positions(id),
                 status TEXT NOT NULL,

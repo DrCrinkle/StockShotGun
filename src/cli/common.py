@@ -148,6 +148,7 @@ async def submit(
     context: Any,
     store_path: str,
     messages: MessageSink,
+    before_execute: Callable[[OrderOutcome], None] | None = None,
     on_executed: Callable[[OrderOutcome], None] | None = None,
 ) -> Submission:
     """Run `orders` through the submission flow for a CLI command.
@@ -164,6 +165,7 @@ async def submit(
             dry_run=is_rehearsal(context),
             emit=messages,
             stop_on_rejection=True,
+            before_execute=before_execute,
             on_executed=on_executed,
         )
     except OrderRefused as refused:

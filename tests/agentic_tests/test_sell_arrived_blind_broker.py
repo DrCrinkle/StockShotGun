@@ -15,14 +15,15 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from agentic.router.rsa_tools import RsaTools
+from execution.engine import PermissiveAccountStatusProvider
 from execution.in_process import InProcessBroker
 from harness import fake_broker, make_core, rsa_router, seed_trade
 
 
 def _blind_engine(
     tmp_path: Path, held: dict[str, float], ledger: dict[str, int]
-) -> tuple[ExecutionEngine, int, list[tuple[Any, ...]]]:
+) -> tuple[RsaTools, int, list[tuple[Any, ...]]]:
     """A blind broker "Blind" whose accounts hold `held` (account -> shares
     of TSLA), and a 1:25 trade whose ledger has `ledger` (account ->
     pre-split qty) there."""
@@ -57,6 +58,13 @@ def _blind_engine(
         store_path=str(db_path),
     )
     return engine, trade_id, calls
+
+
+def test_unrecorded_empty_sibling_blocks_a_blind_sale(tmp_path: Path):
+    engine, trade_id, calls = _blind_engine(tmp_path, {'A': 1, 'B': 0}, {'A': 25})
+    out = asyncio.run(engine.sell_arrived(trade_id, price=10.0))
+    assert not out['ok'] and not out.get('proposals')
+    assert calls == []
 
 
 def test_expanded_positions_sell_as_one_blind_leg(tmp_path: Path):

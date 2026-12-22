@@ -361,7 +361,12 @@ class BrowserBrokerClient:
         # One browser can drive one order at a time. The lock is taken outside
         # the timeout so queued orders do not time out while they wait.
         async with self._trade_lock:
-            await self._ensure_authenticated()
+            from .errors import BrokerLoginFailed
+            try:
+                await self._ensure_authenticated()
+            except Exception as exc:
+                # No order code ran. A later timeout inside _trade_impl is different.
+                raise BrokerLoginFailed(type(self).__name__, exc) from exc
             return await asyncio.wait_for(
                 self._trade_impl(side, qty, ticker, price), timeout=self.TRADE_TIMEOUT_S
             )

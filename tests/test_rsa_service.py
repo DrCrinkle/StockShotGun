@@ -10,7 +10,8 @@ import pytest
 
 from harness import seed_trade
 from rsa_domain.ledger import RsaStore
-from rsa_domain.service import InvalidSplitRatio, RsaService, SignalSource
+from rsa_domain.service import InvalidSplitRatio, RsaService, SignalSource, TradeRefused
+from rsa_domain.sweep import SweepStatus
 from rsa_domain.signals import nasdaq
 
 NOW = datetime(2026, 7, 1, 12, 0, 0)
@@ -169,6 +170,76 @@ def test_persist_records_reads_and_never_overwrites_with_a_failed_one(tmp_path):
     store.close()
     assert states == {fennel: "share_arrived", public: "awaiting_split", tradier: None}
     assert observed_at == {NOW.isoformat()}
+
+
+@pytest.mark.parametrize("persist", [False, True])
+@pytest.mark.parametrize("change", ["newer_sweep", "sale"])
+def test_a_late_holdings_read_cannot_reopen_a_position_or_supersede_newer_data(
+    tmp_path, persist, change
+):
+    db = tmp_path / "db.sqlite3"
+    trade_id, (position,) = _ledger(db, positions=[("Fennel", "A1", 25)])
+    newer = "2026-07-01T12:00:00.000001"
+
+    async def slow_read(broker, symbol):
+        # A second connection commits after the slow sweep loaded the trade.
+        other = RsaStore(str(db))
+        try:
+            if change == "sale":
+                other.mark_sold(position, newer)
+            else:
+                other.record_sweep(position, SweepStatus.PROCESSING, 0, 1, newer)
+        finally:
+            other.close()
+        return {"A1": [{"symbol": symbol, "quantity": 1}]}
+
+    sweep = _sweep_trade(db, trade_id, slow_read, persist=persist)
+    assert sweep.results[0].status == SweepStatus.SKIPPED
+    assert sweep.persisted_position_ids == []
+    [current] = RsaService(str(db)).trade(trade_id).positions
+    if change == "sale":
+        assert current.sold_at == newer and current.last_checked is None
+    else:
+        assert (current.status, current.observed_qty, current.last_checked) == ("processing", 0, newer)
+        assert current.sold_at is None
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_simultaneous_recorders_share_one_execution_even_as_holdings_change(tmp_path, keyed):
+    db = str(tmp_path / "ledger.db")
+    leg = {"ok": True, "broker": "Public", "account_id": "primary"}
+    if keyed:
+        leg["idempotency_key"] = "buy-one"
+    execution = {"qty": 25, "results": [leg]}
+
+    def record(visible):
+        read = _reader({"Public": {a: [{"symbol": "AREB", "quantity": 25}] for a in visible}})
+        try:
+            result = asyncio.run(RsaService(db).record_trade(
+                ticker="AREB", split_ratio="1 : 25", execution=execution, read_holdings=read
+            ))
+            return "written", result.trade_id
+        except TradeRefused as exc:
+            return "duplicate", exc.trade_id
+
+    async def race():
+        return await asyncio.gather(asyncio.to_thread(record, []), asyncio.to_thread(record, ["A", "B"]))
+
+    outcomes = asyncio.run(race())
+    assert sorted(outcomes) == [("duplicate", 1), ("written", 1)]
+    assert len(RsaService(db).status().trades) == 1
+
+
+def test_legacy_open_positions_guard_an_upgrade_retry_with_a_key(tmp_path):
+    db = tmp_path / "db.sqlite3"
+    trade_id, _ = _ledger(db, ratio="1 : 25", positions=[("Fennel", "A1", 25)])
+    leg = {"ok": True, "broker": "Fennel", "account_id": "A1", "idempotency_key": "old"}
+    with pytest.raises(TradeRefused) as exc:
+        asyncio.run(RsaService(str(db)).record_trade(
+            ticker="AREB", split_ratio="2:50", execution={"qty": 25, "results": [leg]},
+            read_holdings=_reader({}),
+        ))
+    assert exc.value.trade_id == trade_id
 
 
 def test_brokers_narrow_the_positions_swept(tmp_path):

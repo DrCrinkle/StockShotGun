@@ -712,8 +712,8 @@ class ChaseClient(BrowserBrokerClient):
                         h for h in holdings if h["symbol"].upper() == ticker.upper()
                     ]
 
+                all_holdings[account_id] = holdings
                 if holdings:
-                    all_holdings[account_id] = holdings
                     broker_event(
                         f"Account {account_id}: {len(holdings)} position(s)",
                         logger=logger,

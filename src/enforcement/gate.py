@@ -109,17 +109,19 @@ class EnforcementCore:
             )
             estimated = estimate_usd(filtered, ref_price)
             check_per_order_limit(estimated)
-            check_daily_limit(estimated, self.audit)
-            self.audit.require_intact()
             unit_cost = leg_usd(filtered.qty, filtered.price, ref_price) or 0.0
             estimated_per_leg = {target: unit_cost for target in filtered.targets}
-            proposal = _propose_fanout(
-                intent=filtered,
-                estimated_usd_total=estimated,
-                estimated_usd_per_leg=estimated_per_leg,
-                store=self.proposal_store,
-                ttl_seconds=self.proposal_ttl_seconds,
-            )
+            # Commit the reservation before the next writer checks headroom.
+            with self.audit.serialized():
+                check_daily_limit(estimated, self.audit, self.proposal_store.live_commitments())
+                self.audit.require_intact()
+                proposal = _propose_fanout(
+                    intent=filtered,
+                    estimated_usd_total=estimated,
+                    estimated_usd_per_leg=estimated_per_leg,
+                    store=self.proposal_store,
+                    ttl_seconds=self.proposal_ttl_seconds,
+                )
             self.audit.append(
                 AuditEntry(
                     ts="",
@@ -187,8 +189,15 @@ class EnforcementCore:
             )
         consumed: LegProposal | None = None
         if leg_token:
-            consumed = self.proposal_store.consume_leg(leg_token, intent_hash(normalized))
-        self.breaker.check(leg.broker)
+            with self.audit.serialized():
+                consumed = self.proposal_store.consume_leg(leg_token, intent_hash(normalized))
+        try:
+            self.breaker.check(leg.broker)
+        except GateError as exc:
+            if consumed is not None:
+                self.audit.append(AuditEntry(ts='', kind='execute', token=leg_token,
+                                             dry_run=normalized.dry_run, result='rejected', reason=exc.reason))
+            raise
         key = idempotency_key(leg_token or "dryrun", leg.broker, leg.account_id)
         return GateDecision(allowed=True, idempotency_key=key), consumed
 

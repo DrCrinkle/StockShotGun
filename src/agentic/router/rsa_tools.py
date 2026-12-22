@@ -367,7 +367,7 @@ class RsaTools:
                 for c in sweep_result["classifications"]
             ],
             {
-                broker: holdings_reader.quantity_by_account(holdings, ticker)
+                broker: holdings_reader.quantity_by_account(holdings, ticker, include_empty=True)
                 for (broker, symbol), holdings in reads.items()
                 if symbol == ticker
             },

@@ -120,6 +120,150 @@ def _execution(pid, side, legs, ticker="TSLA"):
 # --- buys -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize('phase', ['validate_targets', 'execute_order'])
+def test_overlap_dispatches_once(tmp_path, phase, monkeypatch):
+    """Start another invocation while the first holds either a stale plan or a live attempt."""
+    from cli_runtime import CliRuntimeError
+
+    db = str(tmp_path / 's.db')
+    _seed_buy(db)
+    first, second = FakeEngine(), FakeEngine()
+    original = getattr(first, phase)
+
+    async def interleave(**kw):
+        args = SimpleNamespace(recap_file=str(tmp_path / 'recap.txt'), db_path=db,
+                               today_mmdd=None, default_qty=1, broker=['Public'])
+        context = SimpleNamespace(output_format='json', mock_brokers=False, dry_run=False)
+        await run_automate(args, None, context, Brokerage(second, _no_sessions))
+        return await original(**kw)
+
+    monkeypatch.setattr(first, phase, interleave)
+    try:
+        _run(tmp_path, db, first, broker=('Public',))
+    except CliRuntimeError as exc:
+        assert exc.exit_code == ExitCode.FULL_BROKER_FAILURE
+    assert sum(len(e.calls_to('execute_order')) for e in (first, second)) == 1
+    assert _statuses(db, 'buy_signals') == {1: 'executed'}
+
+
+@pytest.mark.parametrize('reason', ['broker_sdk_failure', 'exception', 'interrupted'])
+def test_ambiguous_buy_is_held_across_runs(tmp_path, reason):
+    db = str(tmp_path / 's.db')
+    _seed_buy(db)
+    if reason == 'interrupted':
+        with pytest.raises(RuntimeError, match='lost reply'):
+            _run(tmp_path, db, FakeEngine(executions=[RuntimeError('lost reply')]), broker=('Public',))
+    else:
+        leg = PlaceResult('Public', 'primary', False, False, 'k', reason=reason)
+        result = ExecutionResult('p1', False, 'TSLA', 'buy', 1, (leg,))
+        _run(tmp_path, db, FakeEngine(executions=[result]), broker=('Public',))
+    retry = FakeEngine()
+    code, data = _run(tmp_path, db, retry, broker=('Public',))
+    assert not retry.calls_to('execute_order')
+    assert code == ExitCode.FULL_BROKER_FAILURE
+    assert data['held'][0]['brokers'] == ['Public']
+    assert any('reconcil' in m.lower() for m in data['messages'])
+
+
+def test_completed_subset_cannot_close_over_another_runs_new_debt(tmp_path, monkeypatch):
+    db = str(tmp_path / 's.db')
+    _seed_buy(db)
+    engine = FakeEngine()
+    dispatch = engine.execute_order
+
+    async def concurrent_selection(**kwargs):
+        RsaService(db).need_brokers('buy', 1, ['Tradier'], datetime.now())
+        return await dispatch(**kwargs)
+
+    monkeypatch.setattr(engine, 'execute_order', concurrent_selection)
+    _, result = _run(tmp_path, db, engine, broker=('Public',))
+    assert result['executed_buy_signals'] == []
+    assert result['still_owed'][0]['brokers'] == ['Tradier']
+    assert _statuses(db, 'buy_signals') == {1: 'pending'}
+
+
+def test_adapter_that_swallows_a_timeout_is_not_retried(tmp_path, monkeypatch, broker_sessions):
+    from brokers import fennel, registry
+    from execution.in_process import resolve_broker
+
+    db = str(tmp_path / 's.db')
+    _seed_buy(db)
+    broker_sessions['Fennel'] = {'access_token': 'test', 'account_ids': ['A']}
+    requests = []
+
+    async def lost_reply(url, **kwargs):
+        requests.append(kwargs['json']['account_id'])
+        raise TimeoutError('reply lost after submit')
+
+    monkeypatch.setattr(fennel.http_client, 'post', lost_reply)
+    spec = registry.get('Fennel')
+    assert spec is not None
+    for index in range(2):
+        engine = _engine_over(tmp_path / str(index), resolve_broker(spec))
+        _, data = _run(tmp_path, db, engine, broker=('Fennel',))
+        assert requests == ['A']
+        assert data['held'][0]['brokers'] == ['Fennel']
+
+
+@pytest.mark.parametrize('placed', [True, False])
+def test_known_result_follows_supersession_during_dispatch(tmp_path, monkeypatch, placed):
+    db = str(tmp_path / 's.db')
+    engine = FakeEngine(holdings=_holds({'Tradier': 2}))
+
+    async def finish(**kwargs):
+        for suffix in ('updated', 'reconfirmed'):
+            RsaService(db).ingest_recap(STOCK_BACK.format('Tradier ' + suffix), datetime.now())
+        return _execution(kwargs['proposal_id'], 'sell', [('Tradier', 'primary', placed)], 'KAPA')
+
+    monkeypatch.setattr(engine, 'execute_order', finish)
+    _run(tmp_path, db, engine, recap=STOCK_BACK.format('Tradier'))
+    followup = FakeEngine(holdings=_holds({'Tradier': 2}))
+    _, data = _run(tmp_path, db, followup)
+    assert not data.get('held')
+    assert len(followup.calls_to('execute_order')) == int(not placed)
+    assert _statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'superseded', 3: 'executed'}
+
+
+def test_lazy_login_failure_never_reaches_dispatch_and_can_retry(tmp_path):
+    from brokers.browser_utils import BrowserBrokerClient
+    from harness import fake_broker
+
+    attempts = []
+    class Client(BrowserBrokerClient):
+        async def _authenticate(self):
+            attempts.append('login')
+            if len(attempts) == 1:
+                raise RuntimeError('login unavailable')
+
+        async def _trade_impl(self, side, qty, ticker, price):
+            attempts.append('sent')
+            return True
+
+    async def positions(ticker):
+        return {}
+
+    db = str(tmp_path / 's.db')
+    _seed_buy(db)
+    client = Client('test', 'test')
+    broker = fake_broker('Chase', trade_fn=client.trade, holdings_fn=positions)
+    for _ in range(2):
+        _run(tmp_path, db, _engine_over(tmp_path, broker), broker=('Chase',))
+    assert attempts == ['login', 'login', 'sent']
+
+
+def test_supersession_preserves_pending_reconciliation(tmp_path):
+    db = str(tmp_path / 's.db')
+    first = FakeEngine(holdings=_holds({'Tradier': 2}), executions=[RuntimeError('lost reply')])
+    with pytest.raises(RuntimeError):
+        _run(tmp_path, db, first, recap=STOCK_BACK.format('Tradier'))
+    second = FakeEngine(holdings=_holds({'Tradier': 2}))
+    _, data = _run(tmp_path, db, second, recap=STOCK_BACK.format('Tradier updated'))
+    RsaService(db).mark_sell_executed(1, datetime.now())
+    assert _statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'pending'}
+    assert not second.calls_to('execute_order')
+    assert data['held'][0]['id'] == 2
+
+
 def test_a_buy_a_broker_sat_out_is_retried_only_at_that_broker(tmp_path):
     db = str(tmp_path / "s.sqlite3")
     _seed_buy(db)

@@ -151,6 +151,8 @@ class DueBuy:
 
     id: int
     ticker: str
+    ratio: str | None
+    expected_split_date: str | None
 
 
 @dataclass(frozen=True)
@@ -334,12 +336,14 @@ class RsaService:
         ]
 
         persisted: list[int] = []
-        if persist:
-            with self._ledger() as ledger:
-                for result in results:
-                    if result.position_id is None or result.status in _UNREAD:
-                        continue
-                    ledger.record_sweep(
+        # Recheck after network I/O even on proposal-only sweeps. Preserve skipped
+        # siblings so the blind sell planner cannot mistake a subset for the whole.
+        with self._ledger() as ledger:
+            for result in results:
+                if result.position_id is None or result.status in _UNREAD:
+                    continue
+                if persist:
+                    accepted = ledger.record_sweep(
                         position_id=result.position_id,
                         status=result.status,
                         observed_qty=result.observed_qty,
@@ -347,6 +351,12 @@ class RsaService:
                         observed_at=now.isoformat(),
                         details=result.details or None,
                     )
+                else:
+                    accepted = ledger.may_observe(result.position_id, now.isoformat())
+                if not accepted:
+                    result.status = SweepStatus.SKIPPED
+                    result.details = 'Already sold or a more recent sweep exists'
+                elif persist:
                     persisted.append(result.position_id)
         return TradeSweep(trade, results, persisted)
 
@@ -394,7 +404,11 @@ class RsaService:
                 "to sweep or sell"
             )
 
-        legs = [leg for leg in execution.get("results", []) if leg.get("ok")]
+        if execution.get('side', 'buy') != 'buy':
+            raise TradeRefused('only buy executions can open ledger positions')
+        legs = [leg for leg in execution.get('results', []) if leg.get('ok') is True]
+        if any(leg.get('dry_run') for leg in legs):
+            raise TradeRefused('cannot record a dry-run leg as a live purchase')
         if not legs:
             raise TradeRefused(
                 "execution has zero successful (ok=True) legs — "
@@ -428,16 +442,30 @@ class RsaService:
                     f"{expected_split_date!r}: {exc}"
                 ) from exc
 
-        # Reflect the broker's real account fan-out before computing dedupe
-        # keys or writing positions, so both describe actual holdings.
+        # A later holdings snapshot can differ even for the very same dispatch.
+        keys = {
+            (str(leg['broker']), str(leg.get('account_id') or ''), str(leg['idempotency_key']))
+            for leg in legs if leg.get('idempotency_key')
+        }
+        blind = {str(leg['broker']) for leg in legs if is_blind(leg.get('account_id'))}
+        fully_keyed = len(keys) == len(legs)
         legs, expansion_notes = await expand_blind_legs(ticker, legs, read_holdings)
         positions = [
             (str(leg["broker"]), str(leg.get("account_id") or ""), pre_split_qty)
             for leg in legs
         ]
 
+        def shape(items: list[tuple[str, str, int]]) -> set[tuple[str, str, int]]:
+            return {(b, '' if b in blind else a, q) for b, a, q in items}
+
         with self._ledger() as ledger:
-            for existing in ledger.load_trades():
+            # No broker I/O while holding the writer slot. record_trade commits
+            # the trade, positions and keys together; on refusal close rolls back.
+            ledger.conn.execute('BEGIN IMMEDIATE')
+            prior = ledger.prior_execution(keys)
+            if prior is not None:
+                raise TradeRefused(f'duplicate: execution already recorded in trade #{prior}', trade_id=prior)
+            for existing in ledger.replay_candidates(ticker, legacy_only=fully_keyed):
                 # Compared as splits, not text: "1 : 20" and "1:20" are one.
                 if (
                     existing.ticker != ticker
@@ -448,7 +476,7 @@ class RsaService:
                 existing_keys = sorted(
                     (p.broker, p.account_id, p.pre_split_qty) for p in existing.positions
                 )
-                if existing_keys == sorted(positions):
+                if shape(existing_keys) == shape(positions):
                     raise TradeRefused(
                         f"duplicate: open trade #{existing.id} for "
                         f"{ticker} {split_ratio} already has an "
@@ -461,6 +489,7 @@ class RsaService:
                 positions,
                 expected_split_date=expected_split_date,
                 signal_id=signal_id,
+                execution_keys=keys if fully_keyed else None,
             )
         return RecordedTrade(trade_id, len(positions), expansion_notes)
 
@@ -491,7 +520,10 @@ class RsaService:
         """Pending buy signals due on or before `today`, oldest first."""
         with self._signals() as store:
             rows = store.get_due_buy_signals(today)
-        return [DueBuy(int(row["id"]), str(row["ticker"])) for row in rows]
+        return [
+            DueBuy(int(r['id']), str(r['ticker']), r['ratio'], split_date_iso(r['target_date'], today))
+            for r in rows
+        ]
 
     def pending_sells(self) -> list[PendingSell]:
         """Sell triggers not yet executed, oldest first."""
@@ -535,15 +567,26 @@ class RsaService:
         with self._signals() as store:
             store.need_brokers(kind, source_id, brokers, now)
 
+    def finish_source(self, kind: str, source_id: int, empty: set[str], now: datetime) -> bool:
+        with self._signals() as store:
+            return store.finish_source(kind, source_id, empty, now)
+
+    def claim_targets(
+        self, kind: str, source_id: int, accounts: dict[str, list[str]], proposal_id: str, now: datetime
+    ) -> bool:
+        with self._signals() as store:
+            return store.claim_targets(kind, source_id, accounts, proposal_id, now)
+
     def set_target_states(
-        self, kind: str, source_id: int, states: list[TargetState], now: datetime
+        self, kind: str, source_id: int, states: list[TargetState], now: datetime,
+        proposal_id: str | None = None,
     ) -> None:
         """Record outcomes for a source in one transaction. A placed account
         or a done broker never moves back to failed or owed."""
         if not states:
             return
         with self._signals() as store:
-            store.set_target_states(kind, source_id, states, now)
+            store.set_target_states(kind, source_id, states, now, proposal_id)
 
     @contextmanager
     def rehearsal(self) -> Iterator[RsaService]:

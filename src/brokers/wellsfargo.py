@@ -571,9 +571,9 @@ class WellsFargoClient(BrowserBrokerClient):
                         h for h in holdings if h["symbol"].upper() == ticker.upper()
                     ]
 
+                account_key = account_number if account_number else account_name
+                all_holdings[account_key] = holdings
                 if holdings:
-                    account_key = account_number if account_number else account_name
-                    all_holdings[account_key] = holdings
                     broker_event(
                         f"Found {len(holdings)} position(s) in {account_name}",
                         logger=logger,

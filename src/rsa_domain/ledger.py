@@ -55,6 +55,25 @@ class RsaStore:
     def __init__(self, db_path: str) -> None:
         self.conn = db.open_ledger(db_path)
 
+    def prior_execution(self, keys: set[tuple[str, str, str]]) -> int | None:
+        for key in keys:
+            row = self.conn.execute(
+                'SELECT trade_id FROM rsa_execution_legs WHERE broker=? AND account_id=? AND execution_key=?',
+                key,
+            ).fetchone()
+            if row:
+                return int(row['trade_id'])
+        return None
+
+    def replay_candidates(self, ticker: str, *, legacy_only: bool) -> list[LedgerTrade]:
+        rows = self.conn.execute(
+            'SELECT id, ticker, split_ratio, expected_split_date, signal_id, notes, created_at '
+            'FROM rsa_trades t WHERE ticker=? AND (?=0 OR NOT EXISTS '
+            '(SELECT 1 FROM rsa_execution_legs l WHERE l.trade_id=t.id)) ORDER BY id DESC',
+            (ticker, int(legacy_only)),
+        )
+        return [self._trade(row) for row in rows]
+
     def record_trade(
         self,
         ticker: str,
@@ -63,6 +82,8 @@ class RsaStore:
         expected_split_date: str | None = None,
         signal_id: int | None = None,
         now: datetime | None = None,
+        *,
+        execution_keys: set[tuple[str, str, str]] | None = None,
     ) -> int:
         """A trade and its `(broker, account_id, pre_split_qty)` positions,
         written together or not at all."""
@@ -70,6 +91,11 @@ class RsaStore:
             trade_id = self._insert_trade(ticker, split_ratio, expected_split_date, signal_id, now)
             for broker, account_id, pre_split_qty in positions:
                 self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
+            if execution_keys:
+                self.conn.executemany(
+                    'INSERT INTO rsa_execution_legs(broker, account_id, execution_key, trade_id) VALUES (?,?,?,?)',
+                    [(*key, trade_id) for key in execution_keys],
+                )
         return trade_id
 
     def _insert_trade(
@@ -112,6 +138,19 @@ class RsaStore:
         assert position_id is not None
         return position_id
 
+    def may_observe(self, position_id: int, observed_at: str) -> bool:
+        row = self.conn.execute(
+            'SELECT s.last_checked, COALESCE(s.sold_at, sale.sold_at) AS sold_at '
+            'FROM rsa_positions p LEFT JOIN sweep_state s ON s.position_id=p.id '
+            'LEFT JOIN rsa_position_sales sale ON sale.position_id=p.id WHERE p.id=?', (position_id,)
+        ).fetchone()
+        if row is None or row['sold_at'] is not None:
+            return False
+        previous = row['last_checked']
+        return previous is None or (
+            datetime.fromisoformat(previous).timestamp() <= datetime.fromisoformat(observed_at).timestamp()
+        )
+
     def record_sweep(
         self,
         position_id: int,
@@ -120,8 +159,11 @@ class RsaStore:
         expected_post_qty: int | None,
         observed_at: str,
         details: str | None = None,
-    ) -> None:
+    ) -> bool:
         with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            if not self.may_observe(position_id, observed_at):
+                return False
             self.conn.execute(
                 """
                 INSERT INTO sweep_state(
@@ -154,12 +196,19 @@ class RsaStore:
                 (position_id, observed_at, status, observed_qty, expected_post_qty, details),
             )
 
+        return True
+
     def mark_sold(self, position_id: int, sold_at: str) -> None:
         with self.conn:
-            self.conn.execute(
-                "UPDATE sweep_state SET sold_at = ? WHERE position_id = ?",
+            updated = self.conn.execute(
+                'UPDATE sweep_state SET sold_at = COALESCE(sold_at, ?) WHERE position_id = ?',
                 (sold_at, position_id),
             )
+            if not updated.rowcount:
+                self.conn.execute(
+                    'INSERT INTO rsa_position_sales(position_id, sold_at) VALUES (?,?) '
+                    'ON CONFLICT(position_id) DO NOTHING', (position_id, sold_at)
+                )
 
     def get_trade(self, trade_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -180,9 +229,10 @@ class RsaStore:
             SELECT
                 p.id, p.trade_id, p.broker, p.account_id, p.pre_split_qty, p.created_at,
                 s.status, s.observed_qty, s.expected_post_qty,
-                s.first_checked, s.last_checked, s.sold_at
+                s.first_checked, s.last_checked, COALESCE(s.sold_at, sale.sold_at) AS sold_at
             FROM rsa_positions p
             LEFT JOIN sweep_state s ON s.position_id = p.id
+            LEFT JOIN rsa_position_sales sale ON sale.position_id = p.id
             WHERE p.trade_id = ?
             ORDER BY p.id
             """,

@@ -4,8 +4,8 @@ slug: stockshotgun-agentic-rearch
 project: StockShotGun
 effort: E3
 effort_source: classifier
-phase: build
-progress: 42/53
+phase: climbing
+progress: 61/72
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
 updated: 2026-05-27T18:15:00-07:00
@@ -139,6 +139,22 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 - [x] ISC-61: Every placed Public SELL reports what Public's account history says it was charged (the rows' `fees`, plus proceeds withheld beyond them, plus any separate fee or debit row for the ticker), loudly (`⚠⚠ PUBLIC FEE CHARGED`) above the routine $0.01 regulatory fee every Public sell carries _(2026-12-17: `tests/test_public_fee_guard.py` routine / fees-field / withheld / separate-row / dividend-reinvest cases; read-only live run of the matcher on real Oct 2 sells in 3 accounts returned $0.01 routine with no false alarm. Unverified: no sell since Public's Dec 9 fee change, so where a $0.99 fee posts is unobserved; a fee posted after the ~50s follow window is not seen)_
 - [x] ISC-62: Anti: a Public sell's fee is never reported as "no fee" when it could not be read (order not filled, fill not posted, more sell rows than the fill, read error, a symbol-less debit in the window), and a fee-read failure never changes the sell's placed result _(2026-12-17: `tests/test_public_fee_guard.py` UNKNOWN / UNCERTAIN cases, `::test_history_error_is_unknown_and_the_sell_still_counts_as_placed`, `::test_network_failure_reading_the_fee_does_not_fail_the_sell`)_
 
+**F13 — State transitions (2026-12-21)**
+
+- [x] ISC-63: The [state-machine register](docs/state-machines.md) maps each explicit or inferred lifecycle to owners, invariants, guarded transitions, effects, ranked failure traces, verification status.
+- [x] ISC-64: Automation never redispatches unresolved work after contention, interruption, unknown placement or supersession. SM-1.
+- [x] ISC-64.1: Proven non-submission remains retryable, including lazy login failure. SM-1.
+- [x] ISC-65: A blind automated sell requires one common positive quantity for every reported destination, otherwise staying owed. SM-2.
+- [x] ISC-66: An automated buy keeps its source terms through ledger capture even with multiple pending rounds. SM-7.
+- [x] ISC-67: Each TUI submission owns only its click-time batch through overlapping submissions or additions. SM-3.
+- [x] ISC-67.1: An invalid TUI limit never becomes a market order. SM-3.
+- [x] ISC-68: Outstanding priced commitments cannot spend the same daily headroom twice across cooperating processes sharing local stores. SM-4.
+- [x] ISC-68.1: A rehearsal consumes no live budget. SM-4.
+- [x] ISC-69: Distinct keyed executions get distinct ledger records even for equal positions, with atomic replay deduplication. Historical unkeyed rows retain conservative fallback. SM-5.
+- [x] ISC-69.1: A recorded disposition excludes a position from subsequent sell planning. SM-6.
+- [x] ISC-70: Stale writers cannot undo a terminal signal decision. SM-7.
+- [x] ISC-70.1: Late holdings reads cannot supersede newer observations. SM-6.
+
 ## Test Strategy
 
 | isc | type | check | threshold | tool |
@@ -168,6 +184,19 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 | ISC-60 | bash | session calendar, out-of-session sell sends no POST, buy unaffected, automate trigger stays owed | exit 0 | `.venv/bin/python -m pytest -q tests/test_market_hours.py tests/test_public_fee_guard.py -k "session or preflight or trading" tests/test_cli_automate_golden.py::test_automate_defers_a_public_sell_held_outside_the_session` |
 | ISC-61 | bash | routine $0.01 reported quietly; fees-field, withheld and separate-row charges reported loudly; dividend reinvest ignored | exit 0 | `.venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k "fee or withheld or separately or dividend"` |
 | ISC-62 | bash | unreadable fee reads UNKNOWN or UNCERTAIN, never no fee, and the sell stays placed | exit 0 | `.venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k "unknown or unfilled or not_yet or history_error or network or unattributable or symbol_less"` |
+| ISC-63 | manual | Compare docs/state-machines.md to production writers and test traces | all mapped | review |
+| ISC-64 | bash | overlap, interruption and retry | exit 0 | `.venv/bin/python -m pytest -q tests/test_automate_targets.py tests/test_cli_automate_golden.py` |
+| ISC-65 | bash | multi-account sell sizing | exit 0 | `.venv/bin/python -m pytest -q tests/test_cli_automate_golden.py tests/agentic_tests/test_sell_arrived_blind_broker.py` |
+| ISC-66 | bash | source identity | exit 0 | `.venv/bin/python -m pytest -q tests/test_cli_automate_golden.py` |
+| ISC-67 | bash | TUI admission and concurrency | exit 0 | `.venv/bin/python -m pytest -q tests/test_tui*.py` |
+| ISC-68 | bash | priced daily budget | exit 0 | `.venv/bin/python -m pytest -q tests/enforcement_tests` |
+| ISC-69 | bash | replay, sales and sweep | exit 0 | `.venv/bin/python -m pytest -q tests/test_rsa*.py tests/agentic_tests/test_record_rsa_trade.py` |
+| ISC-70 | bash | concurrent dispositions | exit 0 | `.venv/bin/python -m pytest -q tests/test_calendar_signals_store.py tests/test_automate_targets.py` |
+| ISC-64.1 | bash | proven refusal | exit 0 | `.venv/bin/python -m pytest -q tests/test_automate_targets.py -k lazy_login_failure` |
+| ISC-67.1 | bash | invalid limit | exit 0 | `.venv/bin/python -m pytest -q tests/test_tui_session_shutdown.py -k bad_limit` |
+| ISC-68.1 | bash | rehearsal | exit 0 | `.venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k unexpired_live` |
+| ISC-69.1 | bash | sold siblings | exit 0 | `.venv/bin/python -m pytest -q tests/agentic_tests/test_record_rsa_trade.py -k sold_sibling` |
+| ISC-70.1 | bash | stale reads | exit 0 | `.venv/bin/python -m pytest -q tests/test_rsa_store.py tests/test_rsa_service.py` |
 
 ## Features
 
@@ -188,8 +217,12 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 | F10-Observability | Router + per-broker MCP invocation logging with structured fields; audit log hash chain verification command | ISC-30, ISC-31, ISC-32, ISC-45 | F0, F2a, F2b | yes |
 | F12-PublicSellFeeGuard | **SHIPPED 2026-12-17.** Regular-session hold on Public sells (`src/market_hours.py`, `publicValidate`, guard in `publicTrade`) and fee read-back from Public's account history for every placed sell | ISC-60, ISC-61, ISC-62 | — | no |
 | F11-TestSuite | `tests/mcp/` + `tests/enforcement/` covering safety gates, anti-criteria, intent-binding, idempotency, reconciliation, circuit breaker | ISC-33, ISC-34, ISC-35, ISC-36 | F0, F4, F5-Safety-Wiring, F6 | no |
+| F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
 ## Decisions
+
+- **2026-12-21 — F13, local work against c21e846.** ERR-20261222-033139-2205 (ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1): requested one current machine inventory, reachable invalid transitions, ranked issues, fixes and regression tests. Use the existing Python application and pytest modules under the approved project exception; no external publication or live trading. Separate confirmation of placement from proof of a fill; reserve priced commitments and hold ambiguous dispatches instead of guessing. Use additive ledger tables in the existing file, not a replacement schema or an inferred backfill. Preserve intent, market valuation policy and existing rows. No project direction change. The legacy ISA has no separate absence review; the focused independent review checked the changed paths instead.
+- **Evidence:** `docs/state-machines.md` SM-1 through SM-7 includes the pre-fix traces and remaining limitations. Independent review found sparse account maps (also corrected on sibling adapters), lazy login classified as a placement failure, and unresolved successor holds. Five regression cases failed before the delta and passed afterwards; the reviewer rechecked all three. Full offline pytest: 1,127 passed, one dependency warning. Project mypy: 188 files clean. Mock CLI rehearsal returned `mock=true`, `dry_run=true`, successful=1 and no broker call. No production data or approvals changed.
 
 - **2026-05-27 — One fan-out MCP, not twelve per-broker MCPs.** Per-broker MCPs would push the coordination problem back onto the agent, exactly the problem StockShotGun was built to solve. The fan-out is the value prop. Recorded for ADR 0003.
 - **2026-05-27 — Propose/execute pattern with single-use TTL tokens.** Considered alternatives: (a) every order tool takes a `confirmation: true` arg — rejected, prompt-injectable; (b) out-of-band confirmation (SMS/push) — rejected, too heavy for v1; (c) human-in-CLI confirms via TUI before MCP executes — rejected, breaks the agent loop. Propose/execute with code-enforced TTL is the smallest deterministic safety primitive that doesn't depend on the agent's good behavior.
