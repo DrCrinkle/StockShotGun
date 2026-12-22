@@ -5,17 +5,42 @@ project: StockShotGun
 effort: E3
 effort_source: classifier
 phase: climbing
-progress: 61/72
+progress: 58/86
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
-updated: 2026-05-27T18:15:00-07:00
+updated: 2026-12-21
+checkup: 2026-12-21 upgraded 59→0
+isa_format: 2.30.0
 ---
 
 # StockShotGun — Agentic Architecture ISA
 
-> First-cut project ISA. This is a design articulation, not an implementation plan. The ideal-state articulated here becomes the project's long-lived system of record as the codebase evolves toward it.
+## Ideal State
+
+### L3 · One sentence
+
+An operator can review one multi-broker equity order, rehearse it, confirm it once, then follow every account from proposal through split settlement with an auditable outcome even when a broker fails.
+
+### L2 · Summary
+
+StockShotGun makes the same order lifecycle understandable from the CLI, TUI or agent router.
+
+- Preview the exact brokers, accounts, quantities, estimated commitments and exclusions.
+- Require the same deterministic execution checks wherever a live order starts.
+- Isolate partial failures and keep uncertain placements visible for reconciliation.
+- Connect split signals to positions, observations and confirmed disposition without delegating trading judgment to adapters.
+
+### L1 · Full articulation
+
+The operator can coordinate every enabled broker from one interface without losing account context. The agent proposes a plan, the operator decides, and one execution engine owns the dispatch rules. The durable proposal identifies each account leg independently. A failed broker leaves useful results for the others. A repeated request cannot turn uncertainty into a second purchase.
+
+The split workflow distinguishes intent, broker acceptance, holdings evidence and settlement. A person can tell what happened, what remains owed and what needs reconciliation, including after a restart. The CLI and TUI remain first-class interfaces. The router exposes the same capabilities over local stdio, with optional isolated broker transports. The strategy remains in the operator workflow, not the execution engine.
+
+This is the target, not an assertion of completeness. Historical design notes below describe earlier milestones. Current criteria and their checks take precedence over historical completion claims.
 
 ## Problem
+
+The original problem, vision and constraints below describe the May 2026 design. Later decisions supersede its broker count, module paths and transport details. See the current criteria for the active contract.
 
 StockShotGun was designed before agentic AI was a usable surface. It's a Python CLI/TUI with 12 broker integrations (Robinhood, Tradier, TastyTrade, Public, Firstrade, Fennel, Schwab, BBAE, DSPAC, SoFi, Webull, Wells Fargo) that fans an order out to many brokerage accounts simultaneously — the original goal — but every decision in the loop requires a human: when to buy, when to sweep, when to sell, how to interpret per-broker settlement states post-reverse-split. The RSA workflow has persistence (`rsa_store`, `sweep_persistence`) and a sweep CLI but the agentic glue is missing.
 
@@ -56,88 +81,100 @@ The current shape doesn't expose any of that to agents. An agent can shell out t
 - **MCP server is localhost-only by default.** Network exposure is opt-in, behind an explicit env var, with a bearer token requirement. Default deployment is local stdio.
 - **No new persistence outside the broker/RSA primitives.** The MCP server does not introduce its own database. State lives in the existing tables.
 
-## Goal
-
-Expose the existing 12-broker fan-out via a router MCP backed by twelve per-broker MCPs sharing one `enforcement/` library. The router is the agent's surface; the per-broker MCPs isolate blast radius and credentials; the enforcement library is the single source of truth for safety gates (dollar limits, dry-run defaults, intent-binding confirmation tokens with idempotency keys, reconciliation, corporate-action freeze, circuit breaker, settled-cash check, tamper-evident audit log). CLI and TUI route through the same enforcement library so limits never drift across surfaces. Document an RSA agent workflow that drives the buy → sweep → sell loop through router read tools and the confirmation-gated write tools. Ship the design first (this ISA), then implementation in subsequent tasks.
-
 ## Criteria
 
+The current adapter names follow ADRs 0004–0007. A checked item needs evidence for the entire requirement. An open item with a passing component test still owes the stated end-to-end result. Historical verification notes describe their own revision, not current guarantees.
+
 **Architecture & structure**
-- [ ] ISC-1: Project ISA file exists at `/home/taylor/projects/StockShotGun/ISA.md` with all E3-required sections populated
-- [ ] ISC-2: `src/brokers/` is importable as a library by sibling modules (no `main.py`-only side effects in import chain)
-- [x] ISC-3: Router MCP module exists at `src/agentic/router/` with a documented entrypoint command _(F2b: `__init__.py`, `_server.py`, `__main__.py`; entrypoint `python -m agentic.router`; smoke-verified prints all 13 broker health on `SSG_AGENTIC_SMOKE_ONLY=1`)_
-- [x] ISC-3.1: Per-broker MCP modules exist at `src/agentic/brokers/{broker}/` for each of the 13 enabled brokers, each with its own documented entrypoint _(F2a: 13 subpackages — robinhood, tradier, tastytrade, public, firstrade, fennel, schwab, bbae, dspac, sofi, webull, wellsfargo, chase — each exports SPEC + `python -m agentic.brokers.<broker>` entrypoint. Note: codebase now ships 13 brokers; Chase added since initial ISA was drafted)_
-- [x] ISC-3.2: Shared enforcement library exists at `src/enforcement/` exposing `gate_order(...)`, `propose(...)`, `execute(...)`, `verify_audit_log()`, callable from CLI, TUI, router MCP, and per-broker MCPs
-- [x] ISC-4: Router MCP registers a `place_order` fan-out tool accepting `ticker`, `qty`, `side`, `price?`, `brokers: list[str] | "all"`, `dry_run: bool`, `confirmation_token: str | None` _(F2b: registered + tested; dry_run=True auto-proposes; live without token rejected)_
-- [x] ISC-4.1: Router MCP fans out by calling each per-broker MCP (not by calling broker functions directly); per-broker failures return per-broker entries in the structured response and do NOT halt other brokers _(F2b: `asyncio.gather(return_exceptions=True)` over `BrokerMCPServer.place_at_broker_router_validated` — per-leg failures captured as results entries with `ok=False, reason=...`)_
-- [x] ISC-5: Router MCP registers `get_holdings(ticker?, brokers?)` returning structured per-account holdings aggregated from per-broker MCPs _(F2b: fans out across selected brokers, tested with subset selection)_
-- [x] ISC-6: Router MCP registers `list_brokers()` returning enabled brokers + capability flags (auth method, MFA-required, supports-fractional, supports-pre-market) + per-broker health status _(F2b: smoke-verified, returns 13 brokers with flags)_
-- [x] ISC-7: Router MCP registers `get_rsa_trade(trade_id)` returning the rsa_trades row + all rsa_positions rows _(F3 finish: Router.get_rsa_trade opens RsaStore at configurable path, returns trade + positions + current sweep state; registered as FastMCP tool; tested for unknown-id rejection + happy path)_
-- [x] ISC-8: Router MCP registers `run_sweep(trade_id, dry_run=True)` invoking the existing sweep code path via per-broker MCPs _(F3 finish: Router.run_sweep fans out `get_holdings_at_broker` per broker in the trade, runs `classify_holding` + `resolve_ambiguous_with_date` per position, returns per-position `initial_status`/`resolved_status` + `would_sell` list of ARRIVED legs; per-broker errors isolated; tested for SHARE_ARRIVED post-split-qty classification, AWAITING_SPLIT for unchanged qty, AMBIGUOUS-via-window resolution for 1:1 splits)_
-- [x] ISC-9: Router MCP registers `propose_order(...)` returning a sell/buy plan + a `confirmation_token` with TTL — `propose` is implemented in `enforcement/` and shared with CLI/TUI _(F2b: router tool registered; wraps F0 EnforcementCore.propose_order; returns confirmation_token + intent_hash + estimated_usd + skipped_brokers)_
-- [x] ISC-10: Router MCP registers `execute_order(confirmation_token)` that places the live order via per-broker MCPs _(F2b: router consumes token once via validate_for_execute, derives per-leg idempotency_keys, fans out through `place_at_broker_router_validated`; double-consume returns rejected:true with reason=token_already_used)_
-- [x] ISC-10.1: Each per-broker MCP exposes a `place_at_broker(ticker, qty, side, price?, dry_run, idempotency_key)` lower-level tool that ONLY the router and the enforcement library are documented to call; this tool independently re-validates the safety gates (defense in depth — broker MCPs do not trust their caller) _(F2c hardening: `BrokerMCPServer.place_at_broker` now validates its OWN single-use per-leg token via `core.gate_execute_leg` — works identically for in-process and subprocess callers. Old `place_at_broker_router_validated` escape-hatch deleted; the MCP-exposed path IS the strict path. Subprocess proxy test (`test_subprocess_proxy_health_check`) round-trips through a real child process)_
-- [x] ISC-10.2: Each per-broker MCP has its own circuit-breaker state (consecutive error count, last-error timestamp) isolated from sibling broker MCPs _(F2a: each per-broker MCP runs as its own `python -m agentic.brokers.<broker>` process; CircuitBreaker is an in-process object so process-level isolation gives state isolation; verified by test_broker_sdk_failure_records_circuit_state)_
+- [x] ISC-1: The repository-root ISA conforms to the installed project template.
+- [x] ISC-2: Sibling modules can import the broker registry independently of the main entry point.
+- [x] ISC-3: The documented router entry point resolves to `src/agentic/router/`.
+- [x] ISC-3.1: Every enabled broker starts through the documented `python -m agentic.broker <Name>` entry point.
+- [x] ISC-3.2: Each order surface uses the common enforcement API (`EnforcementCore.propose_order`, `gate_execute_leg`, `AuditLog.verify`).
+- [x] ISC-4: The router registers `place_order(ticker, qty, side, brokers?, price?, dry_run, proposal_id?)` for multi-broker orders.
+- [x] ISC-4.1: Each failed `BrokerPort` leg yields a structured failure without cancelling its siblings.
+- [x] ISC-5: `get_holdings(ticker?, brokers?)` returns per-account holdings for the selected brokers.
+- [ ] ISC-6: `list_brokers()` returns a complete capability record per enabled broker (health, authentication method, MFA, fractional support, pre-market support).
+- [x] ISC-7: `get_rsa_trade(trade_id)` returns the requested trade with every recorded position.
+- [x] ISC-8: `run_sweep(trade_id, dry_run=True)` returns per-position classifications using the shared RSA service without persisting observations by default.
+- [x] ISC-9: `propose_order` returns a buy or sell plan identified by an expiring `proposal_id`.
+- [x] ISC-10: `execute_order(proposal_id)` dispatches only the stored plan via broker ports.
+- [x] ISC-10.1: The router-facing `place_at_broker` tool independently validates its account-specific confirmation before dispatch.
+- [ ] ISC-10.2: Each broker has isolated breaker history including consecutive errors with a last-error timestamp.
 
 **Safety**
-- [x] ISC-11: Every order-placing tool requires a valid `confirmation_token` from a preceding `propose_order` call _(F0 → F2c → F5 v0.4: gated CLI + legacy main.py + TUI all execute through `BrokerMCPServer.place_at_broker` which validates per-leg tokens. ISC now satisfied on ALL paths.)_
-- [x] ISC-12: `confirmation_token` TTL is enforced server-side (default 300s, configurable via env var) and tokens are single-use _(F0 → F2c → F5 v0.4: per-leg tokens are single-use across all paths; legacy main.py + TUI no longer bypass via `order_processor.process_orders`.)_
-- [x] ISC-13: Hard per-order dollar limit enforced server-side (default $500, configurable via `SSG_MAX_ORDER_USD`) _(F0: limits.check_per_order_limit)_
-- [x] ISC-14: Hard per-day dollar limit enforced server-side, summing across all brokers (default $2000, configurable via `SSG_MAX_DAILY_USD`) _(F0: limits.check_daily_limit reads AuditLog.sum_executed_usd_today)_
-- [x] ISC-15: Dry-run is the default for `place_order` and `execute_order` — explicit `dry_run=False` is required to place a live order _(F0: OrderIntent.dry_run defaults True; non-dry-run path requires token)_
-- [x] ISC-16: Anti: MCP server includes broker credentials, session tokens, OAuth tokens, or cookies in any tool response, error message, or log line _(F6: two-layer defense — static scan of all `src/agentic/` Python source for forbidden stems (`password`, `_secret`, `oauth_token`, `refresh_token`, `access_token`, `session_cookie`, `api_key`, `bearer_token`, `mfa_code`, `otp_code`, `cookie`) with string-literals stripped + allowlist of legitimate token-shaped names; runtime fuzz with `_credential_leaking_spec` confirms broker holdings get sanitized at the router boundary (new `sanitize_holdings` in router/_server.py walks dicts + lists, drops credential-shaped keys). Tests at `tests/agentic/test_credential_boundary.py`. **One real leak found + fixed during F6:** router.get_holdings was passing raw broker SDK payload through; now scrubbed before crossing MCP boundary.)_
-- [ ] ISC-17: Anti: MCP server places a live order without a valid, unexpired, single-use confirmation_token
-- [ ] ISC-18: Anti: MCP server accepts `brokers=["all"]` on a live order without explicit `dry_run=False` AND confirmation_token in the same call
-- [x] ISC-19: Anti: MCP server exposes any tool that runs raw SQL or mutates persistence outside the broker/RSA primitives _(F6: static scan in `tests/agentic/test_credential_boundary.py::test_static_no_raw_sql_in_agentic_source` greps all `src/agentic/` for `.execute(...)`, `.executescript(...)`, `.executemany(...)`, and `sqlite3.*` calls (docstrings + comments stripped). Persistence in agentic/ goes through `enforcement.*` and the `rsa_domain` service only — never inline SQL.)_
+- [x] ISC-11: Every live leg requires a confirmation issued by the shared proposal flow.
+- [x] ISC-12: The server rejects expired confirmations at consumption (default lifetime 300 seconds).
+- [ ] ISC-12.1: An environment setting configures proposal lifetime independently of code changes.
+- [x] ISC-12.2: A second consumption of the same leg is refused.
+- [ ] ISC-13: The server enforces the per-order cap across all order types (default $500, `SSG_MAX_ORDER_USD`). Priced estimates alone are insufficient.
+- [ ] ISC-14: Aggregate commitments across all brokers stay within the daily cap (default $2,000, `SSG_MAX_DAILY_USD`), including unpriced orders.
+- [x] ISC-15: Omitting the mode on `place_order` selects rehearsal.
+- [ ] ISC-15.1: `execute_order` requires an explicit live mode rather than defaulting to live.
+- [x] ISC-16: Anti: MCP responses, errors or log records contain broker credentials, session tokens, OAuth material or cookies.
+- [x] ISC-17: Anti: an MCP placement dispatches without a valid, unexpired, unused leg confirmation.
+- [ ] ISC-18: Anti: a literal `brokers=["all"]` expands to live targets. Omitted selection is distinct from the retired alias.
+- [x] ISC-19: Anti: MCP tools run raw SQL or mutate persistence outside the broker, enforcement or RSA primitives.
 
 **RSA agent workflow**
-- [x] ISC-20: Agent workflow document exists at `docs/agentic/RSA_AGENT.md` describing the buy → wait → sweep → sell loop _(F7: full ASCII loop diagram + per-stage narrative)_
-- [x] ISC-21: Workflow doc names which decisions the agent makes vs which the deterministic code enforces (the boundary) _(F7: explicit "The decision/code boundary" table with 7 agent decisions and 7 code-enforced gates side-by-side)_
-- [x] ISC-22: Workflow doc specifies the sell-trigger heuristic (post-split realized share count × current price vs pre-split cost basis, with per-broker `processing_window_days`) _(F7: 6-status enumeration — share_arrived, ambiguous, awaiting_split, fractional_pending, processing, error — with action per status; per-broker `processing_window_days` cited from `BROKER_PROFILES`)_
-- [x] ISC-23: Workflow doc names per-broker-failure semantics during sweep — one broker failing does not halt the others _(F7: "Per-broker failure semantics during sweep" section — structured per-broker results with isolated errors; agent decides proceed-vs-pause)_
-- [x] ISC-24: Workflow doc cites `rsa_store.py` and `sweep_persistence.py` as the persistence contracts the agent reads/writes through _(F7: "Persistence contract" table naming `rsa_trades`, `rsa_positions`, `sweep_state` + ADR 0002 lazy-discovery reference; v0.1 router is read-only — legacy `python3 main.py sweep` writes state today)_
-- [x] ISC-47: RSA agent loop has explicit termination conditions named in the workflow doc: max iterations, max spend per loop, max wall-clock; loop refuses to continue past any limit without principal intervention _(F7: "Termination conditions" table with 6 conditions — max iterations, max wall-clock, max sell spend, principal halt, circuit breaker open, all positions terminal)_
+- [x] ISC-20: `docs/agentic/RSA_AGENT.md` walks through approved buy → record → wait → sweep → approved sale.
+- [x] ISC-21: The workflow distinguishes discretionary decisions from deterministic checks.
+- [ ] ISC-22: The workflow compares realized post-split shares × current price with pre-split cost basis within each broker's processing window.
+- [x] ISC-23: The workflow explains why a failed broker read leaves other sweep results usable.
+- [ ] ISC-24: The workflow accurately describes the current RSA persistence contract (execution identity, position writes, sweep history, replay prevention).
+- [ ] ISC-47: The workflow names iteration, total spend, wall-clock termination limits for one loop.
+- [ ] ISC-47.1: Hitting any loop limit stops subsequent actions until the principal intervenes.
 
 **Migration path**
-- [ ] ISC-25: `python3 main.py buy 10 TSLA` continues to work unchanged after MCP server lands
-- [ ] ISC-26: TUI mode (`python3 main.py` with no args) continues to work unchanged
-- [x] ISC-27: MCP server starts via a documented command (e.g. `python3 -m stockshotgun.mcp` or `stockshotgun mcp`) _(F2b: `python -m agentic.router` for the agent-facing fan-out MCP; `python -m agentic.brokers.<broker>` for each per-broker MCP; smoke-mode flag `SSG_AGENTIC_SMOKE_ONLY=1` for CI without stdin)_
-- [x] ISC-28: README has an "Agentic mode" section comparing this MCP server to Robinhood's first-party MCP and documenting the fan-out value prop _(Group 2: new section added before "Special Thanks" — covers architecture summary, 30-second copy-paste demo, router startup command, and a table of the 9 agent-facing tools)_
-- [x] ISC-29: ADR exists at `docs/adr/0003-mcp-fanout-architecture.md` capturing the one-fan-out-MCP vs twelve-per-broker-MCPs decision _(Group 2: full ADR with Context (3 plausible designs + token model), Decision (per-broker MCPs + router + per-leg tokens), Consequences (positive + negative + rejected alternatives), and an Implementation table mapping every feature to its source + tests)_
+- [ ] ISC-25: The supported CLI preserves the original buy command's observable behavior after migration.
+- [ ] ISC-26: Launching without arguments preserves the original interactive order flow.
+- [x] ISC-27: The documented `python -m agentic.router` entry point starts in offline smoke mode.
+- [ ] ISC-27.1: A client can call `list_brokers` over the initialized router stdio transport.
+- [x] ISC-28: README's Agentic mode explains the multi-broker advantage over Robinhood's single-broker MCP.
+- [x] ISC-29: ADR 0003 records why the router was chosen over direct coordination of separate broker servers.
 
 **Observability**
-- [x] ISC-30: Every MCP tool invocation produces a log line with tool name, redacted args, result summary, duration_ms, dry_run flag _(F10: `logged_tool(tool=...)` decorator in `src/agentic/_telemetry.py` wraps every router method (`list_brokers`, `get_holdings`, `propose_order`, `execute_order`, `place_order`) and every per-broker MCP method (`health_check`, `get_holdings_at_broker`, `list_accounts_at_broker`, `place_at_broker`). Each call emits one JSONL line with `ts`, `tool`, `broker`, `args` (token-truncated to first-8-chars + ellipsis, credential-shaped keys dropped), `dry_run`, `ok`, `duration_ms`, `result_summary`, `error_reason`. Smoke-verified end-to-end via gated CLI.)_
-- [x] ISC-31: Logs route to the existing `logs/` directory (one file per day) and do not bypass the existing log conventions _(F10: default `logs/mcp-{YYYY-MM-DD}.jsonl`; configurable via `SSG_MCP_LOG_DIR`; daily-rotation filename-driven. Lock-protected append for free-threaded Python 3.14 safety.)_
-- [x] ISC-32: Live-vs-dry-run is distinguishable in the log line without parsing args (explicit field) _(F10: top-level `"dry_run": true/false` field on every log line — pulled from kwargs at the decorator boundary. Test `test_propose_order_log_distinguishes_dry_run_from_live` proves both flags surface independently.)_
+- [ ] ISC-30: Each MCP invocation produces one complete structured event (tool name, redacted arguments, result summary, duration, mode).
+- [x] ISC-31: MCP events use one file per day under the configured log directory (`logs/` by default).
+- [x] ISC-32: The top-level `dry_run` field distinguishes explicit live versus simulated order calls.
 
 **Testing**
-- [ ] ISC-33: Integration tests at `tests/mcp/` mock the broker layer and verify each safety gate fires (limits, TTL, dry-run default, credential redaction)
-- [ ] ISC-34: Confirmation-token TTL test asserts that an expired token is rejected
-- [ ] ISC-35: Dollar-limit test asserts that a $501 order with `SSG_MAX_ORDER_USD=500` is rejected before the broker layer is called
-- [ ] ISC-36: Anti: any test in `tests/mcp/` makes a live broker API call (must use mocks/fakes)
+- [ ] ISC-33: Mock-backed MCP integration tests exercise every required gate (limits, expiry, omitted-mode defaults, credential redaction).
+- [x] ISC-34: An automated test observes rejection of a confirmation after its deadline.
+- [ ] ISC-35: A test proves a $501 order at a $500 cap never reaches the adapter.
+- [ ] ISC-36: Anti: an MCP test contacts a live broker.
 
 **Experiential antecedent**
-- [x] ISC-37: Antecedent: README "Agentic mode" section starts with a 30-line copy-paste demo: install → start MCP server → list_brokers → dry-run a $50 TSLA fan-out — readable as a self-contained story without scrolling _(Group 2: 6-step demo block (clone+install, setup, list-brokers, dry-run, two-step propose+execute, audit-verify), all in one fenced code block, under 30 lines)_
-- [x] ISC-38: A developer following ISC-37 verbatim from a clean clone reaches a successful dry-run response in under 5 minutes (probe: timed walkthrough on a fresh checkout) _(Group 2: timed end-to-end against real Fennel session — list-brokers + dry-run buy of 1 TSLA completed in **9.4 seconds** — far under the 300s budget. Dry-run returned `success_count: 1`, `idempotency_key`, `detail: "dry-run accepted"`, no SDK call. Probe documented above.)_
+- [ ] ISC-37: README's Agentic mode opens with a self-contained demo of at most 30 lines from install through server startup, broker listing, $50 TSLA multi-broker rehearsal.
+- [ ] ISC-38: A clean clone reaches the demo's successful rehearsal in under five minutes without unscripted steps.
 
-**Safety (added 2026-05-27 from Advisor pass — see Decisions)**
-- [x] ISC-39: `propose_order` binds the confirmation_token to a SHA-256 hash of the normalized intent tuple (symbol, side, qty, broker_list, account_list, price_band, valid_until); `execute_order` rejects any mismatch — token does not authorize a different intent _(F0: intent.intent_hash + ProposalStore.consume IntentMismatch)_
-- [x] ISC-40: Every broker leg of a live fan-out carries a deterministic `idempotency_key` (token hash + broker + account); a retried `execute_order` with the same token never double-fills at any broker _(F0: intent.idempotency_key returned by gate_execute_leg; broker MCPs must dedupe by this key — wired in F2a)_
-- [x] ISC-41: Pre-buy reconciliation gate — refuse new orders for a ticker when SQLite-reported positions for that ticker diverge from broker-reported holdings by more than ε shares (configurable, default 0); requires explicit `--force-reconcile` override that logs an audit event _(F0: account_checks.check_reconciliation; F2 finish: BrokerServerAccountStatusProvider now feeds real observed_qty into the gate — was inert in v0.1, FUNCTIONAL as of F2 finish; CLI `--force-reconcile` flag pending F5)_
-- [x] ISC-42: Corporate-action freeze list — env-var-loaded per-symbol deny-list (`SSG_FROZEN_TICKERS`) for pending splits/mergers/halts; matched orders rejected with an explicit reason field _(F0: freeze.check_freeze)_
-- [x] ISC-43: Circuit breaker — N consecutive broker errors (default 3 per broker) OR unexpected-fill-price >X% from quote OR per-session drawdown >Y% halts all order tools globally until an out-of-band CLI reset command runs _(F0: CircuitBreaker per-broker; drawdown/fill-deviation gates deferred to F10-Observability)_
-- [x] ISC-44: Settled-cash + day-trade counter pre-check on every buy; brokers reporting insufficient settled cash or at their day-trade limit are excluded from the fan-out with an explicit-skip entry in the result (not silently dropped) _(F0: account_checks.filter_eligible_accounts returns kept + skipped tuples)_
-- [x] ISC-45: Tamper-evident audit log — every propose/execute/fill written to `logs/audit.jsonl` with a per-line hash chain (`prev_hash` field references the prior line's hash); a `verify_audit_log` CLI command walks the chain and reports tampering _(F0: AuditLog with prev_hash chain; CLI command pending F5/F10)_
-- [x] ISC-46: All order-placing paths (CLI `buy`/`sell`, TUI order submission, router MCP `place_order`/`execute_order`, per-broker MCP `place_at_broker`) import `src/enforcement/` and call `gate_order(...)` before any live broker call — verified by a static check (Grep) that every broker-function call site is preceded by an `enforcement.gate_order` call in the same module _(F5 v0.1: gated CLI shipped at `src/agentic/cli.py` (`python -m agentic.cli`); 7 subcommands all route through Router → EnforcementCore; static test at `tests/agentic/test_cli.py::test_static_no_direct_broker_sdk_calls_in_cli` greps the gated CLI for forbidden patterns (`\w+Trade(`, `\w+GetHoldings(`, `from brokers import`, `order_processor.`); test_static_cli_uses_router confirms the positive assertion. **Legacy `main.py` + `tui/app.py` paths still bypass and are pending F5 v0.2 rewire**)_
-- [x] ISC-46.1: Anti: any code path places a live order without first invoking `enforcement.gate_order` — failing static check fails the build _(F5 v0.1: static check on gated CLI surface; same check applied to `main.py` + TUI in F5 v0.2)_
-- [x] ISC-46.2: A fractional order quantity reaches the broker as the decimal the operator asked for (0.6, not 0.5999…), so a fractional RSA leftover is sellable _(2026-11-18: TastyTrade built `Decimal(float)` and was refused with `fractional_equity_invalid_fractional_precision`; fixed in `src/brokers/tastytrade.py`, `tests/test_tastytrade_order.py`)_
-- [x] ISC-46.3: A dead Fidelity session recovers with no screen: one headless login per process fills FIDELITY_USER/FIDELITY_PASS, chooses the push 2FA option, waits bounded for the operator's tap, saves the jar and retries the read once; every other outcome raises `FidelityAuthRequired`, never an empty holdings result _(2026-12-17: `FidelitySession.recover_by_push_login` in `src/brokers/fidelity.py`; failure paths mocked in `tests/test_fidelity.py::TestHeadlessPushLogin`. Live, one attempt with no jar: `#dom-push-primary-button` clicked, operator tapped Approve, landed on /ftgw/ ~12s after submit, jar + context saved, positions read 4 accounts / 12 positions in 42s total, then a plain `get_holdings` read the same with no login)_
-- [ ] ISC-47: RSA agent loop has explicit termination conditions named in the workflow doc: max iterations, max spend per loop, max wall-clock; loop refuses to continue past any limit without principal intervention
+**Execution invariants**
+- [x] ISC-39: A per-leg confirmation cannot authorize an intent different from its normalized proposal (SHA-256 binding, deadline checked separately).
+- [x] ISC-40: Replaying an already-consumed proposal never repeats the placement for that leg.
+- [x] ISC-40.1: Live legs carry deterministic idempotency keys per confirmation, broker, account.
+- [ ] ISC-41: A buy is refused when real holdings differ from ledger quantities beyond the configured tolerance (default zero).
+- [ ] ISC-41.1: An explicit `--force-reconcile` exception leaves an audit event.
+- [x] ISC-42: A symbol on `SSG_FROZEN_TICKERS` receives an explicit freeze refusal.
+- [ ] ISC-43: Any configured trip condition halts all order tools until out-of-band CLI reset (consecutive errors, excessive fill deviation, session drawdown).
+- [x] ISC-43.1: The individual broker breaker opens at its configured error threshold (default three).
+- [ ] ISC-44: Buy planning excludes accounts with insufficient settled cash using real balances, reporting the skip.
+- [ ] ISC-44.1: Buy planning excludes accounts at the day-trade limit using real counts, reporting the skip.
+- [ ] ISC-45: Every proposal, execution or fill event is represented in the linked audit history.
+- [x] ISC-45.1: The agent CLI `audit-verify` command distinguishes an intact history from a damaged one.
+- [x] ISC-46: All order surfaces reach the same per-leg gate before live adapter dispatch.
+- [ ] ISC-46.1: Anti: the build accepts an order path that omits the shared execution gate.
+- [x] ISC-46.2: Fractional quantities retain the requested decimal representation at the broker order boundary (TastyTrade regression: 0.6).
+- [x] ISC-46.3: Fidelity recovery permits one bounded operator-approved headless push attempt per process followed by a single read retry.
+- [x] ISC-46.4: Failed Fidelity recovery raises `FidelityAuthRequired` rather than returning an empty portfolio.
 
 **Public reverse-split selling fee (added 2026-12-17; ids start at 60 to stay clear of the rspro branch's ISC-48..59)**
-- [x] ISC-60: A Public SELL outside the regular US session (09:30-16:00 America/New_York on an NYSE trading day, 13:00 on early-close days) is never sent to Public: `publicTrade` returns False before any order POST, and `publicValidate` refuses it at pre-flight so an automate sell trigger stays owed at Public; Public buys and every other broker are unchanged _(2026-12-17: `src/market_hours.py`, `src/brokers/public.py`; `tests/test_market_hours.py` (UTC instants across EST/EDT, holidays, early closes, checked against NYSE's published 2026-27 calendar), `tests/test_public_fee_guard.py::test_sell_outside_the_session_is_not_sent` (no POST), `::test_buy_outside_the_session_is_still_sent`, `tests/test_cli_automate_golden.py::test_automate_defers_a_public_sell_held_outside_the_session`. Gap: unscheduled closures are not known; the router's `sell_arrived` path skips pre-flight, so there the trade-fn guard holds the sell but the agent sees only `broker_reported_failure`)_
-- [x] ISC-61: Every placed Public SELL reports what Public's account history says it was charged (the rows' `fees`, plus proceeds withheld beyond them, plus any separate fee or debit row for the ticker), loudly (`⚠⚠ PUBLIC FEE CHARGED`) above the routine $0.01 regulatory fee every Public sell carries _(2026-12-17: `tests/test_public_fee_guard.py` routine / fees-field / withheld / separate-row / dividend-reinvest cases; read-only live run of the matcher on real Oct 2 sells in 3 accounts returned $0.01 routine with no false alarm. Unverified: no sell since Public's Dec 9 fee change, so where a $0.99 fee posts is unobserved; a fee posted after the ~50s follow window is not seen)_
-- [x] ISC-62: Anti: a Public sell's fee is never reported as "no fee" when it could not be read (order not filled, fill not posted, more sell rows than the fill, read error, a symbol-less debit in the window), and a fee-read failure never changes the sell's placed result _(2026-12-17: `tests/test_public_fee_guard.py` UNKNOWN / UNCERTAIN cases, `::test_history_error_is_unknown_and_the_sell_still_counts_as_placed`, `::test_network_failure_reading_the_fee_does_not_fail_the_sell`)_
+- [x] ISC-60: Public refuses sells outside its scheduled regular session before any order POST (09:30–16:00 New York, 13:00 on scheduled early closes).
+- [x] ISC-60.1: Public preflight keeps an out-of-session automated sell owed.
+- [x] ISC-60.2: Public's sell-session rule never blocks a buy.
+- [ ] ISC-60.3: The Public session rule leaves every other broker's behavior unchanged.
+- [x] ISC-61: The Public sell report flags attributable charges above $0.01 with `PUBLIC FEE CHARGED` (fee fields, withheld proceeds, separate debits).
+- [x] ISC-62: Anti: an unreadable or unattributable charge is reported as no fee.
+- [x] ISC-62.1: An error reading fees cannot reverse a placed sell.
 
 **F13 — State transitions (2026-12-21)**
 
@@ -157,48 +194,121 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 
 ## Test Strategy
 
-| isc | type | check | threshold | tool |
-|-----|------|-------|-----------|------|
-| ISC-1 | file | this file exists with all required sections | E3 sections present | `Skill("ISA", "check completeness")` |
-| ISC-2 | import | `python -c "from stockshotgun import brokers"` exits 0 | exit 0 | Bash |
-| ISC-3 | file | `src/mcp_server/__init__.py` exists | present | Read |
-| ISC-4 | code | MCP tool decorator present in src for `place_order` | grep hits ≥1 | Grep |
-| ISC-5..ISC-10 | code | analogous grep for each tool registration | grep hits ≥1 per tool | Grep |
-| ISC-11 | test | `tests/mcp/test_confirmation_token.py::test_no_token_rejected` passes | pass | pytest |
-| ISC-12 | test | TTL expiry test passes | pass | pytest |
-| ISC-13 | test | per-order limit rejection test passes | pass | pytest |
-| ISC-14 | test | per-day limit rejection test passes | pass | pytest |
-| ISC-15 | test | default-dry-run behavior test passes | pass | pytest |
-| ISC-16 | static | grep for credential field names in mcp_server response paths returns empty | 0 hits | Grep |
-| ISC-17..ISC-19 | test | anti-criterion tests pass (each tries the forbidden action and asserts rejection) | pass | pytest |
-| ISC-20..ISC-24 | file | `docs/agentic/RSA_AGENT.md` exists and contains required sections | grep all 5 anchors | Grep |
-| ISC-25 | smoke | `python3 main.py buy 10 TSLA --dry-run` exits 0 with expected stdout shape | exit 0 | Bash |
-| ISC-26 | smoke | TUI launches and renders home screen (manual or `expect` script) | render | Bash |
-| ISC-27 | smoke | documented MCP startup command starts the server and responds to `list_brokers` | tool responds | Bash |
-| ISC-28 | file | README contains "Agentic mode" header + Robinhood-MCP comparison | grep hits | Grep |
-| ISC-29 | file | `docs/adr/0003-mcp-fanout-architecture.md` exists with Decision + Consequences sections | grep | Read |
-| ISC-30..ISC-32 | log | sample MCP invocation produces a log line with required fields | jq schema match | jq |
-| ISC-33..ISC-36 | test | `pytest tests/mcp/` green; coverage report shows safety modules covered | pass + coverage | pytest |
-| ISC-37 | file | README "Agentic mode" section ≤30 numbered lines, self-contained | line count | wc |
-| ISC-38 | timed | fresh-clone walkthrough completes in <5min | <300s | stopwatch |
-| ISC-60 | bash | session calendar, out-of-session sell sends no POST, buy unaffected, automate trigger stays owed | exit 0 | `.venv/bin/python -m pytest -q tests/test_market_hours.py tests/test_public_fee_guard.py -k "session or preflight or trading" tests/test_cli_automate_golden.py::test_automate_defers_a_public_sell_held_outside_the_session` |
-| ISC-61 | bash | routine $0.01 reported quietly; fees-field, withheld and separate-row charges reported loudly; dividend reinvest ignored | exit 0 | `.venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k "fee or withheld or separately or dividend"` |
-| ISC-62 | bash | unreadable fee reads UNKNOWN or UNCERTAIN, never no fee, and the sell stays placed | exit 0 | `.venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k "unknown or unfilled or not_yet or history_error or network or unattributable or symbol_less"` |
-| ISC-63 | manual | Compare docs/state-machines.md to production writers and test traces | all mapped | review |
-| ISC-64 | bash | overlap, interruption and retry | exit 0 | `.venv/bin/python -m pytest -q tests/test_automate_targets.py tests/test_cli_automate_golden.py` |
-| ISC-65 | bash | multi-account sell sizing | exit 0 | `.venv/bin/python -m pytest -q tests/test_cli_automate_golden.py tests/agentic_tests/test_sell_arrived_blind_broker.py` |
-| ISC-66 | bash | source identity | exit 0 | `.venv/bin/python -m pytest -q tests/test_cli_automate_golden.py` |
-| ISC-67 | bash | TUI admission and concurrency | exit 0 | `.venv/bin/python -m pytest -q tests/test_tui*.py` |
-| ISC-68 | bash | priced daily budget | exit 0 | `.venv/bin/python -m pytest -q tests/enforcement_tests` |
-| ISC-69 | bash | replay, sales and sweep | exit 0 | `.venv/bin/python -m pytest -q tests/test_rsa*.py tests/agentic_tests/test_record_rsa_trade.py` |
-| ISC-70 | bash | concurrent dispositions | exit 0 | `.venv/bin/python -m pytest -q tests/test_calendar_signals_store.py tests/test_automate_targets.py` |
-| ISC-64.1 | bash | proven refusal | exit 0 | `.venv/bin/python -m pytest -q tests/test_automate_targets.py -k lazy_login_failure` |
-| ISC-67.1 | bash | invalid limit | exit 0 | `.venv/bin/python -m pytest -q tests/test_tui_session_shutdown.py -k bad_limit` |
-| ISC-68.1 | bash | rehearsal | exit 0 | `.venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k unexpired_live` |
-| ISC-69.1 | bash | sold siblings | exit 0 | `.venv/bin/python -m pytest -q tests/agentic_tests/test_record_rsa_trade.py -k sold_sibling` |
-| ISC-70.1 | bash | stale reads | exit 0 | `.venv/bin/python -m pytest -q tests/test_rsa_store.py tests/test_rsa_service.py` |
+Run from the repository root using the isolated harness below. Each command covers the stated check, not untested live behavior. An open criterion with a component check still needs its adjacent manual check. Manual rows describe a falsifier, not an automated pass.
 
-## Features
+| isc | type | check | threshold | tool | anchors_to | severity | tier | stage |
+|---|---|---|---|---|---|---|---|---|
+| ISC-1 | bash | Required project sections | exit 0 | `bun "$HOME/.claude/skills/Development/Tools/IsaCheck.ts" conform ISA.md` | | | build | 1 |
+| ISC-2 | bash | Lazy, independent broker import | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_broker_registry.py -k 'importing_registry or every_spec_resolves'` | | | build | 1 |
+| ISC-3 | bash | Router launch declaration | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_plugin_package.py -k mcp_manifests` | | | build | 1 |
+| ISC-3.1 | bash | Start each enabled broker in local smoke mode | Each returns its own name | `PYTHON_DOTENV_DISABLED=1 SSG_AGENTIC_SMOKE_ONLY=1 PYTHONPATH=src bun -e 'function smoke(...args){const r=Bun.spawnSync([".venv/bin/python","-m",...args]); if(r.exitCode!==0)process.exit(1);return JSON.parse(r.stdout.toString())} const {brokers}=smoke("agentic.router"); if(!brokers.length)process.exit(1);for(const {broker} of brokers)if(smoke("agentic.broker",broker).broker!==broker)process.exit(1)'` | | | build | 1 |
+| ISC-3.2 | bash | Shared core entry points | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/test_order_submission.py` | | | build | 1 |
+| ISC-4 | bash | Router registration and place semantics | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k 'registers_expected_tools or place_order'` | | | build | 1 |
+| ISC-4.1 | bash | Independent fan-out results | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k 'partial_failure_isolates or fans_out_per_account'` | | | build | 1 |
+| ISC-5 | bash | Selected holdings | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k router_get_holdings` | | | build | 1 |
+| ISC-6 | manual | Compare list output to each enabled broker's full capability contract | No missing health, auth, MFA, fractional or pre-market field | Inspect fake router output | | | build | 1 |
+| ISC-7 | bash | Trade with all positions or unknown ID | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_rsa_router.py -k get_rsa_trade` | | | build | 1 |
+| ISC-8 | bash | Sweep classification and write modes | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_rsa_router.py tests/agentic_tests/test_rsa_sweep_writes.py -k run_sweep` | | | build | 1 |
+| ISC-9 | bash | Plan against discovered accounts with enforced deadline | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_propose_order_golden.py tests/enforcement_tests/test_gate.py::test_token_expires` | | | build | 1 |
+| ISC-10 | bash | Execute from durable plan | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_self_describing_proposal.py tests/agentic_tests/test_router.py::test_router_propose_then_execute_live` | | | build | 1 |
+| ISC-10.1 | bash | Broker tool rechecks its leg | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_fastmcp_runtime.py tests/agentic_tests/test_broker_mcp_server.py::test_live_place_without_token_blocked_before_sdk` | | | build | 1 |
+| ISC-10.2 | manual | Fail one fake broker repeatedly while its sibling succeeds | Only first error streak and last-error time change | Inspect independent breaker histories | | | build | 1 |
+| ISC-11 | bash | Missing confirmation refused | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py::test_live_order_without_token_rejected` | | | build | 1 |
+| ISC-12 | bash | Expired leg refused | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py::test_token_expires` | | | build | 1 |
+| ISC-12.1 | manual | Start with two configured TTLs | Observed deadlines track settings without code edits | Compare isolated proposals | | | build | 1 |
+| ISC-12.2 | bash | Second consumption rejected | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py::test_token_is_single_use` | | | build | 1 |
+| ISC-13 | bash | Priced order cap | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py::test_per_order_limit_enforced` | | | build | 1 |
+| ISC-13 | manual | Compare priced and market estimates with known simulated exposure | No over-cap dispatch | Replay fake quotes at boundary | | | build | 2 |
+| ISC-14 | bash | Priced commitments counted across runs | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k 'daily_limit or daily_headroom'` | | | build | 1 |
+| ISC-14 | manual | Sum all simulated account commitments including market and blind fan-out | Total never exceeds configured daily cap | Compare broker-side fake book to budget | | | build | 2 |
+| ISC-15 | manual | Omit mode from place_order on a fake router | Rehearsal only | Inspect default and observed dispatches | | | build | 1 |
+| ISC-15.1 | manual | Omit mode from execute_order on a fake router | No live dispatch | Inspect default and observed dispatches | | | build | 1 |
+| ISC-16 | bash | Existing redaction contract | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_credential_boundary.py tests/agentic_tests/test_telemetry.py` | | | build | 1 |
+| ISC-17 | bash | MCP confirmation lifecycle | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k 'without_token or tokens_are_single_use or unknown_proposal'` | | | build | 1 |
+| ISC-18 | manual | Compare literal all with omitted broker selection in fake discovery | Literal alias refused | Inspect selected destinations | | | build | 1 |
+| ISC-19 | bash | Persistence stays in owners | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_credential_boundary.py::test_static_no_raw_sql_in_agentic_source` | | | build | 1 |
+| ISC-20 | manual | Trace the ordered stages of RSA_AGENT.md from buy to sale | No missing approval, record, wait or sweep | Review workflow diagram | | | build | 1 |
+| ISC-21 | manual | Compare workflow decision table with engine responsibilities | Human decisions distinguished from enforced checks | Review workflow boundary | | | build | 1 |
+| ISC-22 | manual | Look for realized value versus basis in workflow | Economics and window explicit | Review sell-trigger section | | | build | 1 |
+| ISC-23 | manual | Trace mixed success and failure in workflow | Sibling results remain available | Review per-broker failure section | | | build | 1 |
+| ISC-24 | manual | Compare persistence section with RsaService and RsaStore | No obsolete paths or replay assumptions | Review ledger write and sweep rules | | | build | 1 |
+| ISC-25 | bash | Legacy buy argument shape in rehearsal | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python stockshotgun --mock-brokers --dry-run --output json buy 10 TSLA` | | | build | 1 |
+| ISC-25 | manual | Compare buy envelope with original CLI contract | Same requested symbol, quantity, destinations | Review mock rehearsal output | | | build | 2 |
+| ISC-26 | manual | Launch no-argument TUI in a credential-free terminal | Draw order controls and quit without submitting | Inspect interactive start and exit | | | build | 1 |
+| ISC-27 | bash | Router smoke startup | exit 0 | `PYTHON_DOTENV_DISABLED=1 SSG_AGENTIC_SMOKE_ONLY=1 PYTHONPATH=src .venv/bin/python -m agentic.router` | | | build | 1 |
+| ISC-27.1 | manual | Initialize documented stdio entry point and call list_brokers with fake ports | Enabled names returned over protocol | Inspect stdio round trip | | | build | 1 |
+| ISC-28 | manual | Check Agentic mode comparison with first-party Robinhood | Explicit one-call multi-broker distinction | Review README | | | build | 1 |
+| ISC-29 | manual | Compare ADR 0003 alternatives to decision | Broker-only and router alternatives explained, consequences recorded | Review architecture decision | | | build | 1 |
+| ISC-30 | bash | Sample structured events | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_telemetry.py` | | | build | 1 |
+| ISC-30 | manual | Compare every registered tool with isolated logs | One complete event per invocation including failures | Review event matrix | | | build | 2 |
+| ISC-31 | bash | Daily logs at expected path | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_telemetry.py -k 'daily_rotation or project_logs'` | | | build | 1 |
+| ISC-32 | bash | Explicit mode visible outside arguments | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_telemetry.py -k distinguishes_dry_run` | | | build | 1 |
+| ISC-33 | manual | Trace all required policy cases through fake MCP integration | No gate evidenced solely by unit tests | Inspect MCP test matrix | | | build | 1 |
+| ISC-34 | bash | Regression detects expiry boundary | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k 'token_expires or unexpired_live'` | | | build | 1 |
+| ISC-35 | manual | Identify a fake broker regression for exactly $501 against $500 | Zero adapter calls | Inspect over-limit regression | | | build | 1 |
+| ISC-36 | manual | Observe MCP suite with all external connections blocked | Zero live broker requests | Inspect isolated test trace | | | build | 1 |
+| ISC-37 | manual | Read README's first Agentic mode demo | At most 30 lines, ends in $50 multi-broker TSLA dry run without a live step | Review install-to-rehearsal instructions | | | build | 1 |
+| ISC-38 | manual | Time the exact demo from a clean checkout | Successful rehearsal in less than 300s | Inspect timed offline walkthrough | | | build | 1 |
+| ISC-39 | bash | Changed normalized intent rejected | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k intent_mismatch` | | | build | 1 |
+| ISC-40 | bash | No second dispatch on replay | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_router.py -k tokens_are_single_use` | | | build | 1 |
+| ISC-40.1 | bash | Execution receipt carries the expected per-leg key | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_broker_mcp_server.py::test_live_place_with_valid_token_succeeds` | | | build | 1 |
+| ISC-41 | manual | Compare ledger and independent simulated holdings on default engine path | Divergence beyond tolerance blocks buy | Inspect reconciliation decision | | | build | 1 |
+| ISC-41.1 | manual | Trace explicit reconciliation exception in a simulated run | Exactly one matching audit event | Inspect CLI and audit output | | | build | 1 |
+| ISC-42 | bash | Frozen ticker rejected with typed reason | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k frozen_ticker` | | | build | 1 |
+| ISC-43 | manual | Simulate each configured trip condition independently | Global stop persists until out-of-band reset | Review halt and recovery outcomes | | | build | 1 |
+| ISC-43.1 | bash | Broker-local threshold | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k breaker_opens` | | | build | 1 |
+| ISC-44 | manual | Use two fake accounts with different available cash through production provider wiring | Underfunded leg explicitly skipped | Inspect account eligibility | | | build | 1 |
+| ISC-44.1 | manual | Supply one account at the day-trade threshold | Skip identifies reason and account | Inspect account eligibility | | | build | 1 |
+| ISC-45 | manual | Compare proposal, execution and fill receipts with history | Every required event accounted for | Review lifecycle audit completeness | | | build | 1 |
+| ISC-45.1 | bash | CLI distinguishes existing audit fixtures | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_cli.py -k audit_verify` | | | build | 1 |
+| ISC-46 | bash | Order submission routes | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_order_submission.py tests/agentic_tests/test_cli.py tests/agentic_tests/test_broker_mcp_server.py` | | | build | 1 |
+| ISC-46.1 | manual | Confirm the build requires static routing checks for every surface | Any missing route fails build | Inspect verification command coverage | | | build | 1 |
+| ISC-46.2 | bash | Exact fractional quantities | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_tastytrade_order.py` | | | build | 1 |
+| ISC-46.3 | bash | Scripted recovery lifecycle | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_fidelity.py::TestHeadlessPushLogin` | | | build | 1 |
+| ISC-46.4 | bash | Scripted refusal stays a failed read | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_fidelity.py -k 'dead or unapproved'` | | | build | 1 |
+| ISC-47 | manual | Inspect documented caps for one loop | Iterations, cumulative spend and wall-clock all defined | Review termination table | | | build | 1 |
+| ISC-47.1 | manual | Replay a simulated exhausted loop for each cap | No next cycle without principal intervention | Inspect replay outcomes | | | build | 1 |
+| ISC-60 | bash | Public schedule, no out-of-session sell | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_market_hours.py tests/test_public_fee_guard.py::test_sell_outside_the_session_is_not_sent` | | | build | 1 |
+| ISC-60.1 | bash | Trigger remains owed | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_cli_automate_golden.py::test_automate_defers_a_public_sell_held_outside_the_session` | | | build | 1 |
+| ISC-60.2 | bash | Buy unaffected | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_public_fee_guard.py::test_buy_outside_the_session_is_still_sent` | | | build | 1 |
+| ISC-60.3 | manual | Replay other brokers' order fixtures before and after the Public change | Identical non-Public dispatches | Compare recorded fixtures | | | build | 1 |
+| ISC-61 | bash | Correct charge attribution | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k 'routine_fee or fees_field or withheld or separately_posted or dividend_reinvest'` | | | build | 1 |
+| ISC-62 | bash | Missing fee observations remain unknown | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k 'unknown or unattributable or symbol_less'` | | | build | 1 |
+| ISC-62.1 | bash | Read failure leaves placement intact | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k 'history_error or network_failure'` | | | build | 1 |
+| ISC-63 | manual | Compare docs/state-machines.md with production writers and test traces | All owners mapped | Review transition register | | | build | 1 |
+| ISC-64 | bash | Overlap, interruption and retry | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_automate_targets.py tests/test_cli_automate_golden.py` | | | build | 1 |
+| ISC-65 | bash | Multi-account sell sizing | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_cli_automate_golden.py tests/agentic_tests/test_sell_arrived_blind_broker.py tests/test_holdings_read_failures.py` | | | build | 1 |
+| ISC-66 | bash | Source identity | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_cli_automate_golden.py -k preserves_terms` | | | build | 1 |
+| ISC-67 | bash | Click-time admission and concurrency | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_tui*.py` | | | build | 1 |
+| ISC-68 | bash | Priced daily budget | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests` | | | build | 1 |
+| ISC-69 | bash | Ledger replay | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_rsa*.py tests/agentic_tests/test_record_rsa_trade.py` | | | build | 1 |
+| ISC-70 | bash | Concurrent dispositions | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_calendar_signals_store.py tests/test_automate_targets.py` | | | build | 1 |
+| ISC-64.1 | bash | Proven refusal | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_automate_targets.py -k lazy_login_failure` | | | build | 1 |
+| ISC-67.1 | bash | Invalid limit | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_tui_session_shutdown.py -k bad_limit` | | | build | 1 |
+| ISC-68.1 | bash | Rehearsal | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py -k unexpired_live` | | | build | 1 |
+| ISC-69.1 | bash | Sold siblings | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_record_rsa_trade.py -k sold_sibling` | | | build | 1 |
+| ISC-70.1 | bash | Stale reads | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_rsa_store.py tests/test_rsa_service.py` | | | build | 1 |
+
+## Harness
+
+```yaml
+surface: cli
+targets:
+  local: ./stockshotgun
+launch: PYTHON_DOTENV_DISABLED=1 .venv/bin/python stockshotgun --help
+ready: PYTHON_DOTENV_DISABLED=1 .venv/bin/python src/main.py --help
+doctor: PYTHON_DOTENV_DISABLED=1 .venv/bin/python stockshotgun --mock-brokers --dry-run --output json buy 10 TSLA
+drive: pty
+identity: Mock broker only, with no login or live order.
+seed: Temporary test stores created by pytest fixtures.
+isolation: serial
+evidence: ./.harness/evidence
+teardown: One-shot CLI exits on completion. No server stays running.
+```
+
+Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an absolute temporary `SSG_DB_PATH` file. Use the project venv, disable dotenv and run serially. The UI test drives actual widgets without drawing a terminal. The router smoke check exits before serving stdio. Neither substitutes for interactive acceptance.
+
+**Feature index (historical implementation map, not a second criterion registry)**
 
 | name | description | satisfies | depends_on | parallelizable |
 |------|-------------|-----------|------------|----------------|
@@ -220,6 +330,10 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
 | F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
 ## Decisions
+
+- **2026-12-21 · refined: ERR-20261222-033520-7e6a, acceptance record after 9035898.** The 66 granularity findings came from bundled promises, obsolete tool labels, ranges used as IDs, missing checks and the duplicate ISC-47. Preserve every distinct ID. ISC-47 now names the documented limits, ISC-47.1 the actual stop. Separate expiry from single use, smoke from stdio, defaults by operation, per-broker trips from global suspension, audit verification from fill coverage, configuration from behavior, and fee observation from placement. Earlier inline evidence remains in `git show 9035898:ISA.md`. Keep the feature inventory as historical context; the flat criteria are the only current registry. No runtime or trading policy change in this revision.
+- **Evidence limits:** ADRs 0004–0007 supersede the package-per-broker layout, root main.py, router-level token argument and direct SDK dispatch. Current smoke mode does not exercise an initialized router client. Real balance, position and day-trade providers, market valuation, global stop, loop limits and fresh-install timing remain open. The earlier 9.4-second run reused an existing session. Public's observation window cannot prove the absence of delayed charges or unscheduled market closures. Historical production observations are not new live checks.
+- **Verification · 9035898 plus this ISA:** the existing offline suite passed 1,127 cases. The current acceptance commands were checked against real collected test names, mock CLI output and the 13-broker smoke matrix. Manual rows are not counted as command passes. Local Errata references record the original asks; nothing was sent to a public tracker.
 
 - **2026-12-21 — F13, local work against c21e846.** ERR-20261222-033139-2205 (ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1): requested one current machine inventory, reachable invalid transitions, ranked issues, fixes and regression tests. Use the existing Python application and pytest modules under the approved project exception; no external publication or live trading. Separate confirmation of placement from proof of a fill; reserve priced commitments and hold ambiguous dispatches instead of guessing. Use additive ledger tables in the existing file, not a replacement schema or an inferred backfill. Preserve intent, market valuation policy and existing rows. No project direction change. The legacy ISA has no separate absence review; the focused independent review checked the changed paths instead.
 - **Evidence:** `docs/state-machines.md` SM-1 through SM-7 includes the pre-fix traces and remaining limitations. Independent review found sparse account maps (also corrected on sibling adapters), lazy login classified as a placement failure, and unresolved successor holds. Five regression cases failed before the delta and passed afterwards; the reviewer rechecked all three. Full offline pytest: 1,127 passed, one dependency warning. Project mypy: 188 files clean. Mock CLI rehearsal returned `mock=true`, `dry_run=true`, successful=1 and no broker call. No production data or approvals changed.
@@ -376,7 +490,7 @@ Expose the existing 12-broker fan-out via a router MCP backed by twelve per-brok
   - Live, attended Chase login 2026-12-17 (attempt 3, fixed code): the device-verification page showed the collapsed "How should we get in touch? Tell us how" chooser, no push was sent, and the login failed as `ChaseLoginIncomplete` naming exactly that. The honest-failure path is verified live; holdings remain unreadable.
   - [DEFERRED-VERIFY] Signed-in flows NOT exercised: no signed-in Chase session has been observed (2 of 3 logins showed the unautomated "Tell us how" chooser; the third sent a push after its browser had closed), and Webull is locked out of token creation. Owed: automate or bypass the Chase chooser, then one attended holdings read; one Webull holdings read after the lock clears and `webull-token` succeeds.
 
-## Changelog
+### Earlier change records (retained for provenance)
 
 _(Empty — populated during LEARN as conjectures are refuted by reality.)_
 
