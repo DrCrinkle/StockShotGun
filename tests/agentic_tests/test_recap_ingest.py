@@ -73,7 +73,10 @@ def test_parse_chat_recap_returns_all_four_tiers():
     assert len(result.tba) == 12
 
 
-@pytest.mark.parametrize("header,stored", [("9/3", "09/03"), ("09/03", "09/03"), ("9/31", "9/31"), ("2026-09-03", "2026-09-03")])
+@pytest.mark.parametrize("header,stored", [
+    ("9/3", "09/03"), ("09/03", "09/03"), ("9/31", "9/31"), ("2026-09-03", "2026-09-03"),
+    ("9/TBD", "9/tbd"), ("Sept 3", "sept 3"), ("Thu 9/3", "thu 9/3"),
+])
 def test_date_header_never_drops_the_buys_under_it(header, stored):
     """A date that cannot be read is kept as written: the buy is listed and is
     never due. Read as a section name, it hid every buy below it."""

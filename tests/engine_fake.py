@@ -161,6 +161,9 @@ class FakeEngine:
             ),
         )
 
+    def withdraw_proposal(self, proposal_id: str) -> None:
+        self.calls.append(("withdraw_proposal", {"proposal_id": proposal_id}))
+
     async def get_holdings(
         self,
         ticker: str | None = None,

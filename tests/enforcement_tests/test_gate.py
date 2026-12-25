@@ -324,6 +324,20 @@ def test_frozen_ticker_rejected(core: EnforcementCore, monkeypatch: pytest.Monke
         core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
 
 
+def test_withdrawn_proposal_frees_its_budget_and_cannot_execute(tmp_path):
+    core = make_core(tmp_path)
+    intent = _buy_intent(dry_run=False)
+    proposal, _ = core.propose_order(intent, FakeProvider(settled=50), ref_price=5.0)
+    assert core.proposal_store.live_commitments()
+
+    core.proposal_store.withdraw(proposal.proposal_id)
+
+    assert core.proposal_store.live_commitments() == {}
+    with pytest.raises(TokenExpired):
+        core.gate_execute_leg(proposal.legs[0].token, intent, intent.targets[0])
+    core.propose_order(intent, FakeProvider(settled=50), ref_price=5.0)
+
+
 def test_ticker_frozen_after_its_proposal_is_refused_at_execution(tmp_path, monkeypatch):
     monkeypatch.setenv("SSG_MAX_DAILY_USD", "50")
     core = make_core(tmp_path)

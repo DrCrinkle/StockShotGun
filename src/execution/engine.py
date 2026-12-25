@@ -622,6 +622,10 @@ class ExecutionEngine:
             ],
         }
 
+    def withdraw_proposal(self, proposal_id: str) -> None:
+        """Give up a proposal that will not be executed, so it stops holding budget."""
+        self.core.proposal_store.withdraw(proposal_id)
+
     @logged_tool(tool="router.execute_order")
     async def execute_order(
         self,

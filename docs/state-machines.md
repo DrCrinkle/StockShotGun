@@ -31,7 +31,7 @@ Each row is **from state / event and guard / next state and side effects**. Stor
 | TUI / pending, idle | Submit nonempty queue | Synchronously detach the entire batch, then schedule one task. Another Submit while busy does nothing. Add and Clear affect only the new pending queue. |
 | TUI / busy | Startup exception before dispatch | Prepend detached orders to later additions. After dispatch starts, never automatically restore a possibly submitted batch. |
 | TUI / busy | Return, refusal or exception | Release busy flag; retain later additions. |
-| TUI / busy | One order refused at propose | Nothing in the batch was dispatched. Show the refused order and drop it; prepend the rest to the queue and say so. Never resubmit automatically. |
+| TUI / busy | One order refused at propose | Nothing in the batch was dispatched, and its earlier proposals are withdrawn. Show the refused order and drop it; prepend the rest to the queue and say so. Never resubmit automatically. |
 | Display / `queued` | Result or skip | Highest severity wins across orders: `failed` > `skipped` > `placed` > `queued`. On settle, leftovers become `failed`. `tui/broker_status.py:advance,settle` is a display projection, not retry authority. |
 | Submission / collected | Sessions initialized, validators run per order | Eligible or skipped. Missing validator passes through; explicit refusal, error or validation timeout drops that broker. |
 | Eligible | Discovery fails for a broker / all brokers | Drop affected broker and selection / skip entire order. A scoped target requires known, real account IDs. |

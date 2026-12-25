@@ -90,6 +90,7 @@ def _discovery_skip(broker="Fennel"):
         "validate_targets",
         "propose_order",
         "execute_order",
+        "withdraw_proposal",
         "get_holdings",
         "read_holdings",
         "account_scoped",
@@ -106,6 +107,15 @@ def test_fake_engine_methods_take_the_real_engines_parameters(method):
 # --------------------------------------------------------------------------
 # Order of operations.
 # --------------------------------------------------------------------------
+def test_a_refusal_withdraws_the_proposals_made_before_it():
+    """Left standing, they hold the budget a resubmit of the same orders needs."""
+    engine = FakeEngine(proposals=[None, GateError("no limit price")])
+    with pytest.raises(OrderRefused):
+        _submit([_order("AAA"), _order("BAD"), _order("CCC")], engine)
+    assert engine.calls_to("withdraw_proposal") == [{"proposal_id": "p1"}]
+    assert engine.calls_to("execute_order") == []
+
+
 def test_sessions_are_initialized_once_for_every_broker_before_any_engine_call():
     engine = FakeEngine()
     initialized: list = []

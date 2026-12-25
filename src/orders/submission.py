@@ -462,6 +462,10 @@ async def propose_orders(
             # run's other orders still execute.
             outcome.discovery_skipped = [Skip(b, d) for b, d in nothing_left.skips]
         except (GateError, AccountTargetError) as refused:
+            # Nothing in this run will execute, so nothing in it holds budget.
+            for earlier in outcomes:
+                if earlier.proposal is not None:
+                    engine.withdraw_proposal(earlier.proposal["proposal_id"])
             raise OrderRefused(order, refused) from refused
         else:
             assert outcome.proposal is not None

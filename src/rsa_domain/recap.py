@@ -120,10 +120,6 @@ def _is_due_buy_signal(created_at: str, target_mmdd: str | None, today: date) ->
     return next_on_or_after(month, day, created_date) <= today
 
 
-# Starts like a date (`9/3`, `09/03`, `2026-09-03`); a section name never does.
-_DATE_HEADER = re.compile(r"\d+\s*[/.-]\s*\d")
-
-
 def _stored_mmdd(header: str) -> str:
     """The header's date as a stored MM/DD. One that cannot be read is kept as
     written: its buys stay listed and `_is_due_buy_signal` never calls them due."""
@@ -138,7 +134,7 @@ def parse_chat_recap(text: str) -> RecapParseResult:
     """Parse all four signal tiers from a chat recap.
 
     Section grammar:
-      - Section headers: lines that are `-TEXT-` (uppercase, no slashes)
+      - Section headers: lines that are `-TEXT-` (uppercase, no digits)
       - Date subheaders: lines that are `-MM/DD-` (or `-M/D-`) — set the active date inside
         a section that uses date grouping (UPCOMING BUYS, RESEARCH POSTED)
       - Ticker lines: `TICKER - field - field - ...`, where a `N:D` part is
@@ -159,7 +155,8 @@ def parse_chat_recap(text: str) -> RecapParseResult:
 
         if line.startswith("-") and line.endswith("-"):
             header = line.strip("-").strip().lower()
-            if _DATE_HEADER.match(header):
+            # A section name has no digit; every way of writing a date has one.
+            if any(c.isdigit() for c in header):
                 active_date = _stored_mmdd(header)
             else:
                 section = header

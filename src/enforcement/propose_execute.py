@@ -166,6 +166,14 @@ class ProposalStore:
                 dry_run=bool(head["dry_run"]),
             )
 
+    def withdraw(self, proposal_id: str) -> None:
+        """Expire a proposal's undispatched legs now, which frees their budget."""
+        with self._lock, self.conn:
+            self.conn.execute(
+                "UPDATE leg_proposals SET valid_until_ts = ? WHERE proposal_id = ? AND consumed_at IS NULL",
+                (time.time(), proposal_id),
+            )
+
     def consume_leg(self, leg_token: str, supplied_intent_hash: str) -> LegProposal:
         """Validate and atomically mark this leg consumed.
 

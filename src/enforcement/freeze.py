@@ -8,8 +8,8 @@ from enforcement.errors import FrozenTicker
 def frozen_tickers() -> frozenset[str]:
     """Comma-separated UPPER-CASED tickers in `SSG_FROZEN_TICKERS`.
 
-    Evaluated at gate time, not at import — so an operator can update the env
-    var via a wrapper script without restarting long-running MCP processes.
+    Read from this process's environment at gate time. A running TUI or MCP
+    server does not see an edit to `.env`: restart it to freeze a ticker.
     """
     raw = os.getenv("SSG_FROZEN_TICKERS", "")
     return frozenset(
