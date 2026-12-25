@@ -377,12 +377,14 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 
 ## Decisions
 
+- **2026-12-25 · ERR-20261225-151643-224b, follow-up from the independent review of those fixes.** ISC-67.3, ISC-72.1. Cause: after a TUI refusal, the proposals made before it kept their budget for 300 s, so each resubmit could refuse and drop another good order. Decision: a refused run withdraws its unexecuted proposals. The review also found recap dates such as `9/TBD` still read as section names; any header with a digit is now a date. Both tests failed before the fix.
+
 - **2026-12-25 · ERR-20261225-151643-224b, low-risk slop cuts.** Removes duplicate tests, unused code, stale comments and pasted logic that the 2026-12-24 audit found and a second agent failed to defend. No behaviour or criterion changes. The audit named a surviving test for each deleted one; line and branch coverage of `src/` is compared before and after. Left alone: findings that reopen a recorded decision or change a published MCP tool description, and all medium- and high-risk findings.
 
 - **2026-12-25 · ERR-20261225-151643-224b, five live-order bugs from the slop audit (F14).** ISC-71, ISC-71.1, ISC-42.1, ISC-67.2, ISC-45.2, ISC-45.3, ISC-72, ISC-72.1. Each test failed before its fix. Causes and decisions:
   - Robinhood holdings: robin_stocks turns a failed GET into an empty result, which was cached for five minutes. Holdings reads now use the shared session directly and raise; an empty account list is also an error. One unreadable instrument fails the whole Robinhood read, because it could be the ticker being swept.
   - Freeze: checked again when a leg executes. The token is consumed, the refusal is audited and the reserved budget is released, as for an open breaker. Limit: the list is the process's environment, so a running TUI or MCP server sees a change to `.env` only after a restart; a stored proposal executed after that restart is refused.
-  - TUI: a refusal drops only the refused order and requeues the rest; nothing is resubmitted without another click. The refused run's earlier proposals are withdrawn (ISC-67.3): left standing they held the budget a resubmit needs, so each resubmit could refuse and drop another good order.
+  - TUI: a refusal drops only the refused order and requeues the rest; nothing is resubmitted without another click.
   - Fill evidence: a fill that cannot be recorded no longer fails the placed leg. It halts trading, as a Filled reply without details already did.
   - Recap: any header with a digit is a date, because no section name has one; matching known date shapes still lost `9/TBD` and `Sept 3`. An unpadded date is stored padded. A date that cannot be read keeps its buys listed but never due, and `automate` names them (ISC-72.2).
   - Limit of ISC-45.3: if the audit log itself cannot be written, no halt can be stored. The leg still reads as placed and says so, its budget stays reserved, and the next proposal fails on the same log.
