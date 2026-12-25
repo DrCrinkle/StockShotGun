@@ -31,9 +31,6 @@ async def create_browser(headless=None, user_agent=None, browser_args=None):
         user_agent: User agent override. Defaults to None, which keeps the
             browser's own self-consistent UA. Pass a string to override.
         browser_args: Additional browser arguments to pass through.
-
-    Returns:
-        Browser instance.
     """
     if headless is None:
         headless = headless_from_env(default=True)
@@ -114,13 +111,7 @@ async def wait_for_ready_state(page, state="complete", timeout=10):
 async def navigate_and_wait(page, url, timeout=10):
     """Navigate to a URL and wait for the page to fully load.
 
-    Replaces the common pattern: page.get(url) + asyncio.sleep(2-3).
     Use only for standard page loads, NOT SPA hash-route navigations.
-
-    Args:
-        page: Page to navigate.
-        url: Target URL.
-        timeout: Max seconds to wait for readyState "complete".
     """
     await page.get(url)
     await wait_for_ready_state(page, timeout=timeout)
@@ -166,9 +157,6 @@ async def trusted_click(element):
     position (offscreen, zero-sized, or headless layout quirks), since a JS
     click is still better than no click.
 
-    Args:
-        element: A zendriver Element.
-
     Returns:
         True if the trusted mouse path was used, False if it fell back.
     """
@@ -200,10 +188,6 @@ async def fill_field(element, value):
     identical to rejected credentials (no error is rendered).
 
     So: focus with a trusted click, type, then dispatch the events explicitly.
-
-    Args:
-        element: A zendriver Element for the input.
-        value: Text to enter.
     """
     await trusted_click(element)
     await element.send_keys(value)
@@ -335,9 +319,6 @@ class BrowserBrokerClient:
         self._accounts = None
         self._is_authenticated = False
         self._trade_lock = asyncio.Lock()
-
-    async def __aenter__(self):
-        return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self._browser:

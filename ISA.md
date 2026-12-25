@@ -373,6 +373,8 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 
 ## Decisions
 
+- **2026-12-25 · ERR-20261225-151643-224b, low-risk slop cuts.** Removes duplicate tests, unused code, stale comments and pasted logic that the 2026-12-24 audit found and a second agent failed to defend. No behaviour or criterion changes. Every deleted test has a named surviving test. Left alone: findings that reopen a recorded decision or change a published MCP tool description, and all medium- and high-risk findings.
+
 - **2026-12-25 · ERR-20261225-151643-224b, five live-order bugs from the slop audit (F14).** ISC-71, ISC-71.1, ISC-42.1, ISC-67.2, ISC-45.2, ISC-45.3, ISC-72, ISC-72.1. Each test failed before its fix. Causes and decisions:
   - Robinhood holdings: robin_stocks turns a failed GET into an empty result, which was cached for five minutes. Holdings reads now use the shared session directly and raise; an empty account list is also an error. One unreadable instrument fails the whole Robinhood read, because it could be the ticker being swept.
   - Freeze: checked again when a leg executes. The token is consumed, the refusal is audited and the reserved budget is released, as for an open breaker.

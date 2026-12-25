@@ -54,7 +54,6 @@ def total_quantity(holdings: Any, ticker: str | None = None) -> float:
     return sum(quantity(position) for _, position in positions(holdings))
 
 
-# --- display -----------------------------------------------------------------
 
 
 def account_display(account_key: Any) -> str:

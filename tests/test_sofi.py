@@ -32,5 +32,3 @@ class SofiOrderSucceededTest(unittest.TestCase):
         self.assertFalse(_sofi_order_succeeded("error string"))
 
 
-if __name__ == "__main__":
-    unittest.main()

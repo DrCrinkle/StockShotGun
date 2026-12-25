@@ -35,7 +35,6 @@ def _fake_spec(name: str) -> ResolvedBroker:
 
 @pytest.fixture
 def telemetry_dir(tmp_path: Path) -> Iterator[Path]:
-    reset_telemetry_log()
     d = tmp_path / "telemetry_logs"
     configure_telemetry_log(d)
     yield d

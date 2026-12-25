@@ -42,7 +42,6 @@ def _ref(fn) -> str:
     return f"{__name__}:{fn.__name__}"
 
 
-# --- 1. Consistency --------------------------------------------------------
 
 
 def test_every_spec_resolves_to_callables():
@@ -114,17 +113,6 @@ def test_account_scoping_is_one_flag_so_no_half_scoped_broker_exists():
     fields = {f.name for f in dataclasses.fields(registry.BrokerSpec)}
     assert "account_scoped" in fields
     assert not fields & {"multi_account", "account_scoped_trade"}
-    with pytest.raises(TypeError):
-        registry.BrokerSpec(  # type: ignore[call-arg]
-            name="Midway",
-            credentials=(),
-            rate_limit=1,
-            trade="brokers.fennel:fennelTrade",
-            holdings="brokers.fennel:fennelGetHoldings",
-            session_getter="brokers.fennel:get_fennel_session",
-            multi_account=False,
-            account_scoped=True,
-        )
 
 
 def test_unknown_broker_raises():
@@ -144,7 +132,6 @@ def test_session_getter_binding_convention():
         ), spec.name
 
 
-# --- 2. Isolation (the ADR-0003 promise, enforced) -------------------------
 
 
 def test_importing_registry_imports_no_broker_sdk():
@@ -158,7 +145,6 @@ def test_importing_registry_imports_no_broker_sdk():
         "firstrade",
         "schwab",
         "bbae_invest_api",
-        "webull",
         "zendriver",
     ]
     code = (

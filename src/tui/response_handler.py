@@ -10,10 +10,8 @@ class ResponseWriter:
 
     def __init__(self, add_response_fn):
         self.add_response = add_response_fn
-        self.pending_redraw = False
         self.last_redraw_time = 0
         self.redraw_debounce_ms = 100
-        self.verbosity = "normal"
         self._lock = threading.RLock()
         self.set_verbosity(os.getenv("SSG_LOG_VERBOSITY", "normal"))
         self._recent_lines = {}
@@ -25,7 +23,6 @@ class ResponseWriter:
             if normalized not in {"quiet", "normal", "verbose"}:
                 normalized = "normal"
             self.verbosity = normalized
-            return self.verbosity
 
     def cycle_verbosity(self):
         with self._lock:

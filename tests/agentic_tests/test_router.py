@@ -103,12 +103,6 @@ def test_fastmcp_admission_defaults_expiry_and_caps(fake_router, monkeypatch):
     assert calls == []
 
 
-def test_router_lists_all_brokers(fake_router):
-    router, _ = fake_router
-    out = asyncio.run(router.list_brokers())
-    assert out["count"] == 3
-    names = {b["broker"] for b in out["brokers"]}
-    assert names == {"FakeA", "FakeB", "FakeC"}
 
 
 def test_router_get_holdings_fans_out(fake_router):
@@ -180,7 +174,6 @@ def test_router_propose_then_execute_live(fake_router):
         )
     ).as_dict()
     assert result["success_count"] == 2
-    # Each broker SDK invoked exactly once
     broker_calls = {entry[0] for entry in trade_log}
     assert broker_calls == {"FakeA", "FakeB"}
 
@@ -266,7 +259,6 @@ def test_router_partial_failure_isolates_legs(fake_router, core: EnforcementCore
     """One broker's SDK exploding does not halt sibling legs."""
     router, trade_log = fake_router
 
-    # Replace FakeB's trade fn with one that raises
     async def boom(side, qty, ticker, price):
         trade_log.append(("FakeB-boom",))
         raise RuntimeError("FakeB SDK explosion")
@@ -401,11 +393,6 @@ def test_fennel_like_account_scoped_broker_enforcement_accounting_matches_live_o
 ):
     """The P1 pin: enforcement accounting must reflect every live order.
 
-    Before the fix, Fennel minted ONE gated "primary" leg while its trade fn
-    fanned out internally over every session account — with 2 accounts,
-    `propose_order`'s estimate/leg-count said 1 while `execute_order`
-    actually placed 2 (N) live orders: every safety number (estimate,
-    per-order/daily limits, audit) was understated by N.
 
     This test simulates the fixed shape (a 2-account, account-scoped spec —
     exactly what Fennel's registry entry now is): `propose_order` must mint

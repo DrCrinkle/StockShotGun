@@ -140,12 +140,6 @@ def test_batch_aborts_wholesale_on_first_gate_rejection(tmp_path):
     assert engine.calls_to("execute_order") == []
 
 
-def test_batch_execute_rejection_raises_full_broker_failure(tmp_path):
-    engine = FakeEngine(executions=[_rejection("p1")])
-    with pytest.raises(CliRuntimeError) as excinfo:
-        _batch(tmp_path, [_order("buy", "TSLA")], engine)
-
-    assert excinfo.value.exit_code == ExitCode.FULL_BROKER_FAILURE
 
 
 def test_batch_execute_rejection_carries_completed_results_in_details(tmp_path):

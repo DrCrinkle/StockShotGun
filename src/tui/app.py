@@ -660,10 +660,6 @@ def run_tui():
     def _run_with_handler():
         event_loop.set_exception_handler(_resilient_exception_handler)
         event_loop.run_forever()
-        if urwid_event_loop._exc:
-            exc = urwid_event_loop._exc
-            urwid_event_loop._exc = None
-            raise exc.with_traceback(exc.__traceback__)
 
     urwid_event_loop.run = _run_with_handler
 

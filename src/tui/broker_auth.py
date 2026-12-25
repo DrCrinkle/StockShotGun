@@ -33,9 +33,6 @@ async def authenticate_broker(
     """
     if not session or not isinstance(session, dict):
         return (SKIPPED, "")
-    spec = registry.get(broker_name)
-    if spec is None or not spec.authenticate:
-        return (SKIPPED, "")
     try:
         ok, message = await registry.resolve_authenticate(broker_name)(
             session, progress=progress

@@ -148,7 +148,6 @@ async def firstradeValidate(ft_ss, side, qty, ticker, price):
 
 
 async def firstradeGetHoldings(ft_ss, ticker=None):
-    """Get holdings from Firstrade."""
 
     try:
         ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)

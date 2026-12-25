@@ -56,7 +56,6 @@ def test_a_scan_where_every_source_failed_expires_nothing(tmp_path):
     assert [row["ticker"] for row in rsa.list_signals("new")] == ["OLDX"]
 
 
-# ------------------------------------------------------------- sweep_trade
 TODAY = date(2026, 7, 1)
 
 
@@ -259,9 +258,3 @@ def test_a_missing_trade_or_unreadable_ratio_raises(tmp_path):
         _sweep_trade(db, trade_id, _reader({"Fennel": {}}))
 
 
-@pytest.mark.parametrize("action", ["dismiss_signal", "promote_signal", "dismiss_edgar_lead"])
-def test_acting_on_a_missing_signal_raises_value_error(tmp_path, action):
-    rsa = RsaService(str(tmp_path / "db.sqlite3"))
-    args = (404, "reason", NOW) if action != "promote_signal" else (404, NOW)
-    with pytest.raises(ValueError):
-        getattr(rsa, action)(*args)

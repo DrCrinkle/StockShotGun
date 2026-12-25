@@ -42,7 +42,6 @@ class UpcomingBuy:
     ratio: str | None
     round_num: int | None
     notes: str
-    raw_line: str
 
 
 @dataclass(slots=True)
@@ -50,7 +49,6 @@ class StockBackItem:
     ticker: str
     detail: str
     brokers: list[str]
-    raw_line: str
 
 
 @dataclass(slots=True)
@@ -195,7 +193,6 @@ def parse_chat_recap(text: str) -> RecapParseResult:
                     ratio=ratio,
                     round_num=round_num,
                     notes=notes,
-                    raw_line=line,
                 )
             )
 
@@ -206,7 +203,6 @@ def parse_chat_recap(text: str) -> RecapParseResult:
                     ticker=ticker,
                     detail=detail,
                     brokers=_extract_brokers(detail),
-                    raw_line=line,
                 )
             )
 

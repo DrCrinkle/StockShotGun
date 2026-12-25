@@ -130,7 +130,6 @@ def seed_trade(
             split_ratio,
             positions,
             expected_split_date=expected_split_date,
-            signal_id=signal_id,
             now=now,
         )
         trade = store.load_trade(trade_id)

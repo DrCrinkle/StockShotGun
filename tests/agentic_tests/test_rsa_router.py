@@ -115,7 +115,6 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
     upgrades to SHARE_ARRIVED.
     """
     db_path = tmp_path / "amb.sqlite3"
-    # 1:1 split → expected_post == pre_split → observed==pre==expected → AMBIGUOUS
     trade_id, _ = seed_trade(
         db_path,
         "AMB",
@@ -146,7 +145,6 @@ def test_run_sweep_lists_would_sell_legs(
     would_sell = out["would_sell"]
     # At least FakeA should be in would_sell (post-split qty observed)
     assert any(c["broker"] == "FakeA" for c in would_sell)
-    # Every would_sell entry must have resolved_status == share_arrived
     assert all(c["resolved_status"] == "share_arrived" for c in would_sell)
 
 

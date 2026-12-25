@@ -193,7 +193,6 @@ def test_the_store_holds_one_pending_signal_per_set_of_terms(tmp_path):
     conn.close()
 
 
-# --- one spelling of a set of terms (round 7) --------------------------------
 
 
 def _ratios(db):

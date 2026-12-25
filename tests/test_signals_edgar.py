@@ -25,7 +25,6 @@ def _load(name: str):
     return json.loads((FIXTURES / name).read_text())
 
 
-# --- parsing -----------------------------------------------------------------
 
 
 def test_one_filing_per_accession():
@@ -112,7 +111,6 @@ def test_company_tickers_map():
     assert mapping["AAPL"] == "0000320193"
 
 
-# --- fetching ----------------------------------------------------------------
 
 
 @pytest.fixture
@@ -230,7 +228,6 @@ def test_resolve_cik(mocked_sec):
     assert asyncio.run(edgar.resolve_cik("NOPE")) is None
 
 
-# --- storage -----------------------------------------------------------------
 
 
 def test_leads_upsert_is_idempotent_and_never_resurrects(tmp_path):

@@ -74,7 +74,6 @@ async def fennelTrade(fennel_session, side, qty, ticker, price, account_id):
 
 
 async def fennelGetHoldings(fennel_session, ticker=None):
-    """Get holdings from Fennel using official API."""
 
     access_token = fennel_session["access_token"]
     account_ids = fennel_session["account_ids"]

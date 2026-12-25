@@ -122,7 +122,6 @@ def _trade(side, qty=3, ticker="KAPA"):
     return asyncio.run(registry.resolve_trade("Public")(side, qty, ticker, None))
 
 
-# --- market-hours guard ----------------------------------------------------
 
 
 @pytest.mark.parametrize("moment", [AFTER_HOURS, SATURDAY])
@@ -157,7 +156,6 @@ def test_preflight_refuses_an_out_of_session_sell_and_passes_a_buy(public_sessio
     assert asyncio.run(validate("sell", 3, "KAPA", None)) == (True, "")
 
 
-# --- fee read-back ---------------------------------------------------------
 
 
 def test_routine_fee_is_reported_without_alarm(public_session, monkeypatch, capsys):

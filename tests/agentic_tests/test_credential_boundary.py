@@ -82,7 +82,6 @@ LEGITIMATE_TOKEN_NAMES = {
 
 
 def _python_sources() -> list[Path]:
-    """Every .py file under src/agentic/, excluding tests."""
     return [p for p in AGENTIC_DIR.rglob("*.py") if p.is_file()]
 
 
@@ -191,8 +190,6 @@ def _serialize(obj: Any) -> str:
 def _assert_no_credentials(payload: Any) -> None:
     blob = _serialize(payload).lower()
     leaked = [stem for stem in FORBIDDEN_CREDENTIAL_STEMS if stem in blob]
-    # Special-case "session_id" — common in legitimate ID fields. We only
-    # flag if a known credential VALUE shape appears alongside it.
     assert not leaked, f"credential stems leaked: {leaked} in payload {blob[:200]}"
 
 
@@ -219,10 +216,6 @@ def test_runtime_broker_holdings_does_not_leak_into_router(core: EnforcementCore
         provider=PermissiveAccountStatusProvider(),
     )
     out = asyncio.run(router.get_holdings(ticker="TSLA"))
-    # The router currently passes raw broker holdings through. Confirm: any
-    # credential-shaped key the broker returned MUST be stripped before
-    # reaching the agent. If this test fails on a future SDK change, the
-    # router needs a sanitization step at the MCP boundary.
     _assert_no_credentials(out)
 
 

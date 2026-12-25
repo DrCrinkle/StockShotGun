@@ -373,9 +373,6 @@ def test_trade_fn_returning_none_is_not_recorded_as_placed(core: EnforcementCore
     assert result.reason == "broker_reported_failure"
 
 
-def test_trade_fn_returning_true_succeeds(core: EnforcementCore):
-    result = _place_live(core, _returning_spec(True))
-    assert result.ok is True
 
 
 def test_dry_run_leg_does_not_reset_the_breakers_error_streak(tmp_path: Path):

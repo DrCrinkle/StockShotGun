@@ -13,5 +13,3 @@ class BrokerLoginFailed(RuntimeError):
 
     def __init__(self, broker: str, cause: BaseException) -> None:
         super().__init__(f"{broker} login failed: {cause}")
-        self.broker = broker
-        self.cause = cause

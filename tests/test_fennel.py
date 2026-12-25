@@ -30,9 +30,6 @@ class _FakePostResponse:
 
 
 def test_account_scoped_hits_sdk_once_for_the_given_account(monkeypatch, fennel_accounts):
-    """The P1 fix's core guarantee: calling `fennelTrade(..., account_id=...)`
-    places exactly ONE order, for exactly that account — the old internal
-    loop over every session account_id must NOT run on this path."""
     fennel_accounts(["acct-A", "acct-B", "acct-C"])
 
     calls: list[dict[str, Any]] = []

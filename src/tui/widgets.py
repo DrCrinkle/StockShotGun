@@ -63,7 +63,6 @@ class ResponseBox(urwid.WidgetWrap):
             self.walker.pop(0)
 
     def add_response(self, message, style=None, force_redraw=False):
-        """Add a new response message with timestamp."""
         timestamp = datetime.now().strftime("%H:%M:%S")
 
         if not style:
@@ -88,11 +87,6 @@ class ResponseBox(urwid.WidgetWrap):
 
         if force_redraw and self._loop:
             self._loop.draw_screen()
-
-    def clear(self):
-        self.walker.clear()
-        self.responses.clear()
-        self.add_response("Response log cleared.")
 
     def _copy_to_clipboard(self, text):
         for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
@@ -136,7 +130,6 @@ class ResponseBox(urwid.WidgetWrap):
             self._loop.draw_screen()
 
     def exit_focus_mode(self):
-        """Exit focus mode, restore mouse tracking."""
         if self._loop:
             self._loop.screen.set_mouse_tracking(True)
         self._focus_mode = False

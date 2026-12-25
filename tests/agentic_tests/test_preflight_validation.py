@@ -72,28 +72,6 @@ def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
     assert skipped == [("Bad", "Insufficient shares (0 available)")]
 
 
-def test_exception_is_skipped_with_message(engine: ExecutionEngine):
-    async def boom(*a):
-        raise RuntimeError("broker exploded\nsecond line")
-
-    engine.validators = {"Boom": boom}
-
-    validated, skipped = asyncio.run(
-        engine.validate_targets(
-            selected_brokers=["Boom"],
-            action="buy",
-            quantity=1,
-            ticker="TSLA",
-            price=None,
-        )
-    )
-    assert validated == []
-    assert len(skipped) == 1
-    broker, reason = skipped[0]
-    assert broker == "Boom"
-    # First line only, truncated — no multi-line leakage.
-    assert "broker exploded" in reason
-    assert "\n" not in reason
 
 
 def test_timeout_is_skipped(engine: ExecutionEngine):

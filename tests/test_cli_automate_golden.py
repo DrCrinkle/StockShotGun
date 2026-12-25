@@ -429,7 +429,6 @@ def test_automate_stores_every_recap_tier(tmp_path, db):
     assert [(r["ticker"], r["ratio"]) for r in tba] == [("ENZN", "1:100")]
 
 
-# --- sell sizing at an account-scoped broker -------------------------------
 # Robinhood and Fennel place one order per named account. A sell sized to the
 # broker total and sent with no account went to every account, each leg
 # carrying the total: an oversell, and a sell from accounts holding none.

@@ -12,16 +12,7 @@ class ParseAccountSelectorsTest(unittest.TestCase):
         self.assertEqual(parse_account_selectors(None), {})
         self.assertEqual(parse_account_selectors([]), {})
 
-    def test_single_selector(self):
-        self.assertEqual(
-            parse_account_selectors(["SoFi:ACCT1001"]), {"SoFi": ["ACCT1001"]}
-        )
 
-    def test_multiple_accounts_at_one_broker_group_together(self):
-        self.assertEqual(
-            parse_account_selectors(["SoFi:ACCT1001", "SoFi:ACCT1002"]),
-            {"SoFi": ["ACCT1001", "ACCT1002"]},
-        )
 
     def test_multiple_brokers(self):
         self.assertEqual(

@@ -595,9 +595,6 @@ class RsaService:
             for row in rows
         ]
 
-    def mark_buy_executed(self, signal_id: int, now: datetime) -> None:
-        with self._signals() as store:
-            store.mark_buy_signals_executed([signal_id], now)
 
     def mark_sell_executed(self, trigger_id: int, now: datetime) -> None:
         with self._signals() as store:

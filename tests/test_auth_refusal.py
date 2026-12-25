@@ -25,7 +25,6 @@ class _Response:
             raise RuntimeError(f"HTTP {self.status_code}")
 
 
-# --- SoFi: cached cookies ---------------------------------------------------
 
 
 def test_sofi_forgets_cookies_it_refused_on_a_holdings_read(monkeypatch):
@@ -62,7 +61,6 @@ def test_sofi_forgets_refused_cookies_and_never_resends_the_order(monkeypatch):
     assert "_cached_cookies" not in session
 
 
-# --- Public: access token ---------------------------------------------------
 
 
 def test_public_resends_a_refused_order_once_with_a_newly_minted_token(monkeypatch):

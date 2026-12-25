@@ -227,7 +227,6 @@ def test_robinhood_instrument_failure_raises_and_is_not_remembered(monkeypatch, 
 
 
 def test_blind_adapters_keep_empty_dispatch_accounts(monkeypatch):
-    from types import SimpleNamespace
     from brokers import tastytrade
 
     class Accounts:

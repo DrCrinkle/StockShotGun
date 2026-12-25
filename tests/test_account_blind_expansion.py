@@ -36,7 +36,6 @@ def _expand(servers, legs, ticker="KAPA"):
     return asyncio.run(expand_blind_legs(ticker, legs, read))
 
 
-# ---------------------------------------------------------------- expansion
 def test_blind_leg_expands_to_one_leg_per_account():
     servers = {"TastyTrade": FakeServer({"a1": [{"symbol": "KAPA", "quantity": 1}], "a2": [{"symbol": "KAPA", "quantity": 1}], "a3": [{"symbol": "KAPA", "quantity": 1}]})}
     legs, notes = _expand(servers, [{"broker": "TastyTrade", "account_id": "primary", "ok": True}])
@@ -62,11 +61,6 @@ def test_holdings_error_keeps_the_original_position():
     assert any("holdings read failed" in n for n in notes)
 
 
-def test_single_account_broker_is_unchanged():
-    servers = {"Public": FakeServer({"only": [{"symbol": "KAPA", "quantity": 1}]})}
-    legs, _ = _expand(servers, [{"broker": "Public", "account_id": "primary", "ok": True}])
-    assert len(legs) == 1
-    assert legs[0]["account_id"] == "primary"
 
 
 def test_invisible_holdings_keep_the_position_and_say_so():

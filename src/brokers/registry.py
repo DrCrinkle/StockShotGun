@@ -472,16 +472,9 @@ def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..
             await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
         return await fn(session, *args, **kwargs)
 
-    wrapped.__signature__ = _without_first_param(fn)  # type: ignore[attr-defined]
     _call_cache[key] = wrapped
     return wrapped
 
-
-def _without_first_param(fn: Callable[..., Any]) -> Any:
-    import inspect
-
-    sig = inspect.signature(fn)
-    return sig.replace(parameters=list(sig.parameters.values())[1:])
 
 
 def resolve_account_snapshot(name: str) -> Callable[..., Any] | None:

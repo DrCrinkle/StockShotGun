@@ -27,7 +27,6 @@ class FakeEngine:
         executions: list[ExecutionResult | Exception | None] | None = None,
         holdings: dict[str, Any] | None = None,
     ) -> None:
-        self.store_path = store_path
         self.preflight_failures = dict(preflight_failures or {})
         # Scripted per call, consumed in order. `None` (or running out) means
         # "generate it": a proposal over the requested brokers, an execution

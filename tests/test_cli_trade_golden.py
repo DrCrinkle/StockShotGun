@@ -169,8 +169,6 @@ def test_dry_run_is_full_pipeline_rehearsal():
 
 
 def test_a_placed_buy_is_written_to_the_ledger_named_by_db_path(tmp_path):
-    """`--db-path` used to be ignored by buy/sell: the ledger write went to the
-    engine's default store. The run's store is the one written."""
     from rsa_domain.service import RsaService
 
     db = str(tmp_path / "run.sqlite3")

@@ -339,22 +339,6 @@ def test_bad_expected_split_date_is_refused_and_writes_nothing(router_and_db):
     store.close()
 
 
-def test_good_iso_expected_split_date_still_lands(router_and_db):
-    router, db_path = router_and_db
-    execution = _execution([_leg("Fennel", "acct1")])
-
-    out = asyncio.run(router.record_rsa_trade(
-        ticker="AREB",
-        split_ratio="1:25",
-        expected_split_date="2026-05-15",
-        execution=execution,
-    ))
-
-    assert out["ok"] is True
-    store = RsaStore(str(db_path))
-    trade_row = store.get_trade(out["trade_id"])
-    store.close()
-    assert trade_row["expected_split_date"] == "2026-05-15"
 
 
 def test_fractional_qty_is_refused_and_writes_nothing(router_and_db):

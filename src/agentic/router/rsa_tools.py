@@ -472,7 +472,6 @@ class RsaTools:
                 for c in arrived
             ],
         }
-        # Added only when non-empty, so the common-case response has no extra key.
         if plan.refused:
             result["not_proposed"] = [r.as_dict() for r in plan.refused]
         return result
@@ -517,7 +516,6 @@ class RsaTools:
             "trade_id": recorded.trade_id,
             "position_count": recorded.position_count,
         }
-        # Added only when non-empty, so the common-case response has no extra key.
         if recorded.expansion_notes:
             result["account_expansion"] = recorded.expansion_notes
         return result

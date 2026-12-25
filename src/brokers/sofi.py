@@ -23,7 +23,6 @@ from curl_cffi import requests as curl_requests
 
 
 def _build_sofi_headers(csrf_token=None):
-    """Build headers for SoFi API requests."""
     headers = {
         "accept": "application/json",
         "accept-language": "en-US,en;q=0.9",
@@ -247,9 +246,6 @@ async def _await_twofa_input(page, timeout=20):
 async def _sofi_authenticate(session_info):
     """Authenticate with SoFi using browser automation and return cookies.
 
-    Cookies are captured in real-time from Set-Cookie response headers via CDP
-    network events, avoiding post-login CDP cookie extraction calls that Chrome
-    throttles when the browser window isn't focused.
     """
     import zendriver.cdp.network as cdp_network
 
@@ -337,7 +333,6 @@ async def _sofi_authenticate(session_info):
         # (clearing the password) exactly as if the credentials were wrong. The
         # form's own submit button is preferred over a text match so we hit the
         # element the form is actually wired to.
-        login_button = None
         try:
             login_button = await page.select("form button[type=submit]", timeout=5)
         except (asyncio.TimeoutError, AttributeError):
@@ -374,10 +369,6 @@ async def _sofi_authenticate(session_info):
         # live document instead of budgeting a couple of page.select calls.
         twofa_input = await _await_twofa_input(page)
 
-        # `is not None`, never truthiness: a zendriver Element wraps a DOM node
-        # and an empty <input> is falsy, so `if twofa_input:` silently discards
-        # a field that is genuinely on the page and drops the login into the
-        # manual-challenge branch below (2026-08-30).
         if twofa_input is not None:
             print("SoFi OTP step detected; submitting verification code")
             try:
@@ -398,7 +389,6 @@ async def _sofi_authenticate(session_info):
                 await fill_field(twofa_input, sms_code)
 
             try:
-                verify_button = None
                 try:
                     verify_button = await page.select(
                         "form button[type=submit]", timeout=3
@@ -497,7 +487,6 @@ async def _sofi_get_cookies(session_info):
 
 
 async def _sofi_get_stock_price(symbol):
-    """Fetch current stock price for a symbol."""
     try:
         url = f"https://www.sofi.com/wealth/backend/api/v1/tearsheet/quote?symbol={symbol}&productSubtype=BROKERAGE"
         response = await asyncio.to_thread(
@@ -521,7 +510,6 @@ async def _sofi_get_stock_price(symbol):
 
 
 async def _sofi_get_funded_accounts(session_info, cookies):
-    """Get list of funded SoFi accounts."""
     try:
         url = (
             "https://www.sofi.com/wealth/backend/api/v1/user/funded-brokerage-accounts"
@@ -698,7 +686,6 @@ async def sofiTrade(session, side, qty, ticker, price):
 
 
 async def sofiGetHoldings(session, ticker=None):
-    """Get holdings from SoFi accounts."""
 
     try:
         cookies = await _sofi_get_cookies(session)

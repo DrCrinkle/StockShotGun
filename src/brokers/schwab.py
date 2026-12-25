@@ -107,7 +107,6 @@ async def schwabValidate(c, side, qty, ticker, price):
 
 
 async def schwabGetHoldings(c, ticker=None):
-    """Get holdings from Schwab."""
 
     accounts_response = await asyncio.to_thread(c.get_account_numbers)
     if accounts_response.status_code != 200:

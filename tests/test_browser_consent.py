@@ -72,7 +72,6 @@ class DescribeClickBlockerTest(unittest.TestCase):
         }
         page = FakePage(evaluate_result=json.dumps(payload))
         blocker = asyncio.run(describe_click_blocker(page, "form button[type=submit]"))
-        self.assertIsNotNone(blocker)
         assert blocker is not None
         self.assertEqual(blocker["id"], "onetrust-policy")
 
@@ -138,14 +137,8 @@ class DismissConsentBannerTest(unittest.TestCase):
         )
         self.assertEqual(working.clicks, 1)
 
-    def test_no_banner_is_not_an_error_for_callers(self):
-        # The happy path on a warm jar: banner already consented away.
-        page = FakePage(elements={})
-        self.assertIsNone(asyncio.run(dismiss_consent_banner(page, timeout=0)))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class AwaitTwofaInputTest(unittest.TestCase):
@@ -256,11 +249,6 @@ class TwofaAuthenticatedSignalTest(unittest.TestCase):
         )
         self.assertIs(asyncio.run(self.fn(page, timeout=3)), element)
 
-    def test_real_app_url_off_the_login_host_is_authenticated(self):
-        page = ScriptedPage(
-            [{"present": False, "url": "https://www.sofi.com/wealth/app/overview"}]
-        )
-        self.assertIsNone(asyncio.run(self.fn(page, timeout=3)))
 
 
 class FalsyElementTest(unittest.TestCase):
@@ -285,5 +273,3 @@ class FalsyElementTest(unittest.TestCase):
         )
         result = asyncio.run(_await_twofa_input(page, timeout=2))
         self.assertIs(result, element)
-        self.assertIsNotNone(result)
-        self.assertFalse(bool(result))

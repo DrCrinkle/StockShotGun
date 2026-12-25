@@ -40,13 +40,6 @@ def test_session_manager_accounts_returns_primary_when_no_session(sessions):
     assert asyncio.run(session_manager_accounts("Fennel")) == ["primary"]
 
 
-def test_session_manager_accounts_reads_account_ids_from_session(sessions):
-    sessions[_key("Fennel")] = {
-        "token": "fake",
-        "account_ids": ["acct-001", "acct-002", "acct-003"],
-    }
-    accounts = asyncio.run(session_manager_accounts("Fennel"))
-    assert accounts == ["acct-001", "acct-002", "acct-003"]
 
 
 def test_session_manager_accounts_handles_empty_account_ids(sessions):

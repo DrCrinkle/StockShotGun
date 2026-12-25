@@ -178,9 +178,6 @@ class FidelityOrderAmbiguous(FidelityError):
     """
 
 
-# ---------------------------------------------------------------------------
-# small helpers
-# ---------------------------------------------------------------------------
 
 
 def _num(value: Any) -> float:
@@ -505,9 +502,6 @@ async def _await_push_approval(page: Any) -> None:
         await asyncio.sleep(_PUSH_POLL_INTERVAL)
 
 
-# ---------------------------------------------------------------------------
-# FidelitySession — owns the state files and the escalation ladder
-# ---------------------------------------------------------------------------
 
 
 class FidelitySession:
@@ -1129,9 +1123,6 @@ class FidelitySession:
             await stop_browser(browser, log=logger)
 
 
-# ---------------------------------------------------------------------------
-# FidelityClient — pure HTTP, never constructs a browser
-# ---------------------------------------------------------------------------
 
 
 class FidelityClient:

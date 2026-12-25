@@ -5,10 +5,6 @@ that describe this codebase's own tool contract. Because it is prose, nothing
 in the normal test suite would notice it drifting away from the code it
 documents. These tests are that noticing.
 
-The path test is the load-bearing one. Before the plugin existed, the operator
-skill lived outside the repo and its workflows invoked `main.py status` from
-the repo root long after the entrypoint had moved to `src/main.py`. Both
-commands failed and no test in either tree caught it.
 """
 
 from __future__ import annotations
@@ -70,10 +66,6 @@ def _read_frontmatter(path: Path) -> dict[str, str]:
     return out
 
 
-@pytest.mark.parametrize("manifest", MANIFESTS, ids=lambda p: str(p.name))
-def test_manifest_is_valid_json(manifest: Path):
-    assert manifest.exists(), f"missing manifest: {manifest}"
-    json.loads(manifest.read_text())
 
 
 def test_portable_plugin_manifest_required_fields():

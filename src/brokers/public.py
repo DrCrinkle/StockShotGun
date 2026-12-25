@@ -42,10 +42,6 @@ def _load_cached_token():
                         expires_at - (TOKEN_REFRESH_BUFFER_MINUTES * 60)
                     ):
                         return access_token
-                    return None
-                elif access_token:
-                    # Legacy token without expiration - treat as invalid
-                    return None
         except Exception:
             return None
     return None
@@ -64,12 +60,10 @@ def _save_token(access_token):
 
 
 async def _generate_access_token(api_secret):
-    """Generate a new access token from API secret."""
     url = "https://api.public.com/userapiauthservice/personal/access-tokens"
     payload = {"validityInMinutes": TOKEN_VALIDITY_MINUTES, "secret": api_secret}
 
     async def _fetch_token():
-        """Fetch token with retry support."""
         response = await http_client.post(url, json=payload)
         response.raise_for_status()
         data = response.json()
@@ -372,7 +366,6 @@ async def publicTrade(session, side, qty, ticker, price):
         print("Failed to refresh Public access token")
         return False
 
-    session["access_token"] = access_token
     account_ids = session["account_ids"]
 
     if not account_ids:
@@ -464,7 +457,6 @@ async def publicGetHoldings(session, ticker=None):
     if not access_token:
         raise RuntimeError("Failed to refresh Public access token")
 
-    session["access_token"] = access_token
     account_ids = session["account_ids"]
 
     if not account_ids:

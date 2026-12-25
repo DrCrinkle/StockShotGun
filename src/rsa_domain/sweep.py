@@ -198,7 +198,6 @@ def resolve_ambiguous_with_date(
     return SweepStatus.AMBIGUOUS
 
 
-# --- reading --------------------------------------------------------------
 
 
 async def read_brokers(
@@ -267,7 +266,6 @@ def _failure_outcome(exc: Exception) -> HoldingsOutcome:
     return HoldingsOutcome.QUERY_ERROR
 
 
-# --- classifying ----------------------------------------------------------
 
 
 def results_by_account(

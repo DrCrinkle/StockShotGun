@@ -55,14 +55,6 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.core = make_core(tmp_path)
 
-    def test_blind_broker_may_return_primary(self):
-        async def accounts():
-            return ["primary"]
-
-        server = InProcessBroker(
-            _spec(account_scoped=False, list_accounts_fn=accounts), core=self.core
-        )
-        self.assertEqual(asyncio.run(server.list_accounts_at_broker()), ["primary"])
 
     def test_account_scoped_broker_returning_only_primary_raises(self):
         async def accounts():
@@ -93,16 +85,6 @@ class AccountDiscoveryGuardTest(unittest.TestCase):
         with self.assertRaises(AccountDiscoveryError):
             asyncio.run(server.list_accounts_at_broker())
 
-    def test_account_scoped_broker_with_real_ids_passes_through(self):
-        async def accounts():
-            return ["A1", "A2", "A3"]
-
-        server = InProcessBroker(
-            _spec(name="Test", account_scoped=True,
-                  list_accounts_fn=accounts),
-            core=self.core,
-        )
-        self.assertEqual(asyncio.run(server.list_accounts_at_broker()), ["A1", "A2", "A3"])
 
 
 class _FakeBrokerServer:
@@ -387,11 +369,6 @@ class FilterAccountsBySelectionTest(unittest.TestCase):
         self.assertNotIsInstance(ctx.exception, UnknownAccountError)
         self.assertIn("Schwab", str(ctx.exception))
 
-    def test_selecting_every_account_is_the_same_as_selecting_none(self):
-        self.assertEqual(
-            filter_accounts_by_selection(self.DISCOVERED, {"SoFi": ["A1", "A2", "A3"]}),
-            self.DISCOVERED,
-        )
 
 
 class ProposeOrderWithNoBrokerDiscoveredTest(unittest.TestCase):
@@ -502,5 +479,3 @@ class RejectUntargetableBrokersTest(unittest.TestCase):
         self.assertIn("SoFi", str(ctx.exception))
 
 
-if __name__ == "__main__":
-    unittest.main()

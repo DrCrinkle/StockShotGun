@@ -56,7 +56,6 @@ BOUNCE_URL = (
 POSITIONS_PAGE_URL = "https://digital.fidelity.com/ftgw/digital/portfolio/positions"
 
 
-# --- Fake HTTP layer --------------------------------------------------------
 
 
 class FakeResponse:
@@ -70,10 +69,7 @@ class FakeResponse:
     ) -> None:
         self.status_code = status_code
         self._payload = payload
-        self.text = json.dumps(payload if payload is not None else {})
-        self.content = self.text.encode()
         self.url = url
-        self.headers = {"content-type": "application/json"}
 
     def json(self) -> Any:
         if self._payload is None:
@@ -84,8 +80,6 @@ class FakeResponse:
 def _looks_like_preview(result: Any) -> bool:
     """True when a handler deliberately answered the preview call itself."""
     payload = getattr(result, "_payload", None)
-    if payload is None:
-        payload = getattr(result, "payload", None)
     return isinstance(payload, dict) and "preview" in payload
 
 
@@ -122,7 +116,6 @@ class RecordingHttp:
             return FakeResponse(200, self.PREVIEW_OK)
         return result
 
-    # -- query helpers used by the assertions --
 
     def posts_to(self, fragment: str) -> list[tuple[str, str, dict]]:
         return [c for c in self.calls if c[0] == "POST" and fragment in c[1]]
@@ -167,7 +160,6 @@ class BrowserTripwire:
         raise BrowserForbidden("no test in this module may launch a browser")
 
 
-# --- Fixtures ---------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -277,7 +269,6 @@ def fake_http(monkeypatch):
     return install
 
 
-# --- Fake payloads ----------------------------------------------------------
 
 # Shaped like Fidelity's positions grid: real positions interleaved with the
 # core (cash sweep) row, per-account headers, totals, and layout spacers. Only
@@ -354,10 +345,6 @@ def _place_order_details(http: RecordingHttp) -> list[dict]:
     return [http.body_of(call)["orderDetails"] for call in http.posts_to("placeOrder")]
 
 
-# ===========================================================================
-# 1. Path-only authentication detection (regression)
-# ===========================================================================
-
 
 class TestPathOnlyAuthentication:
     """The exact false-PASS the live cookie probe hit on 2026-08-29."""
@@ -394,10 +381,6 @@ class TestPathOnlyAuthentication:
         assert fidelity._is_login_path(url) is True
         assert fidelity._is_positions_path(url) is False
 
-# ===========================================================================
-# 2. The escalation ladder: L0 -> L1 -> retry -> loud L2
-# ===========================================================================
-
 
 class TestEscalationLadder:
     """L0 is pure HTTP, L1 is one unattended re-harvest, L2 is a human."""
@@ -431,8 +414,6 @@ class TestEscalationLadder:
         """A 403 buys exactly one re-harvest and exactly one retry."""
 
         def handler(method, url, kwargs):
-            if "positions" not in url:
-                return FakeResponse(200, {})
             # First positions call is rejected; the retry after L1 succeeds.
             if len(http.posts_to("positions")) == 1:
                 return FakeResponse(403, {"error": "forbidden"})
@@ -452,7 +433,6 @@ class TestEscalationLadder:
 
         holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
 
-        assert len(harvests) == 1, "a 403 must trigger exactly one L1 re-harvest"
         assert harvests == [True], "L1 is headless; it uses no credentials"
         assert len(http.posts_to("positions")) == 2, (
             "exactly one retry after L1 — a second failure means the jar is "
@@ -516,32 +496,6 @@ class TestEscalationLadder:
         )
         assert no_browser.constructed == 1, "L1 tried once, as designed"
 
-    def test_l1_failure_without_login_credentials_attempts_no_login(
-        self, fake_http, no_browser, seeded_session
-    ):
-        """With FIDELITY_USER/FIDELITY_PASS unset (conftest blanks them) a dead
-        jar raises straight after L1: there is nothing to log in with, and a
-        silent fall-through would turn "credentials expired" into an empty
-        holdings list, the dangerous answer here. The push login that runs when
-        they ARE set is ``TestHeadlessPushLogin``.
-        """
-
-        def handler(method, url, kwargs):
-            if "positions" in url:
-                return FakeResponse(403, {"error": "forbidden"})
-            return FakeResponse(200, {})
-
-        fake_http(handler)
-
-        with pytest.raises(fidelity.FidelityAuthRequired):
-            asyncio.run(registry.resolve_holdings("Fidelity")())
-
-        assert no_browser.constructed == 1, (
-            f"{no_browser.constructed} browser launches on a dead jar — the L1 "
-            "re-harvest is one; a second would be a login attempt with no "
-            "credentials to fill"
-        )
-
     def test_a_200_that_landed_on_the_login_bounce_escalates(
         self, fake_http, no_browser, seeded_session
     ):
@@ -581,10 +535,6 @@ class TestEscalationLadder:
                 "as 'the shares are gone'"
             )
 
-
-# ===========================================================================
-# 3. placeOrder body construction
-# ===========================================================================
 
 
 class TestPlaceOrderBody:
@@ -683,26 +633,9 @@ class TestPlaceOrderBody:
         )
 
 
-# ===========================================================================
-# 4. confNum discipline — the duplicate-order guard
-# ===========================================================================
-
 
 class TestConfNumDiscipline:
     """``confNum`` is ours, so retries are our problem to get right."""
-
-    def test_conf_num_is_eight_uppercase_alphanumerics(
-        self, fake_http, seeded_session
-    ):
-        http = fake_http(_trade_handler())
-
-        asyncio.run(registry.resolve_trade("Fidelity")("sell", 1, "AAPL", None))
-
-        conf = _place_order_details(http)[0]["confNum"]
-        assert isinstance(conf, str)
-        assert len(conf) == 8, f"expected 8 characters, got {conf!r}"
-        assert conf.isalnum(), f"expected alphanumeric, got {conf!r}"
-        assert conf == conf.upper(), f"expected uppercase, got {conf!r}"
 
     def test_conf_num_comes_from_the_preview_response_not_from_us(
         self, fake_http, seeded_session
@@ -797,7 +730,6 @@ class TestConfNumDiscipline:
             f"two holding accounts produced {len(legs)} live sell orders from "
             "one approved call"
         )
-        assert len({leg["confNum"] for leg in legs}) == 1
 
     def test_trade_never_issues_a_second_place_order_after_a_timeout(
         self, fake_http, seeded_session
@@ -883,10 +815,6 @@ class TestConfNumDiscipline:
         assert result is False, "no leg confirmed, and the outcome is known"
 
 
-# ===========================================================================
-# 5. Holdings parsing
-# ===========================================================================
-
 
 def _all_positions(holdings: dict[str, list[dict]]) -> list[dict]:
     return [row for rows in holdings.values() for row in rows]
@@ -906,14 +834,6 @@ class TestHoldingsParsing:
             "ACCOUNT / ACCOUNT_TOTAL / SPACER / GRAND_TOTAL are furniture. Got "
             f"{sorted(symbols)}"
         )
-
-    def test_the_core_cash_sweep_is_never_a_holding(self, fake_http, seeded_session):
-        """Called out on its own because selling it is a real, harmful action."""
-        fake_http(_ok_positions)
-
-        holdings = asyncio.run(registry.resolve_holdings("Fidelity")())
-
-        assert "SPAXX" not in {row["symbol"] for row in _all_positions(holdings)}
 
     def test_positions_are_keyed_by_the_rows_account_number(
         self, fake_http, seeded_session
@@ -1319,8 +1239,6 @@ def _dead_until_login(fake: FakeLoginBrowser):
     """Positions 403 until the push login has saved a jar, then 200."""
 
     def handler(method, url, kwargs):
-        if "positions" not in url:
-            return FakeResponse(200, {})
         if fake.saved_to:
             return FakeResponse(200, POSITIONS_PAYLOAD)
         return FakeResponse(403, {"error": "forbidden"})

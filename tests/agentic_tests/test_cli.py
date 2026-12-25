@@ -163,8 +163,6 @@ def _propose_live(r: ExecutionEngine, *extra: str) -> str:
 
 
 def test_a_live_buy_executed_here_is_written_to_the_rsa_ledger(router, tmp_path: Path):
-    # The agent CLI used to execute without ever recording the buy, so the
-    # sweep and sell_arrived could not see it.
     r, _ = router
     pid = _propose_live(r)
     rc, out = _capture(["--json", "execute", pid, "--live", "--split-ratio", "1:10"], r)

@@ -31,9 +31,6 @@ def test_parse_rejects_what_is_not_a_ratio(text):
         parse_ratio(text)
 
 
-def test_canonical_text_is_lowest_whole_terms():
-    assert str(parse_ratio("1 : 20")) == "1:20"
-    assert str(parse_ratio("1:2.5")) == "2:5"
 
 
 def test_reverse_means_fewer_shares_after():

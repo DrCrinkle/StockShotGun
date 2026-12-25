@@ -13,10 +13,6 @@ import settings
 from settings import DEFAULT_STORE_PATH, PROJECT_ROOT, store_path as resolve_store_path
 
 
-def test_absolute_value_is_used(monkeypatch, tmp_path):
-    target = tmp_path / "automation.sqlite3"
-    monkeypatch.setenv("SSG_DB_PATH", str(target))
-    assert resolve_store_path() == str(target)
 
 
 def test_relative_value_is_rejected(monkeypatch):

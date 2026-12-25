@@ -94,5 +94,3 @@ def test_dry_run_env_never_reports_an_unplaced_order_as_placed(monkeypatch):
     assert asyncio.run(client._trade_impl("buy", 1, "AREB", None)) is False
 
 
-if __name__ == "__main__":
-    unittest.main()

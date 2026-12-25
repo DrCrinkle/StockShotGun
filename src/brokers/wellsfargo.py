@@ -191,8 +191,6 @@ class WellsFargoClient(BrowserBrokerClient):
                 self._page = page
                 self._is_authenticated = True
                 return True
-        except (ValueError, FileNotFoundError, OSError):
-            pass
         except Exception as e:
             logger.debug("Cookie restore failed: %s", e)
         return False
@@ -232,8 +230,6 @@ class WellsFargoClient(BrowserBrokerClient):
 
             login_verified = False
             needs_additional_verification = False
-            current_url = page.url
-            page_title = ""
 
 
             for attempt in range(
@@ -275,9 +271,7 @@ class WellsFargoClient(BrowserBrokerClient):
 
                 if await poll_for_condition(_check_login, timeout=120, interval=2):
                     broker_event("✓ Login successful!", logger=logger)
-                    login_verified = True
 
-            # Handle 2FA if needed (check for INTERDICTION in URL as per reference)
             current_url = await get_page_url(page)
 
             if "dest=INTERDICTION" in current_url:

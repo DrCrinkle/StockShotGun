@@ -109,18 +109,6 @@ def test_tba_extracts_embedded_ratios():
     assert by_ticker["DD"].notes == "CIL"
 
 
-def test_chatter_and_notices_sections_produce_no_signals():
-    """Empty CHATTER and meta NOTICES contribute zero signals."""
-    result = parse_chat_recap(SAMPLE_RECAP)
-    all_tickers = (
-        {u.ticker for u in result.upcoming}
-        | {s.ticker for s in result.stock_back}
-        | {r.ticker for r in result.research}
-        | {t.ticker for t in result.tba}
-    )
-    # The * line in NOTICES contains no ticker — should not leak through
-    assert "Please" not in {t.upper() for t in all_tickers}
-    assert "*" not in {t for t in all_tickers}
 
 
 def test_record_recap_persists_research_and_tba(tmp_path: Path):

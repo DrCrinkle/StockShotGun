@@ -118,7 +118,6 @@ def _execution(pid, side, legs, ticker="TSLA"):
     )
 
 
-# --- buys -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize('phase', ['validate_targets', 'execute_order'])
@@ -679,7 +678,6 @@ def test_a_source_with_no_configured_broker_stays_pending_and_says_so(tmp_path):
     assert any("no configured broker" in line for line in data["messages"])
 
 
-# --- sells ------------------------------------------------------------------
 
 
 def test_a_sell_trigger_waits_for_a_broker_whose_holdings_could_not_be_read(tmp_path):
@@ -811,7 +809,6 @@ def test_duplicate_triggers_in_an_existing_store_sell_once(tmp_path):
     assert data["executed_sell_triggers"] == [2]
 
 
-# --- rehearsals -------------------------------------------------------------
 
 
 def test_a_dry_run_records_nothing_in_the_store(tmp_path):
@@ -847,7 +844,6 @@ def test_a_run_with_nothing_to_send_still_reports_what_is_owed(tmp_path):
     assert data["still_owed"] == [{"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Tradier"]}]
 
 
-# --- which brokers are configured, live --------------------------------------
 
 
 def _sessions(monkeypatch, outcomes):
@@ -886,7 +882,6 @@ def test_a_login_that_needs_a_human_stops_the_run(monkeypatch):
         asyncio.run(configured_brokers(["Public", "Firstrade"]))
 
 
-# --- a broker whose module failed to load -----------------------------------
 
 _UNLOADABLE = "ModuleNotFoundError: No module named 'public_sdk'"
 
@@ -988,7 +983,6 @@ def test_a_sell_owed_at_a_broker_that_failed_to_load_sells_everywhere_else(tmp_p
     assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
-# --- a broker removed from the registry -------------------------------------
 
 
 def _remove_from_registry(monkeypatch, name):
@@ -1118,8 +1112,6 @@ def test_a_sell_whose_only_broker_was_released_unconfigured_says_so_every_run(tm
 
 
 def test_a_sell_whose_only_broker_was_removed_says_so_every_run(tmp_path, monkeypatch):
-    """Variant B: the broker removed from the registry. Only the run-wide
-    "No longer registered, left out" line was printed after the release."""
     db = str(tmp_path / "s.sqlite3")
     _seed_sell(db, "KAPA", '["Tradier"]')
     _run(tmp_path, db, FakeEngine(holdings=_holds({"Tradier": RuntimeError("down")})))

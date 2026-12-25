@@ -81,7 +81,6 @@ def test_in_year_refuses_a_day_the_year_lacks():
         in_year("02/29", 2026)
 
 
-# --------------------------------------------------------- the due-buy queue
 def _buy(store: AutomationRecapStore, ticker: str, target: str | None, created: datetime) -> None:
     store.conn.execute(
         "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"

@@ -393,8 +393,6 @@ def _token_expiry(data):
     constantly or never renew at all.
     """
     raw = (data or {}).get("expires")
-    if raw in (None, ""):
-        return None
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -731,8 +729,6 @@ def _parse_position(position, ticker=None):
     def _number(*keys):
         for key in keys:
             value = position.get(key)
-            if value in (None, ""):
-                continue
             try:
                 return float(value)
             except (TypeError, ValueError):

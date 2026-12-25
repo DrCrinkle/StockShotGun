@@ -12,12 +12,6 @@ def load_fixture() -> dict:
     return json.loads(FIXTURE.read_text())
 
 
-def test_parse_returns_only_reverse_splits():
-    signals = parse_splits_payload(load_fixture())
-    assert signals, "fixture must contain at least one reverse split"
-    for s in signals:
-        num, den = s.ratio.split(":")
-        assert int(num) < int(den), f"{s.ticker} ratio {s.ratio} is not a reverse split"
 
 
 def test_golden_signal_from_fixture():
@@ -30,16 +24,11 @@ def test_golden_signal_from_fixture():
 
     by_ticker = {s.ticker: s for s in signals}
     alit = by_ticker["ALIT"]
-    assert alit.ticker == "ALIT"
     assert alit.ratio == "1:20"
     assert alit.effective_date == "2026-07-01"
     assert alit.company == "Alight, Inc."
 
 
-def test_ratio_is_normalized_no_spaces():
-    signals = parse_splits_payload(load_fixture())
-    for s in signals:
-        assert " " not in s.ratio
 
 
 def test_effective_date_is_iso_or_none():

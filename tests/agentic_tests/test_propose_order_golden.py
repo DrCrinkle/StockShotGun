@@ -149,8 +149,6 @@ def test_live_snapshot_filters_ineligible_accounts_and_reconciles(tmp_path, monk
 def test_propose_order_intent_uses_real_discovered_accounts(engine: ExecutionEngine):
     out = _propose(engine)
 
-    # Real discovered accounts — Robinhood's two accounts BOTH become legs,
-    # unlike the old bridge's one-synthetic-"primary"-leg-per-broker.
     assert out["accounts_by_broker"] == {
         "Public": ["primary"],
         "Robinhood": ["taxable", "ira"],
@@ -160,8 +158,6 @@ def test_propose_order_intent_uses_real_discovered_accounts(engine: ExecutionEng
 
 
 def test_propose_order_binds_dry_run_from_caller(engine: ExecutionEngine):
-    # ADR 0006 fix: dry_run is bound from the caller's propose_order argument,
-    # not hardcoded False as the retired cli_bridge did.
     assert _propose(engine, dry_run=True)["dry_run"] is True
     assert _propose(engine, dry_run=False)["dry_run"] is False
 

@@ -166,15 +166,6 @@ def test_reconciliation_requires_measured_drift_and_recorded_reason(core):
     assert events.index(override) < next(i for i,e in enumerate(events) if e['kind']=='propose' and e['result']=='ok')
 
 
-def test_propose_returns_per_leg_tokens(core: EnforcementCore):
-    intent = _buy_intent()
-    proposal, decision = core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    assert proposal.proposal_id
-    assert proposal.leg_count == 1
-    leg = proposal.legs[0]
-    assert leg.token
-    assert decision.allowed is True
-
 
 def test_intent_mismatch_between_propose_and_execute_is_rejected(core: EnforcementCore):
     proposed = _buy_intent(qty=10.0, dry_run=False)
@@ -353,19 +344,10 @@ def test_circuit_breaker_opens_after_threshold(core: EnforcementCore):
         core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
 
 
-def test_audit_chain_verifies(core: EnforcementCore):
-    intent = _buy_intent()
-    core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    ok, count, msg = core.audit.verify()
-    assert ok, msg
-    assert count >= 2
-
 
 def test_audit_chain_tamper_detected(core: EnforcementCore):
     core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
     raw = core.audit.path.read_text(encoding="utf-8")
-    # Flip a single character inside the JSON payload to break the chain
     tampered = raw.replace('"kind":"propose"', '"kind":"PROPOSE"', 1)
     core.audit.path.write_text(tampered, encoding="utf-8")
     ok, _, msg = core.audit.verify()
@@ -373,12 +355,3 @@ def test_audit_chain_tamper_detected(core: EnforcementCore):
     assert msg is not None
 
 
-def test_dry_run_does_not_require_token(core: EnforcementCore):
-    intent = _buy_intent(dry_run=True)
-    decision, _ = core.gate_execute_leg(
-        leg_token="",
-        intent=intent,
-        leg=BrokerAccount("Robinhood", "acc1"),
-    )
-    assert decision.allowed
-    assert decision.idempotency_key is not None

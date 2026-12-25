@@ -148,5 +148,3 @@ class ResolveAmbiguousWithDateTests(unittest.TestCase):
         self.assertEqual(result, SweepStatus.AMBIGUOUS)
 
 
-if __name__ == "__main__":
-    unittest.main()

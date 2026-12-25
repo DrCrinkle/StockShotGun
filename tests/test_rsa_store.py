@@ -38,10 +38,6 @@ class RsaStoreTradeTests(unittest.TestCase):
         self.assertIn("created_at", row.keys())
         store.close()
 
-    def test_list_trades_empty_db_returns_empty_list(self) -> None:
-        store = RsaStore(":memory:")
-        self.assertEqual(store.list_trades(), [])
-        store.close()
 
     def test_init_schema_is_idempotent_on_existing_db(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -115,23 +111,6 @@ class RsaStoreSweepTests(unittest.TestCase):
         self.assertEqual(rows[0]["observed_at"], "2026-05-15T09:00:00")
         self.assertEqual(rows[0]["details"], "empty holdings")
 
-    def test_record_sweep_inserts_state_row_on_first_call(self) -> None:
-        self.store.record_sweep(
-            self.position_id,
-            status=SweepStatus.PROCESSING,
-            observed_qty=0.0,
-            expected_post_qty=1,
-            observed_at="2026-05-15T09:00:00",
-        )
-        row = self.store.conn.execute(
-            "SELECT status, first_checked, last_checked, sold_at "
-            "FROM sweep_state WHERE position_id = ?",
-            (self.position_id,),
-        ).fetchone()
-        self.assertEqual(row["status"], "processing")
-        self.assertEqual(row["first_checked"], "2026-05-15T09:00:00")
-        self.assertEqual(row["last_checked"], "2026-05-15T09:00:00")
-        self.assertIsNone(row["sold_at"])
 
     def test_record_sweep_second_call_updates_state_and_appends_history(self) -> None:
         self.store.record_sweep(

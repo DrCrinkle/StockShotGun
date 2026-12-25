@@ -131,7 +131,6 @@ async def _submit_order_for_account(
     side: str,
     ticker: str,
 ) -> bool:
-    """Submit a single order for an account."""
     account_number = account["account_number"]
     brokerage_account_type = account["brokerage_account_type"]
     order_args = dict(base_order_args)
@@ -267,7 +266,6 @@ async def robinTrade(session, side, qty, ticker, price, account_id):
 
 
 async def robinGetHoldings(session, ticker=None):
-    """Get holdings from Robinhood."""
 
     holdings_data = {}
     all_accounts = await _get_robinhood_accounts()

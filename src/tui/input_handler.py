@@ -91,8 +91,6 @@ class TUIInputHandler:
 
     def _handle_modal_input(self, key):
         loop = self.loop
-        if loop is None:
-            return False
 
         if key == "enter":
             self._submit_input()

@@ -49,7 +49,6 @@ def _chase_status_is_terminal(status_code) -> bool:
     return status_code in _CHASE_TERMINAL_STATUSES
 
 
-# Trade UI entry point (still used to establish authenticated fetch context)
 def _amount(pos: dict, field: str) -> float | None:
     """A `{field: {"baseValueAmount": n}}` dollar amount, rounded to cents;
     None when it is absent or unreadable."""
@@ -104,7 +103,6 @@ class ChaseClient(BrowserBrokerClient):
     """Chase Invest: browser login, then Chase's own JSON API through the page."""
 
     async def _authenticate(self):
-        """Authenticate with Chase using browser automation."""
         try:
             self._browser = await create_browser(
                 headless=self._headless, user_agent=None
@@ -226,8 +224,6 @@ class ChaseClient(BrowserBrokerClient):
                 use_js_login = True
 
             if not use_js_login:
-                if not username_input:
-                    raise Exception("Could not find username input on login page")
                 await username_input.click()
                 await username_input.clear_input()
                 await username_input.send_keys(self._username)
@@ -614,8 +610,6 @@ class ChaseClient(BrowserBrokerClient):
             account_metadata.append({
                 "id": account_id,
                 "name": acct.get("nickname") or acct.get("mask") or account_id,
-                "mask": acct.get("mask") or "",
-                "retirement": acct.get("retirement", False),
             })
 
         if account_metadata:
@@ -684,9 +678,6 @@ class ChaseClient(BrowserBrokerClient):
 
     async def get_holdings(self, ticker=None):
         """Get holdings from all Chase accounts.
-
-        Args:
-            ticker: Optional ticker symbol to filter holdings
 
         Returns:
             ``{account: [position, ...]}``; ``{}`` when nothing is held. Raises
@@ -811,7 +802,6 @@ class ChaseClient(BrowserBrokerClient):
                 })
                 await self._call_chase_api(OPEN_ORDERS_URL, body=open_orders_body)
 
-                # ── Step 2b: Validate order (get FIX order ID) ───────────────
                 validate_body = json.dumps({
                     "accountIdentifier": int(account_id),
                     "marketPriceAmount": actual_price,
