@@ -30,7 +30,8 @@ Each row is **from state / event and guard / next state and side effects**. Stor
 | TUI / editing | Valid Add | Append a snapshot to pending; reset the form. Back from queue reuses the form being reset. |
 | TUI / pending, idle | Submit nonempty queue | Synchronously detach the entire batch, then schedule one task. Another Submit while busy does nothing. Add and Clear affect only the new pending queue. |
 | TUI / busy | Startup exception before dispatch | Prepend detached orders to later additions. After dispatch starts, never automatically restore a possibly submitted batch. |
-| TUI / busy | Return, refusal or exception | Release busy flag; retain later additions. A proposal refusal is displayed, not automatically resubmitted. |
+| TUI / busy | Return, refusal or exception | Release busy flag; retain later additions. |
+| TUI / busy | One order refused at propose | Nothing in the batch was dispatched. Show the refused order and drop it; prepend the rest to the queue and say so. Never resubmit automatically. |
 | Display / `queued` | Result or skip | Highest severity wins across orders: `failed` > `skipped` > `placed` > `queued`. On settle, leftovers become `failed`. `tui/broker_status.py:advance,settle` is a display projection, not retry authority. |
 | Submission / collected | Sessions initialized, validators run per order | Eligible or skipped. Missing validator passes through; explicit refusal, error or validation timeout drops that broker. |
 | Eligible | Discovery fails for a broker / all brokers | Drop affected broker and selection / skip entire order. A scoped target requires known, real account IDs. |
@@ -51,7 +52,7 @@ Each row is **from state / event and guard / next state and side effects**. Stor
 | Intent / normalized | Policy refuses or no eligible targets | Rejected before placement. Otherwise store one proposal and its leg rows together. |
 | Proposal / stored | Missing, empty, or rehearsal mode mismatch | Rejected; no dispatch. Proposal state otherwise derives from its legs, not a master completion flag. |
 | Leg / unused | Deadline reached before consumption | Expired, ineligible. Deadline is checked inside the writer transaction. |
-| Leg / unused | Valid matching intent before deadline | Atomically consumed. Concurrent repeated consumption loses. After consumption the breaker can still refuse dispatch. |
+| Leg / unused | Valid matching intent before deadline | Atomically consumed. Concurrent repeated consumption loses. After consumption the freeze list or the breaker can still refuse dispatch. |
 | Leg / consumed | Dry run | Simulated result and audit entry, no broker call, live spending or breaker mutation. |
 | Leg / consumed live | Adapter returns `True` | Placed as reported. A blind adapter can report success for only part of its internal fan-out. |
 | Leg / consumed live | No session (`None`) or explicit definitive `False` | `broker_reported_failure`; a definite failure is not a placement. |
@@ -74,7 +75,7 @@ The budget is per **engine leg**. Live admission now rejects missing or nonposit
 | Calendar / `new` | Promote, date not past and buy terms absent | `promoted` plus linked `pending` buy. No date means immediately due. Duplicate terms or past date refuse. |
 | Calendar / `new` | Successful source scan, dated before today | `expired`; undated rows remain. One source can fail independently; all configured sources failing skips expiry. |
 | Filing / absent or `new` | Observe accession / dismiss | `new` / `dismissed`; repeat observation updates last seen only. No automatic buy promotion. |
-| Recap / reading | Header, date subheader, ticker or comment | Change section and reset date, set section date, parse entry, or ignore comment. Each ingest stores a snapshot; logical signals dedupe separately. |
+| Recap / reading | Header, date subheader, ticker or comment | Change section and reset date, set section date (padded to `MM/DD`; one that cannot be read is kept as written and is never due), parse entry, or ignore comment. Each ingest stores a snapshot; logical signals dedupe separately. |
 | Research or TBA / absent | New keyed line | `active` watch row. No subsequent lifecycle writer in this revision. |
 | Buy / absent | New canonical ticker, MM/DD, reduced ratio and round | `pending`; changing notes updates pending row only. A different round, ratio or date is a distinct signal. Legacy duplicate rows can become `superseded` during migration. |
 | Buy / `pending` | No date or first occurrence on/after creation has arrived | Due (computed, not stored); malformed dates are not due. Carry the selected row's ID, ratio and resolved date, not the newest matching ticker. |
@@ -156,6 +157,7 @@ Adapter examples with distinct terminal semantics: `webull.ensure_token` disting
 | Reconciliation / divergent | Beyond configured tolerance | Refuse. Only a single named interactive CLI buy can request a reasoned exception. It must leave an audit record before proposal and cannot supply missing evidence. |
 | Proposal / issued | Router execute omits mode | Rehearsal by default; a live proposal rejects mode mismatch without consuming it. |
 | Execution / accepted | Broker-confirmed fill arrives | Link by execution key and fill ID. Reject duplicate conflicts and excess quantities. Partial fills do not double-charge the original commitment. |
+| Execution / accepted | Fill evidence is malformed or cannot be linked | The leg stays placed and says so. A `fill_unrecorded` event halts trading until an operator reset. |
 | Risk / running | Consecutive broker errors, observed deviation or drawdown over configured limit, or missing configured fill reference | Shared global stop persists across restarts. No automatic reset. Other calls already dispatched cannot be recalled. |
 | Risk / halted | Interactive operator review and reset | Record reset in the audit trail. New proposals and dispatches still require ordinary checks. |
 | Trade loop / absent | First router sweep or sell plan | Create a durable generation. Count the attempt once, including a dry sweep. A dry sweep does not write position observations. |

@@ -15,6 +15,9 @@ from enforcement.errors import AuditChainBroken
 
 GENESIS_HASH = "0" * 64
 
+# Outcomes that prove no order was sent, so the leg's reservation is released.
+_NOT_SENT_REASONS = ('broker_reported_failure', 'broker_login_failed', 'circuit_open', 'frozen_ticker')
+
 
 @dataclass
 class AuditEntry:
@@ -161,9 +164,7 @@ class AuditLog:
                     and datetime.fromisoformat(event['ts']).timestamp() >= observed_since):
                 from enforcement.errors import GateError
                 raise GateError('Account snapshot is stale after another placement; refresh before proposing')
-            if event['result'] == 'ok' or event.get('reason') in (
-                'broker_reported_failure', 'broker_login_failed', 'circuit_open'
-            ):
+            if event['result'] == 'ok' or event.get('reason') in _NOT_SENT_REASONS:
                 pending.pop(str(event.get('token')), None)
         return sum(pending.values())
 
@@ -191,7 +192,7 @@ class AuditLog:
                     continue
                 if rec.get("dry_run"):
                     continue
-                if rec.get('result') == 'ok' or rec.get('reason') in ('broker_reported_failure', 'broker_login_failed', 'circuit_open'):
+                if rec.get('result') == 'ok' or rec.get('reason') in _NOT_SENT_REASONS:
                     outstanding.pop(rec.get('token'), None)
                 if rec.get("result") != "ok":
                     continue

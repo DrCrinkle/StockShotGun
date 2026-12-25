@@ -413,20 +413,33 @@ class InProcessBroker:
                         else f'{self.name} did not confirm placement; reconcile before retrying'),
             )
 
-        with self.core.audit.serialized():
-            self.core.record_leg_outcome(
-                token=confirmation_token, intent=intent, leg=leg, idempotency_key_value=idem,
-                result='ok', usd_amount=leg_usd(qty, price),
-                missing_fill_details=isinstance(trade_result, ConfirmedFills) and not trade_result.fills,
-            )
-            if isinstance(trade_result, ConfirmedFills):
-                for fill_id, shares, fill_price in trade_result.fills:
-                    self.core.record_fill(execution_key=idem, fill_id=fill_id, price=fill_price, quantity=shares)
+        # The order is placed from here on: a record that cannot be written is
+        # reported on the leg and never turns it into a failure.
+        detail = "placed"
+        try:
+            with self.core.audit.serialized():
+                self.core.record_leg_outcome(
+                    token=confirmation_token, intent=intent, leg=leg, idempotency_key_value=idem,
+                    result='ok', usd_amount=leg_usd(qty, price),
+                    missing_fill_details=isinstance(trade_result, ConfirmedFills) and not trade_result.fills,
+                )
+                for fill_id, shares, fill_price in (
+                    trade_result.fills if isinstance(trade_result, ConfirmedFills) else ()
+                ):
+                    try:
+                        self.core.record_fill(
+                            execution_key=idem, fill_id=fill_id, price=fill_price, quantity=shares
+                        )
+                    except GateError as e:
+                        detail = f"placed, but a fill was not recorded ({e}); trading is halted for review"
+                        self.core.record_unrecorded_fill(execution_key=idem, leg=leg, problem=str(e))
+        except Exception as e:  # noqa: BLE001 — see above
+            detail = f"placed, but the audit log could not be written ({e}); review it before trading"
         return PlaceResult(
             ok=True,
             broker=self.name,
             account_id=account_id,
             idempotency_key=idem,
             dry_run=False,
-            detail="placed",
+            detail=detail,
         )

@@ -271,17 +271,18 @@ def run_tui():
             response_box.add_separator("Submitting Orders")
             response_box.add_response(f"Submitting {len(batch)} orders...")
             show_broker_states(broker_status.queued(b for o in batch for b in o["selected_brokers"]))
+            submitted = [
+                Order(
+                    action=order["action"],
+                    quantity=order["quantity"],
+                    ticker=order["ticker"],
+                    price=order["price"],
+                    brokers=tuple(order["selected_brokers"]),
+                )
+                for order in batch
+            ]
             submission = await submit_orders(
-                [
-                    Order(
-                        action=order["action"],
-                        quantity=order["quantity"],
-                        ticker=order["ticker"],
-                        price=order["price"],
-                        brokers=tuple(order["selected_brokers"]),
-                    )
-                    for order in batch
-                ],
+                submitted,
                 engine=await get_engine(),
                 init_sessions=init_live_sessions,
                 store_path=settings.store_path(),
@@ -298,6 +299,15 @@ def run_tui():
                 f"✗ {refused.order.label} rejected by enforcement gate: {refused.cause}",
                 force_redraw=True,
             )
+            # A refusal comes before anything executes, so the rest are unsent.
+            unsent = [o for o, sent in zip(batch, submitted) if sent is not refused.order]
+            if unsent:
+                orders[:0] = unsent
+                response_box.add_response(
+                    f"Nothing was placed. Other orders still queued from this batch: {len(unsent)}; "
+                    "press Submit All Orders to send them.",
+                    force_redraw=True,
+                )
         except Exception as e:
             show_broker_states(broker_status.settle(broker_statuses))
             response_box.add_response(f"✗ Error processing orders: {str(e)}")

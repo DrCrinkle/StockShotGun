@@ -129,6 +129,14 @@ class EnforcementCore:
             ))
             return True
 
+    def record_unrecorded_fill(self, *, execution_key: str, leg: BrokerAccount, problem: str) -> None:
+        """An accepted order's fill evidence could not be recorded: halt until an operator reviews it."""
+        self.audit.append(AuditEntry(
+            ts='', kind='fill_unrecorded', dry_run=False, broker=leg.broker, account_id=leg.account_id,
+            result='error', reason=problem,
+            extra={'idempotency_key': execution_key, 'halt': 'unrecorded_fill'},
+        ))
+
     def propose_order(
         self,
         intent: OrderIntent,
@@ -279,6 +287,8 @@ class EnforcementCore:
                     check_per_order_limit(estimate_usd(normalized, 0.0))
                 consumed = self.proposal_store.consume_leg(leg_token, intent_hash(normalized))
         try:
+            # Checked again here: the ticker may have been frozen since the proposal.
+            check_freeze(normalized.ticker)
             self.breaker.check(leg.broker)
         except GateError as exc:
             if consumed is not None:

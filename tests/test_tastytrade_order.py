@@ -114,6 +114,41 @@ def test_immediate_fill_is_linked_to_leg_without_guessing_quote(tmp_path, monkey
     assert engine.core.audit.risk_state()[0] == 'missing_fill_reference'
 
 
+def test_unrecordable_fill_leaves_the_order_placed_and_halts(tmp_path, monkeypatch, broker_sessions):
+    from types import SimpleNamespace
+    from brokers import registry
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+    from execution.in_process import resolve_broker
+    from harness import make_core
+
+    _built_quantity(monkeypatch, 1)
+
+    async def place(*args, **kwargs):
+        fill = SimpleNamespace(fill_id='confirmed', quantity=1, fill_price=0)
+        return SimpleNamespace(order=SimpleNamespace(status=SimpleNamespace(value='Filled'),
+                                                     legs=[SimpleNamespace(fills=[fill])]))
+
+    async def fetch(client, account_number):
+        return SimpleNamespace(account_number=account_number, place_order=place)
+
+    monkeypatch.setattr(tastytrade.Account, 'get', fetch)
+    broker_sessions['TastyTrade'] = {'client_session': object(), 'account_ids': ['A']}
+    spec = registry.get('TastyTrade')
+    assert spec is not None
+    engine = ExecutionEngine.from_brokers({'TastyTrade': resolve_broker(spec)}, core=make_core(tmp_path),
+                                          provider=PermissiveAccountStatusProvider())
+
+    async def run():
+        plan = await engine.propose_order(ticker='XYZ', qty=1, side='buy', price=5, dry_run=False)
+        return await engine.execute_order(proposal_id=plan['proposal_id'], dry_run=False)
+
+    (leg,) = asyncio.run(run()).legs
+    assert leg.ok
+    assert 'Invalid fill' in (leg.detail or '')
+    assert engine.core.audit.risk_state()[0] == 'unrecorded_fill'
+    assert engine.core.audit.verify()[0]
+
+
 def test_whole_share_quantity_is_unchanged(monkeypatch):
     assert _built_quantity(monkeypatch, 1) == Decimal("1")
     assert _built_quantity(monkeypatch, 1.0) == Decimal("1")

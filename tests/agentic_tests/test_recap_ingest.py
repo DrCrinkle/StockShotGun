@@ -73,6 +73,14 @@ def test_parse_chat_recap_returns_all_four_tiers():
     assert len(result.tba) == 12
 
 
+@pytest.mark.parametrize("header,stored", [("9/3", "09/03"), ("09/03", "09/03"), ("9/31", "9/31"), ("2026-09-03", "2026-09-03")])
+def test_date_header_never_drops_the_buys_under_it(header, stored):
+    """A date that cannot be read is kept as written: the buy is listed and is
+    never due. Read as a section name, it hid every buy below it."""
+    (buy,) = parse_chat_recap(f"-UPCOMING BUYS-\n-{header}-\nZOOZ - 1:20\n").upcoming
+    assert (buy.ticker, buy.date_mmdd) == ("ZOOZ", stored)
+
+
 def test_research_signals_carry_date_and_notes():
     result = parse_chat_recap(SAMPLE_RECAP)
     by_ticker = {r.ticker: r for r in result.research}

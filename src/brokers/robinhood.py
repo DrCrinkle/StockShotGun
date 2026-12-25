@@ -50,6 +50,28 @@ _ORDER_REJECTED_STATES = frozenset({"rejected", "failed", "cancelled", "canceled
 _TOKEN_DIR = str(settings.TOKENS_DIR)
 
 
+def _get_json(url: str, params: Optional[Dict[str, str]] = None) -> Any:
+    """GET a Robinhood URL; raises when the request fails.
+
+    Holdings reads use this, not the robin_stocks getters: those turn a failed
+    request into an empty result, which reads as "nothing held".
+    """
+    response = RH_SESSION.get(url, params=params)
+    response.raise_for_status()
+    return response.json()
+
+
+def _get_all_pages(first_url: str, params: Optional[Dict[str, str]] = None) -> List[dict]:
+    """Every result of a paginated endpoint; raises when any page fails."""
+    url: Optional[str] = first_url
+    results: List[dict] = []
+    while url:
+        page = _get_json(url, params)
+        results.extend(page["results"])
+        url, params = page.get("next"), None
+    return results
+
+
 async def _get_robinhood_accounts() -> List[dict]:
     """Fetch and cache the user's Robinhood accounts."""
     cache_key = "robinhood_accounts"
@@ -57,10 +79,9 @@ async def _get_robinhood_accounts() -> List[dict]:
     if cached_accounts is not None:
         return cached_accounts
 
-    accounts = await asyncio.to_thread(
-        rh.account.load_account_profile,
-        dataType="results",
-    )
+    accounts = await asyncio.to_thread(_get_all_pages, rh_urls.account_profile_url())
+    if not accounts:
+        raise RuntimeError("Robinhood listed no accounts for this login")
     api_cache.set(cache_key, accounts)
     return accounts
 
@@ -72,7 +93,9 @@ async def _get_symbol_for_instrument(instrument_url: str) -> str:
     if cached_symbol is not None:
         return cached_symbol
 
-    symbol = await asyncio.to_thread(rh.get_symbol_by_url, instrument_url)
+    symbol = (await asyncio.to_thread(_get_json, instrument_url)).get("symbol")
+    if not symbol:
+        raise RuntimeError(f"Robinhood gave no symbol for {instrument_url}")
     api_cache.set(cache_key, symbol)
     return symbol
 
@@ -142,32 +165,15 @@ def redirect_output(stream: Any) -> Callable[[], None]:
     return lambda: rh.set_output(previous)
 
 
-def _open_positions(account_number: str) -> List[dict]:
-    """Every open stock position on one account; raises when any page fails.
-
-    Not `rh.get_open_stock_positions`: robin_stocks turns a failed request
-    into `[None]`, which `filter_data` returns as `[]` (and a failed later page
-    into the pages read so far), so an unreadable account would look empty.
-    """
-    url: Optional[str] = rh_urls.positions_url(account_number=account_number)
-    params: Optional[Dict[str, str]] = {"nonzero": "true"}
-    positions: List[dict] = []
-    while url:
-        response = RH_SESSION.get(url, params=params)
-        response.raise_for_status()
-        page = response.json()
-        positions.extend(page["results"])
-        url, params = page.get("next"), None
-    return positions
-
-
 async def _collect_account_holdings(
     account: dict,
     ticker_filter: Optional[str],
 ) -> Tuple[str, Optional[List[dict]]]:
     """Retrieve and format holdings for a single account."""
     account_number = account["account_number"]
-    positions = await asyncio.to_thread(_open_positions, account_number)
+    positions = await asyncio.to_thread(
+        _get_all_pages, rh_urls.positions_url(account_number=account_number), {"nonzero": "true"}
+    )
 
     if not positions:
         return account_number, None
@@ -182,9 +188,6 @@ async def _collect_account_holdings(
     unique_symbols = set()
 
     for position, symbol in zip(positions, symbols):
-        if not symbol:
-            continue
-
         quantity = float(position["quantity"])
         if ticker_filter and symbol.upper() != ticker_filter.upper():
             continue

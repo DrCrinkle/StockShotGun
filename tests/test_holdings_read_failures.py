@@ -16,6 +16,7 @@ import pytest
 import requests
 
 from brokers import chase, fennel, firstrade, public, robinhood, schwab, sofi, tradier, webull
+from brokers.base import APICache
 
 
 class _Response:
@@ -174,6 +175,55 @@ def test_robinhood_raises_when_a_later_positions_page_fails(monkeypatch):
 def test_robinhood_account_with_no_positions_reads_as_empty(monkeypatch):
     _robinhood_pages(monkeypatch, _RobinhoodPage(200, {"results": [], "next": None}))
     assert asyncio.run(robinhood.robinGetHoldings({"account_ids": ["R1"]})) == {}
+
+
+def _robinhood_site(monkeypatch, replies: dict[str, list[_RobinhoodPage]]) -> None:
+    """Answer each Robinhood endpoint (matched by URL part) from its own queue."""
+
+    def get(url, params=None):
+        (part,) = [part for part in replies if part in url]
+        return replies[part].pop(0)
+
+    monkeypatch.setattr(robinhood, "api_cache", APICache())
+    monkeypatch.setattr(robinhood.RH_SESSION, "get", get)
+
+
+_ONE_POSITION = {
+    "results": [{"instrument": "https://rh.test/instruments/i1/", "quantity": "5", "average_buy_price": "1"}],
+    "next": None,
+}
+
+
+@pytest.mark.parametrize("failure", [_RobinhoodPage(429), _RobinhoodPage(200, {"results": []})])
+def test_robinhood_account_list_failure_raises_and_is_not_remembered(monkeypatch, failure):
+    """robin_stocks turns the failed request into an empty list, and an empty
+    list was cached: every read for five minutes said nothing was held."""
+    _robinhood_site(monkeypatch, {
+        "/accounts/": [failure, _RobinhoodPage(200, {"results": [{"account_number": "R1"}], "next": None})],
+        "/positions/": [_RobinhoodPage(200, {"results": [], "next": None})],
+    })
+    with pytest.raises((RuntimeError, requests.HTTPError)):
+        asyncio.run(robinhood.robinGetHoldings({}))
+    assert asyncio.run(robinhood.robinGetHoldings({})) == {}
+
+
+@pytest.mark.parametrize("failure", [_RobinhoodPage(429), _RobinhoodPage(200, {"symbol": ""})])
+def test_robinhood_instrument_failure_raises_and_is_not_remembered(monkeypatch, failure):
+    """A position whose symbol cannot be read could be the one being swept."""
+
+    async def prices(symbols):
+        return {}
+
+    monkeypatch.setattr(robinhood, "_get_latest_prices", prices)
+    _robinhood_site(monkeypatch, {
+        "/accounts/": [_RobinhoodPage(200, {"results": [{"account_number": "R1"}], "next": None})],
+        "/positions/": [_RobinhoodPage(200, _ONE_POSITION), _RobinhoodPage(200, _ONE_POSITION)],
+        "/instruments/": [failure, _RobinhoodPage(200, {"symbol": "ABCD"})],
+    })
+    with pytest.raises(RuntimeError, match="R1"):
+        asyncio.run(robinhood.robinGetHoldings({}, "ABCD"))
+    (position,) = asyncio.run(robinhood.robinGetHoldings({}, "ABCD"))["R1"]
+    assert (position["symbol"], position["quantity"]) == ("ABCD", 5.0)
 
 
 def test_blind_adapters_keep_empty_dispatch_accounts(monkeypatch):

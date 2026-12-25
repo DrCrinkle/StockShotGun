@@ -333,6 +333,19 @@ def test_frozen_ticker_rejected(core: EnforcementCore, monkeypatch: pytest.Monke
         core.propose_order(_buy_intent(), FakeProvider(), ref_price=5.0)
 
 
+def test_ticker_frozen_after_its_proposal_is_refused_at_execution(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSG_MAX_DAILY_USD", "50")
+    core = make_core(tmp_path)
+    intent = _buy_intent(dry_run=False)
+    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
+    monkeypatch.setenv("SSG_FROZEN_TICKERS", "TSLA")
+    with pytest.raises(FrozenTicker):
+        core.gate_execute_leg(proposal.legs[0].token, intent, intent.targets[0])
+    assert list(core.audit.records())[-1]["reason"] == "frozen_ticker"
+    # Nothing was sent, so the refused leg gives its $50 of daily budget back.
+    core.propose_order(replace(intent, ticker="OTHER"), FakeProvider(), ref_price=5.0)
+
+
 def test_circuit_breaker_opens_after_threshold(core: EnforcementCore):
     core.breaker.record_failure("Robinhood", "network")
     core.breaker.record_failure("Robinhood", "network")
