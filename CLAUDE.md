@@ -89,11 +89,11 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
 
 4. **Session Management**: The `BrokerSessionManager` owns the session lifecycle. A broker's `get_{broker}_session()` is a plain login that returns the payload; the manager runs it once per process (under a per-broker lock) and caches the result, including "not configured" (`None`).
 
-5. **Error Handling**: Individual broker (or per-account leg) failures don't halt the entire operation. `ExecutionEngine.execute_order` reports per-leg `ok`/`reason` results independently; `render_execution_result` renders those into `successful`/`failed`/`skipped` counts per leg, so some legs can complete while others fail without aborting the batch. A trade function's return is read one way: only `True` is a placed order, so `False` and `None` are recorded as `broker_reported_failure` and an exception as `broker_sdk_failure`; a broker that cannot know whether an order went through (a timeout after submit) must raise rather than return `False`.
+5. **Error Handling**: Individual broker (or per-account leg) failures don't halt the entire operation. `ExecutionEngine.execute_order` reports per-leg `ok`/`reason` results independently; `render_execution_result` renders those into `successful`/`failed`/`skipped` counts per leg, so some legs can complete while others fail without aborting the batch. A trade function's return is read one way: only `True` or a `ConfirmedFills` (`src/brokers/accounts.py`, TastyTrade's fill evidence) is a placed order, so `False` and `None` are recorded as `broker_reported_failure` and an exception as `broker_sdk_failure`; a broker that cannot know whether an order went through (a timeout after submit) must raise rather than return `False`.
 
-   **Trade outcomes today:** that is the contract new broker code must meet, not what every broker does. Robinhood, Tradier, Public, Firstrade, Schwab, TastyTrade, Webull, BBAE, Fennel and SoFi each catch an exception raised while placing and report that account as not placed (`False`, or counted out of `success_count > 0`), so a `False` from them can still be an order that went through. Chase and Wells Fargo wrap `BrowserBrokerClient.trade`, whose `_trade_impl` paths still return `False` for some post-submit outcomes (the untangle log, `docs/refactor/untangle-log.md`, lists Chase's order left open and Wells Fargo's missing confirmation). Fidelity is the one that raises `FidelityOrderAmbiguous` for an unknown outcome.
+   **Trade outcomes today:** that is the contract new broker code must meet, not what every broker does. Robinhood, Tradier, Public, Firstrade, Schwab, Webull, BBAE, Fennel and SoFi each catch an exception raised while placing and report that account as not placed (`False`, or counted out of `success_count > 0`), so a `False` from them can still be an order that went through. Chase and Wells Fargo wrap `BrowserBrokerClient.trade`, whose `_trade_impl` paths still return `False` for some post-submit outcomes (the untangle log, `docs/refactor/untangle-log.md`, lists Chase's order left open and Wells Fargo's missing confirmation). TastyTrade lets a placement exception propagate, and Fidelity raises `FidelityOrderAmbiguous` for an unknown outcome.
 
-6. **Account scoping**: `account_scoped=True` (Robinhood and Fennel) means the engine sends one leg per real account id and the trade function places exactly one order for its `account_id`. Every other broker is account-blind: it gets one "blind" leg (`accounts.BLIND_ACCOUNT_ID`) and fans out across its own accounts. The engine never sends a scoped broker a blind leg, and a leg addressed to a real account on an account-blind broker fails with `account_scoped_dispatch_unsupported` (ADR 0007). It is one flag: the trade fn's `account_id` keyword, the session's real `account_ids` and the per-account legs are one fact. Callers that reason about legs ask `ExecutionEngine.account_scoped`.
+6. **Account scoping**: `account_scoped=True` (Robinhood, TastyTrade and Fennel) means the engine sends one leg per real account id and the trade function places exactly one order for its `account_id`. Every other broker is account-blind: it gets one "blind" leg (`accounts.BLIND_ACCOUNT_ID`) and fans out across its own accounts. The production engine leaves blind brokers out of live proposals (README, Live admission and recovery). The engine never sends a scoped broker a blind leg, and a leg addressed to a real account on an account-blind broker fails with `account_scoped_dispatch_unsupported` (ADR 0007). It is one flag: the trade fn's `account_id` keyword, the session's real `account_ids` and the per-account legs are one fact. Callers that reason about legs ask `ExecutionEngine.account_scoped`.
 
 ### Concurrency & Async Patterns
 
@@ -166,9 +166,9 @@ importable modules rooted at `src/`. The `./stockshotgun` shim prepends
 ./stockshotgun
 
 # CLI mode - buy/sell orders
-./stockshotgun buy 10 TSLA              # Market order to all configured brokers
-./stockshotgun sell 5 AAPL 175.50       # Limit order to all configured brokers
-./stockshotgun buy 10 TSLA --broker Fennel --broker Public  # Specific brokers
+./stockshotgun --mock-brokers --dry-run buy 10 TSLA  # Rehearsal; a live order without a limit price is refused
+./stockshotgun sell 5 AAPL 175.50       # Limit order; live legs go only to account-scoped brokers
+./stockshotgun buy 10 TSLA 250 --broker TastyTrade  # Specific broker
 
 # View holdings
 ./stockshotgun holdings TSLA --broker Fennel
@@ -181,7 +181,7 @@ importable modules rooted at `src/`. The `./stockshotgun` shim prepends
 ./stockshotgun status
 
 # Equivalent without the shim
-python3 src/main.py buy 10 TSLA
+python3 src/main.py --mock-brokers --dry-run buy 10 TSLA
 ```
 
 ### Agentic / MCP surfaces
@@ -283,7 +283,7 @@ The following 13 brokers are currently integrated and enabled (canonical order =
 |--------|-------------|-------------------|-------------------|
 | **Robinhood** | Username/Password | `ROBINHOOD_USER`, `ROBINHOOD_PASS`, `ROBINHOOD_MFA` | Device-approval push, not a TOTP prompt; approve promptly, the window can be under a minute. `account_scoped` since 2026-09-03 (ADR 0007), so `--account Robinhood:<id>` targets one account |
 | **Tradier** | API Token | `TRADIER_ACCESS_TOKEN` | Simple token auth |
-| **TastyTrade** | OAuth 2.0 | `TASTY_CLIENT_SECRET`, `TASTY_REFRESH_TOKEN`, optional: `TASTY_CLIENT_ID` | SDK-based (`tastytrade`); `./stockshotgun setup` runs a guided OAuth flow (`brokers/tastytrade_setup.py`) |
+| **TastyTrade** | OAuth 2.0 | `TASTY_CLIENT_SECRET`, `TASTY_REFRESH_TOKEN`, optional: `TASTY_CLIENT_ID` | SDK-based (`tastytrade`); `./stockshotgun setup` runs a guided OAuth flow (`brokers/tastytrade_setup.py`); `account_scoped` |
 | **Public** | API Token | `PUBLIC_API_SECRET` | Simple token auth |
 | **Firstrade** | Username/Password | `FIRSTRADE_USER`, `FIRSTRADE_PASS`, `FIRSTRADE_MFA` | Requires MFA code |
 | **Fennel** | Personal Access Token | `FENNEL_ACCESS_TOKEN` | Get from Fennel dashboard; `account_scoped` (one gated leg per live order) |
@@ -300,8 +300,8 @@ function (all but Fennel, Wells Fargo, and Chase) — `resolve_validate()`
 returns `None` for those, and `validate_targets(...)` lets them pass through
 pre-flight.
 
-Account scoping: Robinhood and Fennel are account-scoped (`account_scoped`);
-the other eleven are account-blind and are dispatched
+Account scoping: Robinhood, TastyTrade and Fennel are account-scoped (`account_scoped`);
+the other ten are account-blind and are dispatched
 one blind leg.
 
 ## Common Patterns
@@ -396,7 +396,7 @@ The application uses environment variables for configuration, stored in `.env` f
 - `SSG_DB_PATH` - The SQLite store; must be absolute when set (see Store path below)
 - `SSG_STATE_DIR` - Directory for the proposals database and audit log (default `logs/`)
 - `SSG_MCP_LOG_DIR` - Directory for per-day MCP tool-call logs (default `logs/`)
-- `SSG_MAX_ORDER_USD` (default 500) and `SSG_MAX_DAILY_USD` (default 2000) - The dollar caps. An order with no price is estimated at $0, so a market order does not count toward either cap
+- `SSG_MAX_ORDER_USD` (default 500) and `SSG_MAX_DAILY_USD` (default 2000) - The dollar caps. A live order with no limit price is refused; only a dry run may omit it, and it is then estimated at $0
 - `SSG_CIRCUIT_THRESHOLD` (default 3) and `SSG_CIRCUIT_COOLDOWN_S` (default 600) - Circuit breaker
 - `SSG_FROZEN_TICKERS` - Comma-separated tickers whose orders the gate rejects
 - `SSG_LOG_VERBOSITY` - The TUI log filter: `quiet`, `normal` or `verbose`
@@ -416,9 +416,9 @@ Pinned in `pyproject.toml` (source of truth — update there, not here):
 - **python-dotenv** (1.2.1) - Environment variable management from `.env` file
 - **pyotp** (2.9.0) - One-time password (MFA/2FA) support
 - **httpx[http2]** (0.28.1) - Modern async HTTP client with HTTP/2 support
-- **zendriver** (0.15.2) - Browser automation (Chrome DevTools Protocol): Wells Fargo and Chase per call, SoFi and Fidelity for session minting only
+- **zendriver** (0.16.0) - Browser automation (Chrome DevTools Protocol): Wells Fargo and Chase per call, SoFi and Fidelity for session minting only
 - **selectolax** (>=0.4.7) - HTML parsing (replaced beautifulsoup4)
-- **curl-cffi** (0.14.0) - HTTP client with TLS fingerprint spoofing (SoFi, Fidelity)
+- **curl-cffi** (0.16.2) - HTTP client with TLS fingerprint spoofing (SoFi, Fidelity)
 - **mcp** (>=1.27.1) - MCP server/client for the agentic router and per-broker servers
 
 Broker-specific SDKs:

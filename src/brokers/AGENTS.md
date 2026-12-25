@@ -21,7 +21,7 @@ src/brokers/
 ├── browser_utils.py     # zendriver helpers + BrowserBrokerClient (Chase, Wells Fargo)
 ├── robinhood.py         # SDK: robin_stocks (module-global auth); account-scoped
 ├── schwab.py            # SDK: schwab-py (OAuth, token file in tokens/)
-├── tastytrade.py        # SDK: tastytrade
+├── tastytrade.py        # SDK: tastytrade; account-scoped
 ├── tastytrade_setup.py  # TastyTrade's guided OAuth setup (BrokerSpec.setup)
 ├── firstrade.py         # SDK: firstrade (sub-$1 orders are limit orders, 100-share minimum buy)
 ├── bbae.py              # SDK: bbae_invest_api (CAPTCHA/OTP login via interaction.ask)
@@ -52,12 +52,13 @@ spends one rate-limit slot, then calls the function.
 
 **Trade outcomes today.** The `Trade` row is the contract new code must meet; most
 existing brokers do not fully meet it yet. Robinhood, Tradier, Public, Firstrade, Schwab,
-TastyTrade, Webull, BBAE, Fennel and SoFi catch an exception raised while placing and
+Webull, BBAE, Fennel and SoFi catch an exception raised while placing and
 report that account as not placed (`False`, or out of `success_count > 0`), so a `False`
 from them can still be an order that went through. Chase and Wells Fargo delegate to
 `BrowserBrokerClient.trade`, whose `_trade_impl` still returns `False` for some
-post-submit outcomes (see `docs/refactor/untangle-log.md`). Only Fidelity raises
-`FidelityOrderAmbiguous` for an unknown outcome.
+post-submit outcomes (see `docs/refactor/untangle-log.md`). TastyTrade lets a
+placement exception propagate, and Fidelity raises `FidelityOrderAmbiguous` for an
+unknown outcome.
 
 A position is a dict with `symbol` and `quantity`, plus optional
 `cost_basis`, `current_value`, `price` (see `holdings.py`). Never return a
@@ -85,7 +86,7 @@ Nothing else registers a broker: the session manager, rate limiter, setup
 wizard, CLI/TUI and the agentic router all derive from the registry.
 
 ## ACCOUNT SCOPING
-- `account_scoped=True` (Robinhood, Fennel): the engine sends one leg per
+- `account_scoped=True` (Robinhood, TastyTrade, Fennel): the engine sends one leg per
   real account id and the trade function places exactly one order for its
   required `account_id`. It is one flag on purpose: the per-account legs and
   the one-order trade fn are one fact, and set apart they placed N*N orders
