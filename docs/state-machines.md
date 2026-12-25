@@ -95,7 +95,7 @@ The budget is per **engine leg**. Live admission now rejects missing or nonposit
 | `held` | Owning proposal definitely rejected or failed | Return to `owed`; scoped definite failures become `failed`. A retry selects only still-failed accounts when available. |
 | `held` | Successful scoped leg | Account `placed`. Broker returns to `owed` until all expected accounts have placed; then `done`. Several quantity groups can complete one broker. |
 | `held` | Blind placement reported | Broker `done`; no per-account success inference is possible from a single boolean. |
-| `held` | Lost reply, interrupted execution, ambiguous failure or already-consumed leg | Remain `held`; keep confirmed siblings. The next run reports `held` and asks for reconciliation instead of reissuing. No automatic lease expiry. |
+| `held` | Lost reply, interrupted execution, ambiguous failure or already-consumed leg | Remain `held`; keep confirmed siblings. The next run reports `held` and asks for reconciliation instead of reissuing. No automatic lease expiry. Later orders in the same run that need the held broker are withdrawn unsent; other brokers continue. |
 | Sell / nothing to sell | Successful empty read | Satisfied only for this run, not durably placed. Cannot close a source without at least one placement. |
 | Source / locally complete | Recheck current debts in closing transaction | A newly owed broker or hold prevents completion. A different worker's pending debt survives. |
 | Rehearsal | Mock or dry `automate` | Use throwaway database copy. Neither persistent claims nor actual orders. |

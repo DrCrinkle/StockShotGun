@@ -112,6 +112,18 @@ def test_cli_propose_then_execute_live_routes_through_gate(router):
     assert {entry[0] for entry in log} == {"FakeA", "FakeB"}
 
 
+@pytest.mark.parametrize("command", ["propose", "dry-run"])
+@pytest.mark.parametrize("named", ["", " , "])
+def test_cli_empty_broker_list_is_refused_not_widened_to_every_broker(router, command, named):
+    r, log = router
+    rc, out = _capture(
+        ["--json", command, "buy", "1", "TSLA", "--brokers", named, "--price", "5.0"], r
+    )
+    assert rc == ExitCode.INVALID_ARGS
+    assert "--brokers" in json.loads(out)["error"]
+    assert log == []
+
+
 def test_cli_execute_unknown_proposal_id_fails(router):
     r, _ = router
     rc, out = _capture(["--json", "execute", "not-a-real-id", "--live"], r)

@@ -512,16 +512,26 @@ async def _automate(
             order_runs.extend(run for _ in planned)
             close(run)
 
-    def claim(outcome: OrderOutcome) -> None:
+    unsent: list[Order] = []
+
+    def claim(outcome: OrderOutcome) -> bool:
+        """Hold the order's brokers for it, or leave it unsent: an earlier
+        order this run ended with an unknown outcome there, or another run
+        took them. The other brokers' orders still go."""
         if rehearsal:
-            return
+            return True
         run = order_runs[outcome.index]
         proposal = outcome.proposal
         assert proposal is not None
-        if not rsa.claim_targets(run.kind, run.source_id, proposal['accounts_by_broker'],
-                                 proposal['proposal_id'], datetime.now()):
-            raise CliRuntimeError(f'{run.label}: stale plan or unresolved dispatch; reconcile before retrying',
-                                  ExitCode.FULL_BROKER_FAILURE)
+        if rsa.claim_targets(run.kind, run.source_id, proposal['accounts_by_broker'],
+                             proposal['proposal_id'], datetime.now()):
+            return True
+        unsent.append(outcome.order)
+        run.targets = rsa.source_targets(run.kind, run.source_id)
+        messages(f"⚠ {run.label}: {', '.join(proposal['accounts_by_broker'])} not sent "
+                 f"(quantity {outcome.order.quantity}): stale plan or unresolved dispatch; "
+                 "reconcile before retrying")
+        return False
 
     def record(outcome: OrderOutcome) -> None:
         if rehearsal:
@@ -602,7 +612,7 @@ async def _automate(
     # Skips are counted, not listed in the per-order statuses.
     exit_code, results = render_submission(submission, context, nothing_proposed=None)
 
-    if holds() and exit_code == ExitCode.SUCCESS:
+    if (holds() or unsent) and exit_code == ExitCode.SUCCESS:
         exit_code = ExitCode.PARTIAL_BROKER_FAILURE if results['successful'] else ExitCode.FULL_BROKER_FAILURE
     if not submission.proposed:
         return exit_code, envelope(

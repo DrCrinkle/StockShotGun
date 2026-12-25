@@ -27,11 +27,11 @@ _spec.loader.exec_module(backfill_script)
 
 
 def _leg(broker: str, account_id: str, ticker: str, *, result="ok", side="buy",
-         dry_run=False, ts="2026-08-28T14:00:00+00:00") -> dict[str, Any]:
+         dry_run=False, ts="2026-08-28T14:00:00+00:00", qty: Any = 1.0) -> dict[str, Any]:
     return {
         "ts": ts, "kind": "execute", "broker": broker, "account_id": account_id,
         "dry_run": dry_run, "result": result,
-        "extra": {"ticker": ticker, "side": side, "qty": 1.0},
+        "extra": {"ticker": ticker, "side": side, "qty": qty},
     }
 
 
@@ -55,12 +55,14 @@ async def _no_holdings_read(broker: str, symbol: str) -> Any:
     raise AssertionError("no leg is blind, so holdings are never read")
 
 
-def _run(tmp_path: Path, *, dry_run: bool) -> tuple[int, list[str], str]:
+def _run(
+    tmp_path: Path, *, dry_run: bool, audit: Path | None = None
+) -> tuple[int, list[str], str]:
     store = str(tmp_path / "store.sqlite3")
     lines: list[str] = []
     written = asyncio.run(
         backfill_script.backfill(
-            audit_path=_audit(tmp_path),
+            audit_path=audit or _audit(tmp_path),
             store_path=store,
             date_prefix="2026-08-28",
             overrides={"KAPA": "1:7"},
@@ -97,6 +99,39 @@ def test_a_real_run_records_each_ticker_with_a_ratio_through_the_service(tmp_pat
         ("Fennel", "F-2", 1),
     ]
     assert any(line.startswith(f"  ✓ KAPA: trade #{trade.id}") for line in lines)
+
+
+def _audit_of(tmp_path: Path, *rows: dict[str, Any]) -> Path:
+    path = tmp_path / "quantities.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows))
+    return path
+
+
+def test_each_account_is_recorded_at_the_quantity_it_bought(tmp_path: Path):
+    audit = _audit_of(
+        tmp_path,
+        _leg("Fennel", "F-1", "KAPA", qty=1.0),
+        _leg("Fennel", "F-2", "KAPA", qty=2.0),
+        _leg("Robinhood", "R-1", "KAPA", qty=5.0),
+        _leg("Robinhood", "R-1", "KAPA", qty=3.0),  # a second buy in the same account
+    )
+    written, lines, store = _run(tmp_path, dry_run=False, audit=audit)
+
+    assert written == 1
+    (trade,) = RsaService(store).status().trades
+    assert sorted((p.account_id, p.pre_split_qty) for p in trade.positions) == [
+        ("F-1", 1), ("F-2", 2), ("R-1", 8),
+    ]
+    assert any("qty=1,2,8" in line for line in lines)
+
+
+def test_a_leg_with_no_quantity_is_refused_not_guessed(tmp_path: Path):
+    audit = _audit_of(tmp_path, _leg("Fennel", "F-1", "KAPA", qty=None))
+    written, lines, store = _run(tmp_path, dry_run=False, audit=audit)
+
+    assert written == 0
+    assert any("✗ KAPA" in line and "qty None" in line for line in lines)
+    assert RsaService(store).status().trades == []
 
 
 def test_a_rerun_is_refused_as_a_duplicate_not_written_twice(tmp_path: Path):

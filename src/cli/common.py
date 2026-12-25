@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 from brokers import registry
 from orders.shared_engine import configured_brokers, get_engine, init_live_sessions
 from orders.submission import (
+    BeforeExecute,
     Order,
     OrderOutcome,
     OrderRefused,
@@ -148,7 +149,7 @@ async def submit(
     context: Any,
     store_path: str,
     messages: MessageSink,
-    before_execute: Callable[[OrderOutcome], None] | None = None,
+    before_execute: BeforeExecute | None = None,
     on_executed: Callable[[OrderOutcome], None] | None = None,
 ) -> Submission:
     """Run `orders` through the submission flow for a CLI command.

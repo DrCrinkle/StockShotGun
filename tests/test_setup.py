@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from dotenv import dotenv_values
 
 import settings
 import setup
@@ -62,3 +63,38 @@ def test_a_broker_counted_as_configured_still_names_its_unset_optional_credentia
     monkeypatch.setenv("FIDELITY_PASS", "p")
     setup._report_missing(registry.get("Fidelity"))
     assert "optional credentials not set" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "password",
+    ["plain", "ab #1", " padded ", "#lead", "'quoted'", "it's #1", "back\\slash #1", '"dq"'],
+)
+def test_a_saved_password_reads_back_exactly(monkeypatch, tmp_path, password):
+    env_file = tmp_path / ".env"
+    env_file.write_text("CHASE_PASS=old\nUNRELATED='keep me'\n")
+    monkeypatch.setattr(settings, "ENV_FILE", env_file)
+    typed = iter(["me", password])
+    monkeypatch.setattr("builtins.input", lambda _text="": next(typed))
+
+    setup.setup(["Chase"])
+
+    saved = dotenv_values(env_file)
+    assert saved["CHASE_PASS"] == password
+    assert saved["UNRELATED"] == "keep me"
+
+
+def test_a_password_the_file_cannot_hold_is_reported_not_saved_altered(
+    monkeypatch, tmp_path, capsys
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text("CHASE_PASS=old\n")
+    monkeypatch.setattr(settings, "ENV_FILE", env_file)
+    typed = iter(["me", "x${HOME}y"])
+    monkeypatch.setattr("builtins.input", lambda _text="": next(typed))
+
+    setup.setup(["Chase"])
+
+    assert dotenv_values(env_file)["CHASE_PASS"] == "old"
+    out = capsys.readouterr().out
+    assert "CHASE_PASS was not saved" in out
+    assert "x${HOME}y" not in out

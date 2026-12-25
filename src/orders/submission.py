@@ -33,6 +33,7 @@ DRY_RUN_BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
 _DETAIL_LIMIT = 160
 
 Emit = Callable[[str], None]
+BeforeExecute = Callable[["OrderOutcome"], "bool | None"]
 
 
 @dataclass(frozen=True)
@@ -486,7 +487,7 @@ async def execute_proposed(
     dry_run: bool,
     emit: Emit,
     stop_on_rejection: bool,
-    before_execute: Callable[[OrderOutcome], None] | None = None,
+    before_execute: BeforeExecute | None = None,
     on_executed: Callable[[OrderOutcome], None] | None = None,
 ) -> Submission:
     """The second half of the flow: execute every proposed outcome in order,
@@ -495,6 +496,8 @@ async def execute_proposed(
     `stop_on_rejection` is the one policy the surfaces differ on: an
     execute-time rejection (expired or unknown proposal, dry-run mismatch)
     either stops the run there or is recorded and the next order executes.
+    `before_execute` may return False to leave one order unsent: its proposal
+    is withdrawn and the next order executes.
     `on_executed` is called right after each order executes, rejected or
     not, before the next one runs: anything that must not be lost if a later
     order raises (marking a signal executed) belongs there. Placed buys are
@@ -512,12 +515,13 @@ async def execute_proposed(
             if outcome.proposal is None:
                 continue
             proposal_id = str(outcome.proposal["proposal_id"])
+            if before_execute is not None and before_execute(outcome) is False:
+                engine.withdraw_proposal(proposal_id)
+                continue
             say(
                 f"executing proposal {proposal_id[:12]}… for {outcome.order.label} "
                 f"({outcome.proposal.get('leg_count', 0)} leg(s))"
             )
-            if before_execute is not None:
-                before_execute(outcome)
             executed = await engine.execute_order(proposal_id=proposal_id, dry_run=dry_run)
             outcome.execution = executed
             _report_execution(executed, outcome.order.label, say)
@@ -546,7 +550,7 @@ async def submit_orders(
     dry_run: bool,
     emit: Emit,
     stop_on_rejection: bool,
-    before_execute: Callable[[OrderOutcome], None] | None = None,
+    before_execute: BeforeExecute | None = None,
     on_executed: Callable[[OrderOutcome], None] | None = None,
 ) -> Submission:
     """Run `orders` through the engine and return what became of each:

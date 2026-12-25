@@ -160,9 +160,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _parse_broker_list(raw: str | None) -> list[str] | None:
+    """The brokers `--brokers` names, or None when it was not given. A list that
+    names none (an unset shell variable) is refused, never read as "all"."""
     if raw is None:
         return None
-    return [b.strip() for b in raw.split(",") if b.strip()]
+    names = [b.strip() for b in raw.split(",") if b.strip()]
+    if not names:
+        raise GateError("--brokers names no broker; omit it to use every enabled broker")
+    return names
 
 
 def _order(engine: ExecutionEngine, args: argparse.Namespace) -> Order:

@@ -52,8 +52,7 @@ class PlannedTrade:
     ratio: str | None  # None: no ratio known, so the ticker cannot be written
     split_date: str | None
     signal_id: int | None
-    qty: Any
-    legs: list[dict[str, Any]]
+    legs: list[dict[str, Any]]  # one per broker account, each with its own `qty`
 
 
 def load_ok_buy_legs(audit_path: Path, date_prefix: str, exclude_brokers: set[str]) -> AuditLegs:
@@ -92,13 +91,30 @@ def load_ok_buy_legs(audit_path: Path, date_prefix: str, exclude_brokers: set[st
     return AuditLegs(dict(legs), dict(excluded))
 
 
+def _by_account(legs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One leg per broker account, holding everything that account bought. A
+    leg logged without a quantity leaves its account's total unknown (None),
+    which `record_trade` refuses."""
+    accounts: dict[tuple[Any, Any], dict[str, Any]] = {}
+    for leg in legs:
+        key = (leg["broker"], leg["account_id"])
+        held = accounts.get(key)
+        if held is None:
+            accounts[key] = dict(leg)
+        elif held["qty"] is None or leg["qty"] is None:
+            held["qty"] = None
+        else:
+            held["qty"] += leg["qty"]
+    return list(accounts.values())
+
+
 def plan_trades(
     found: AuditLegs, rsa: RsaService, overrides: dict[str, str], today: date
 ) -> list[PlannedTrade]:
     """One trade per ticker, under the `--ratio` override or a staged signal's terms."""
     planned: list[PlannedTrade] = []
     for ticker in sorted(found.legs):
-        legs = found.legs[ticker]
+        legs = _by_account(found.legs[ticker])
         ratio = overrides.get(ticker)
         split_date: str | None = None
         signal_id: int | None = None
@@ -108,8 +124,7 @@ def plan_trades(
                 ratio, split_date, signal_id = (
                     terms.ratio, terms.expected_split_date, terms.signal_id
                 )
-        qty = next((leg["qty"] for leg in legs if leg.get("qty")), 1)
-        planned.append(PlannedTrade(ticker, ratio, split_date, signal_id, qty, legs))
+        planned.append(PlannedTrade(ticker, ratio, split_date, signal_id, legs))
     return planned
 
 
@@ -144,7 +159,8 @@ async def backfill(
     emit("=" * 66)
     for p in writable:
         brokers = ", ".join(sorted({str(leg["broker"]) for leg in p.legs}))
-        emit(f"  {p.ticker:<6} ratio={p.ratio:<7} qty={p.qty} legs={len(p.legs):<2} [{brokers}]")
+        qty = ",".join("?" if leg["qty"] is None else f"{leg['qty']:g}" for leg in p.legs)
+        emit(f"  {p.ticker:<6} ratio={p.ratio:<7} qty={qty} legs={len(p.legs):<2} [{brokers}]")
     for p in blocked:
         emit(f"  {p.ticker:<6} SKIPPED — no split ratio ({len(p.legs)} legs); "
              f"pass --ratio {p.ticker}=X:Y")
@@ -161,9 +177,8 @@ async def backfill(
         assert p.ratio is not None
         execution = {
             "ticker": p.ticker,
-            "qty": p.qty,
             "dry_run": False,
-            "results": [{k: v for k, v in leg.items() if k != "qty"} for leg in p.legs],
+            "results": p.legs,
         }
         try:
             recorded = await rsa.record_trade(

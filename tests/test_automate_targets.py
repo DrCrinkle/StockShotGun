@@ -1083,3 +1083,32 @@ def test_configured_brokers_never_logs_in_to_a_name_the_registry_does_not_enable
 
     _sessions(monkeypatch, {"Public": {"token": "t"}})
     assert asyncio.run(configured_brokers(["Public", "DSPAC"])) == {"Public"}
+
+
+def test_an_unknown_sell_outcome_holds_its_broker_and_the_other_brokers_still_sell(tmp_path):
+    """Robinhood's two accounts hold different quantities, so it gets two
+    orders. The first one's outcome is unknown: the second is not sent, and
+    Tradier's sell still is."""
+    db = str(tmp_path / 's.db')
+    unknown = PlaceResult('Robinhood', 'R1', False, False, 'k', reason='broker_sdk_failure')
+    engine = FakeEngine(
+        holdings=_holds({
+            'Robinhood': {
+                'R1': [{'symbol': 'KAPA', 'quantity': 1}],
+                'R2': [{'symbol': 'KAPA', 'quantity': 2}],
+            },
+            'Tradier': 3,
+        }),
+        executions=[ExecutionResult('p1', False, 'KAPA', 'sell', 1, legs=(unknown,))],
+    )
+    code, data = _run(tmp_path, db, engine, recap=STOCK_BACK.format('Robinhood and Tradier'))
+
+    proposed = {f"p{i}": p for i, p in enumerate(_proposed(engine), 1)}
+    assert [proposed[c['proposal_id']][2] for c in engine.calls_to('execute_order')] == [
+        ['Robinhood'], ['Tradier'],
+    ]
+    assert engine.calls_to('withdraw_proposal') == [{'proposal_id': 'p2'}]
+    assert code == ExitCode.PARTIAL_BROKER_FAILURE
+    assert data['held'][0]['brokers'] == ['Robinhood']
+    assert any('Robinhood not sent' in m for m in data['messages'])
+    assert data['results']['successful'] == 1

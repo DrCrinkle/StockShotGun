@@ -101,6 +101,21 @@ class RecordedTrade:
     expansion_notes: list[str]
 
 
+def _whole_quantity(qty: Any) -> int:
+    """The shares one leg bought, as `pre_split_qty` stores them."""
+    try:
+        qty_float = float(qty)
+    except (TypeError, ValueError):
+        raise TradeRefused(f"execution qty {qty!r} is not a valid integer quantity")
+    if not qty_float.is_integer() or qty_float < 1:
+        raise TradeRefused(
+            f"execution qty {qty!r} is not a whole number >= 1 — "
+            "fractional RSA buys aren't supported by the "
+            "pre_split_qty model"
+        )
+    return int(qty_float)
+
+
 async def expand_blind_legs(
     ticker: str, legs: list[dict[str, Any]], read_holdings: HoldingsReader
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -423,8 +438,8 @@ class RsaService:
         signal_id: int | None = None,
     ) -> RecordedTrade:
         """Write a buy to the ledger: one trade, one position per leg that
-        placed, each at the order's quantity. `execution` is the dict
-        `execute_order` returned for the buy.
+        placed, at the leg's own `qty` when it has one, else the order's.
+        `execution` is the dict `execute_order` returned for the buy.
 
         A blind leg (a broker that fans out across its accounts itself) is
         first split into one position per account holding the ticker
@@ -467,18 +482,9 @@ class RsaService:
                 "nothing was bought, nothing to record"
             )
 
-        qty = execution.get("qty")
-        try:
-            qty_float = float(qty)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            raise TradeRefused(f"execution qty {qty!r} is not a valid integer quantity")
-        if not qty_float.is_integer() or qty_float < 1:
-            raise TradeRefused(
-                f"execution qty {qty!r} is not a whole number >= 1 — "
-                "fractional RSA buys aren't supported by the "
-                "pre_split_qty model"
-            )
-        pre_split_qty = int(qty_float)
+        legs = [
+            {**leg, "qty": _whole_quantity(leg.get("qty", execution.get("qty")))} for leg in legs
+        ]
 
         try:
             parse_ratio(split_ratio)
@@ -503,7 +509,7 @@ class RsaService:
         fully_keyed = len(keys) == len(legs)
         legs, expansion_notes = await expand_blind_legs(ticker, legs, read_holdings)
         positions = [
-            (str(leg["broker"]), str(leg.get("account_id") or ""), pre_split_qty)
+            (str(leg["broker"]), str(leg.get("account_id") or ""), leg["qty"])
             for leg in legs
         ]
 

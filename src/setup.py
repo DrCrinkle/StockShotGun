@@ -5,9 +5,10 @@ names one (`BrokerSpec.setup`), otherwise a prompt per credential. Values
 are written into .env in place, so settings this wizard does not own survive.
 """
 
+import io
 import os
 
-from dotenv import set_key
+from dotenv import dotenv_values, set_key
 
 import settings
 from brokers import registry
@@ -23,6 +24,19 @@ def _report_missing(spec: registry.BrokerSpec) -> bool:
     if optional:
         print(f"ℹ️  {spec.name}: optional credentials not set: {', '.join(optional)}")
     return not missing
+
+
+def _env_text(value: str) -> str | None:
+    """`value` as .env must spell it to be read back unchanged: bare when that
+    works, else single-quoted. None when neither does (a `${NAME}` in it is
+    expanded on every read)."""
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    for text in (value, f"'{escaped}'"):
+        # The second line catches a value that would run on into its neighbour.
+        read = dotenv_values(stream=io.StringIO(f"VALUE={text}\nNEXT='x'\n"))
+        if read == {"VALUE": value, "NEXT": "x"}:
+            return text
+    return None
 
 
 def setup(broker_filter=None):
@@ -79,12 +93,21 @@ def setup(broker_filter=None):
     print(f"{'-' * 5} Saving credentials to .env {'-' * 5}")
     # Update keys in place so settings this wizard does not own (HEADLESS,
     # SSG_*, per-broker extras) survive the save.
+    unsaved = []
     for spec in registry.all_specs():
         for cred in spec.credentials:
             value = os.getenv(cred.env)
-            if value:
-                set_key(settings.ENV_FILE, cred.env, value, quote_mode="never")
+            if not value:
+                continue
+            text = _env_text(value)
+            if text is None:
+                unsaved.append(cred.env)
+            else:
+                set_key(settings.ENV_FILE, cred.env, text, quote_mode="never")
     print("Credentials saved to .env")
+    for name in unsaved:
+        print(f"⚠️  {name} was not saved: .env cannot hold this value unchanged. "
+              "Any earlier value was kept.")
 
     print("\nValidating final configuration...")
     ready = [s.name for s in registry.all_specs() if not s.missing_credentials()]
