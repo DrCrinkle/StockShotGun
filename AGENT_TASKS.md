@@ -35,31 +35,14 @@ Done when:
 
 ## 2) Add Broker Integration
 
-Goal: add one broker adapter following existing async/rate-limit patterns.
+Goal: add one broker adapter.
 
-Checklist:
-- Add `src/brokers/<broker>.py`
-- Implement required functions:
-  - `<broker>Trade(side, qty, ticker, price)`
-  - `<broker>GetHoldings(ticker=None)`
-  - `get_<broker>_session(session_manager)`
-- Ensure trade/holdings start with `await rate_limiter.wait_if_needed("BrokerName")`
-- Wrap blocking SDK calls with `await asyncio.to_thread(...)`
-- Register broker in `BrokerConfig.BROKERS`
-- Register functions in `src/tui/broker_functions.py`
-- Add credential prompts in `src/setup.py`
-- Run `./scripts/verify.sh`
+Follow "Adding a New Broker" in `CLAUDE.md`; the function contract is in `src/brokers/AGENTS.md`.
 
 Copy/Paste Template:
 
 ```text
 Task: Add broker <BrokerName>
-
-Must do:
-- Async-first broker functions
-- Rate limiter call first in trade/holdings
-- Blocking SDK calls wrapped with asyncio.to_thread
-- Wire into BrokerConfig + broker_functions + setup prompts
 
 Done when:
 - Broker appears in dispatch/config

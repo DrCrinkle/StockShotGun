@@ -62,4 +62,4 @@ src/tui/
 2. **Background tasks**: `asyncio.create_task()` for all broker operations
 3. **Draw sparingly**: Let event loop handle natural redraws; force only for modals or critical updates
 4. **Resilient loop**: `run_tui` replaces urwid's asyncio exception handler so one broker task's exception is shown in the response box instead of stopping the TUI; only `ExitMainLoop` quits
-5. **Robinhood output**: `app.py` redirects `robin_stocks` output via `set_robinhood_output` to prevent console spam
+5. **Robinhood output**: `app.py` redirects `robin_stocks` output through the spec's `redirect_output` hook to prevent console spam
