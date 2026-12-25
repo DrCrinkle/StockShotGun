@@ -47,10 +47,8 @@ class AccountDiscoveryError(RuntimeError):
     `session_manager_accounts` falls back to the blind placeholder whenever a
     session has no `account_ids` field. For an account-blind broker that
     placeholder is correct. For one whose spec is `account_scoped` it
-    means the session initializer never published real ids, and continuing
-    would dispatch a placeholder leg that `place_at_broker` then rejects as
-    `account_scoped_dispatch_unsupported`, a message that blames the trade fn
-    rather than the session. Fail here instead, where the cause is visible.
+    means the session initializer never published real ids, so no leg could
+    name the account it places in. Fail here, where the cause is visible.
     """
 
 
@@ -72,8 +70,7 @@ async def session_manager_accounts(broker_name: str) -> list[str]:
     """
     from brokers.session_manager import session_manager
 
-    spec = registry.get(broker_name)
-    session = await session_manager.get_session(broker_name) if spec else None
+    session = await session_manager.get_session(broker_name)
     if not isinstance(session, dict) or not session.get("account_ids"):
         return [BLIND_ACCOUNT_ID]
     return [str(a) for a in session["account_ids"]]
@@ -278,13 +275,7 @@ class InProcessBroker:
 
         Per-leg-token model: `confirmation_token` is a LEG token (one per
         broker+account in the fan-out), bound to a single-target intent
-        matching this broker. Validation:
-          1. Reconstruct the single-target intent (ticker, side, qty,
-             targets=(self_leg,), price, dry_run)
-          2. Call `core.gate_execute_leg(leg_token, intent, leg)` which
-             atomically consumes the leg token and confirms the leg's bound
-             intent_hash matches what was minted at propose_order
-          3. On success, record leg outcome with the returned idempotency_key
+        matching this broker.
         Subprocess isolation works through this same path — the trust model
         is the SAME for in-process and subprocess callers.
         """

@@ -23,8 +23,11 @@ placed is never sent it again, whichever process runs next.
   what would (a broker configured for it, or for a sell, a new stock-back
   line superseding the trigger).
 - Owed and retried next run: a broker that failed pre-flight or account
-  discovery, whose legs failed, whose holdings could not be read, or that
-  reported shares under no account at an account-scoped broker.
+  discovery, whose legs are known not to have placed, whose holdings could
+  not be read, or that reported shares under no account at an account-scoped
+  broker.
+- Held, never resent until reconciled: a broker with any leg whose outcome is
+  unknown, or whose run died before recording one.
 - A source is executed once every broker it needs is done or released, and
   something placed for it (a broker, or one account at a scoped broker). A sell broker read with nothing left to sell
   counts as done for that run only: shares may still arrive.
@@ -319,10 +322,7 @@ def _release_unlisted_accounts(
     refused the order before anything executed. Release exactly those
     accounts, so the next run does not stop on them again; the order's other
     accounts stay owed."""
-    index = next((i for i, o in enumerate(orders) if o is order), None)
-    if index is None:
-        return
-    run = order_runs[index]
+    run = next(r for o, r in zip(orders, order_runs) if o is order)
     released = [
         (broker, account_id, "released", "no longer listed at the broker")
         for broker, account_ids in unlisted.unknown.items()

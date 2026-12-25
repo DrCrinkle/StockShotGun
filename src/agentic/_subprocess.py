@@ -35,16 +35,13 @@ class SubprocessBrokerProxy:
     """Async proxy to a per-broker MCP subprocess.
 
     Construct with the broker's display name (e.g. "Fennel"). The child is
-    spawned as `python -m <module> <name>` (default module `agentic.broker`,
-    the generic per-broker entrypoint). Call `connect()` before invoking any
-    tool method. The proxy maintains one persistent ClientSession over the
-    spawned child's stdio for the proxy's lifetime — calls are multiplexed
-    over the same session.
+    spawned as `python -m agentic.broker <name>`, the generic per-broker
+    entrypoint. Call `connect()` before invoking any tool method. The proxy
+    maintains one persistent ClientSession over the spawned child's stdio for
+    the proxy's lifetime — calls are multiplexed over the same session.
     """
 
     name: str
-    module: str = "agentic.broker"
-    python_executable: str = sys.executable
     extra_env: dict[str, str] | None = None
     _stack: AsyncExitStack | None = None
     _session: Any = None  # mcp.ClientSession
@@ -57,8 +54,8 @@ class SubprocessBrokerProxy:
         if self.extra_env:
             env.update(self.extra_env)
         params = StdioServerParameters(
-            command=self.python_executable,
-            args=["-m", self.module, self.name],
+            command=sys.executable,
+            args=["-m", "agentic.broker", self.name],
             env=env,
         )
         stack = AsyncExitStack()

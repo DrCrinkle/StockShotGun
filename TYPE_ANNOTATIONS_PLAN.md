@@ -85,7 +85,7 @@ ignore_missing_imports = true
 - Add return types to `RateLimiter.__init__`, `wait_if_needed`
 - Add return types to `APICache.__init__`, `get`, `set`, `clear`
 - Type `retry_operation()` with generic `T` for return value
-- Type `_login_broker()` and `_get_broker_holdings()`
+- Type `_login_broker()` and `bbaeGetHoldings()`
 
 ### 2.2 `brokers/session_manager.py` (149 LOC)
 - Type `BrokerSessionManager.__init__`

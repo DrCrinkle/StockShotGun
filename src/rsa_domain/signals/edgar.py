@@ -4,7 +4,7 @@ Discovery only: lists filings that mention a reverse split, and never judges
 them. Ratio, date and fractional-share treatment are read by the agent from
 the filing itself, per `plugin/skills/rsa-operator/references/
 fractional-treatment.md` (ADR 0008). Storage lives in
-`AutomationRecapStore.upsert_edgar_leads`; orchestration in the router.
+`AutomationRecapStore.upsert_edgar_leads`; orchestration in `RsaService`.
 
 EDGAR is the early-warning source: an issuer usually files the split (8-K
 Item 5.03, a 6-K for foreign private issuers, or a PRE/DEF 14A/14C proxy)

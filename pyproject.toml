@@ -16,7 +16,6 @@ dependencies = [
     "bbae-invest-api==0.1.5",
     "zendriver==0.16.0",
     "selectolax>=0.4.7",
-    "chardet<6",
     "curl-cffi==0.16.2",
     "mcp>=1.27.1",
 ]

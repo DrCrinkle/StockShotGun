@@ -492,4 +492,4 @@ async def get_robinhood_session():
     accounts = await _get_robinhood_accounts()
     account_ids = [str(a["account_number"]) for a in accounts if a.get("account_number")]
     print(f"✓ Robinhood session initialized ({len(account_ids)} account(s))")
-    return {"authenticated": True, "account_ids": account_ids}
+    return {"account_ids": account_ids}

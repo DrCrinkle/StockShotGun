@@ -636,7 +636,7 @@ def run_tui():
     tui_input_handler.set_loop(loop)
     interaction.set_prompt_handler(tui_input_handler.async_prompt)
 
-    # Override urwid's exception handler AFTER loop.run() installs it.
+    # Our exception handler takes the place of urwid's.
     # urwid's default _exception_handler calls loop.stop() on ANY exception from
     # ANY asyncio callback, which kills the TUI if a single broker task raises.
     # For a multi-broker app with concurrent browser automation, we need to be
@@ -656,7 +656,7 @@ def run_tui():
         else:
             aloop.default_exception_handler(context)
 
-    # Monkey-patch urwid's run to install our handler after urwid sets its own
+    # Replace urwid's run, which would install its own handler, with one that installs ours
     def _run_with_handler():
         event_loop.set_exception_handler(_resilient_exception_handler)
         event_loop.run_forever()

@@ -19,7 +19,7 @@ from enforcement.types import BrokerAccount, LegProposal, OrderIntent, OrderSide
 
 
 class ProposalStore:
-    """SQLite-backed per-leg proposal store (v0.3 schema).
+    """SQLite-backed per-leg proposal store.
 
     A fan-out proposal stores ONE row in `proposals` (the master record) and
     N rows in `leg_proposals` (one per (broker, account_id) target). Each leg

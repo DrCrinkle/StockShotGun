@@ -3,7 +3,6 @@ import asyncio
 import contextlib
 import json
 import sys
-import warnings
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -30,11 +29,6 @@ from cli.batch import run_batch
 from cli.holdings import run_holdings
 from cli.trade import run_trade
 
-warnings.filterwarnings(
-    "ignore",
-    message="urllib3.*or chardet.*doesn't match a supported version",
-    category=UserWarning,
-)
 
 def _json_requested_from_argv(argv):
     return _extract_option_value(argv, "--output").lower() == "json"
@@ -238,10 +232,6 @@ def _no_args(parser: argparse.ArgumentParser) -> None:
     return None
 
 
-def _status_args(parser: argparse.ArgumentParser) -> None:
-    _db_path_arg(parser)
-
-
 @dataclass(frozen=True)
 class Command:
     """One subcommand: its parser, its handler, and the policies dispatch
@@ -320,7 +310,7 @@ COMMANDS: dict[str, Command] = {
             "status",
             "Aggregate JSON snapshot of RSA state (for Pulse/monitoring)",
             run_status,
-            _status_args,
+            _db_path_arg,
         ),
     )
 }

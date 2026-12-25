@@ -84,9 +84,7 @@ def broker_event(
 class APICache:
     """Simple in-memory LRU cache for API responses with TTL expiry.
 
-    Backed by an OrderedDict so eviction is O(1) (pop the oldest entry)
-    instead of O(n) (scanning every timestamp for the minimum). Reads move
-    the key to the most-recently-used end, making eviction true LRU.
+    Backed by an OrderedDict so eviction is O(1).
 
     Thread-safe for Free-threaded Python 3.14 (no-GIL).
     """

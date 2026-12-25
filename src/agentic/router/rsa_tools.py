@@ -309,10 +309,7 @@ class RsaTools:
 
     @logged_tool(tool="router.promote_signal")
     async def promote_signal(self, signal_id: int) -> dict[str, Any]:
-        """Promote a calendar signal into the automate due-buy queue. The buy
-        is NOT executed by this call, but it will be gated and executed on
-        the next automate run — and a signal without an effective date
-        becomes immediately due. Dismiss instead if unsure."""
+        """Queue a 'new' calendar signal as a pending buy (`RsaService.promote_signal`)."""
         try:
             buy_id = self._rsa().promote_signal(signal_id, datetime.now())
         except ValueError as exc:
@@ -328,8 +325,8 @@ class RsaTools:
         """One-shot: run a sweep and PROPOSE sells for every ARRIVED leg.
 
         Returns a `proposal_id` the agent passes to `execute_order` after
-        principal review. Never auto-executes — live sells still require the
-        explicit two-step propose/execute flow with `--live`.
+        principal review. Never auto-executes — live sells still require
+        `execute_order(proposal_id, dry_run=False)`.
 
         Proposals go through `propose_order`, the one propose path, with the
         legs named: an account-scoped broker sells each arrived position in
@@ -460,13 +457,8 @@ class RsaTools:
             "price": price,
             "proposals": proposals,
             "proposal_count": len(successful_proposals),
-            "total_estimated_usd": sum(
-                float(p.get("estimated_usd", 0.0))
-                for p in successful_proposals
-            ),
-            "total_legs": sum(
-                int(p.get("leg_count", 0)) for p in successful_proposals
-            ),
+            "total_estimated_usd": sum(p["estimated_usd"] for p in successful_proposals),
+            "total_legs": sum(p["leg_count"] for p in successful_proposals),
             "arrived_positions": [
                 {"broker": c["broker"], "account_id": c["account_id"]}
                 for c in arrived

@@ -1,6 +1,6 @@
 """The post-split sweep: read what each broker holds of a ticker once, then
 classify it per account (an ad-hoc sweep) or per ledger position (a trade
-sweep). Both the `sweep` CLI and the engine's `run_sweep` tool use this."""
+sweep). Both the `sweep` CLI and the router's `run_sweep` tool use this."""
 
 from __future__ import annotations
 
@@ -378,10 +378,8 @@ def _details_for_status(status: SweepStatus, profile: BrokerSplitProfile) -> str
         return "Pre-split quantity still visible"
     if status == SweepStatus.AMBIGUOUS:
         return "Cannot distinguish pre-split from post-split quantity; use --force"
-    if status == SweepStatus.PROCESSING:
-        if profile.clearing == "apex":
-            return "Processing; Apex-cleared brokers may take 3+ weeks"
-        if profile.cil_likely:
-            return "Processing; broker may pay cash-in-lieu"
-        return "Processing; post-split share not visible yet"
-    return profile.notes
+    if profile.clearing == "apex":
+        return "Processing; Apex-cleared brokers may take 3+ weeks"
+    if profile.cil_likely:
+        return "Processing; broker may pay cash-in-lieu"
+    return "Processing; post-split share not visible yet"

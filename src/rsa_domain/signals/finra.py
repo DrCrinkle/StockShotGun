@@ -2,7 +2,7 @@
 
 Pure source layer: fetch + parse only, same contract as `signals.nasdaq`.
 Storage lives in `AutomationRecapStore.upsert_calendar_signals`;
-orchestration in the `signals` CLI and the router's `scan_signals`.
+orchestration in `RsaService.scan_signals`.
 
 The Nasdaq calendar misses most OTC names; FINRA's Daily List carries every
 OTC corporate action, including reverse splits with ratio and ex-date. FINRA

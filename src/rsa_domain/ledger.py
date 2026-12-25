@@ -125,18 +125,15 @@ class RsaStore:
         account_id: str | None,
         pre_split_qty: int,
         now: datetime | None,
-    ) -> int:
+    ) -> None:
         created_at = (now or datetime.now()).isoformat()
-        cursor = self.conn.execute(
+        self.conn.execute(
             """
             INSERT INTO rsa_positions(trade_id, broker, account_id, pre_split_qty, created_at)
             VALUES (?, ?, ?, ?, ?)
             """,
             (trade_id, broker, account_id or "", pre_split_qty, created_at),
         )
-        position_id = cursor.lastrowid
-        assert position_id is not None
-        return position_id
 
     def may_observe(self, position_id: int, observed_at: str) -> bool:
         row = self.conn.execute(

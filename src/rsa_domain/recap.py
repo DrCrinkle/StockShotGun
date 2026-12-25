@@ -586,8 +586,6 @@ class AutomationRecapStore:
         ).fetchall()
 
     def mark_buy_signals_executed(self, signal_ids: list[int], now: datetime) -> None:
-        if not signal_ids:
-            return
         placeholders = ",".join("?" for _ in signal_ids)
         self.conn.execute(
             f"UPDATE buy_signals SET status='executed', executed_at=? WHERE status='pending' AND id IN ({placeholders})",
@@ -598,8 +596,6 @@ class AutomationRecapStore:
     def mark_sell_triggers_executed(
         self, trigger_ids: list[int], now: datetime
     ) -> None:
-        if not trigger_ids:
-            return
         placeholders = ",".join("?" for _ in trigger_ids)
         self.conn.execute(
             f"UPDATE pending_sell_triggers SET status='executed', executed_at=? WHERE status='pending' AND id IN ({placeholders})",

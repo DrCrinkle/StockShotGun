@@ -47,15 +47,6 @@ def quantity_by_account(holdings: Any, ticker: str, *, include_empty: bool = Fal
     return {account: qty for account, qty in found.items() if qty}
 
 
-def total_quantity(holdings: Any, ticker: str | None = None) -> float:
-    """Shares across every account: of `ticker`, or of everything listed."""
-    if ticker is not None:
-        return sum(quantity_by_account(holdings, ticker).values())
-    return sum(quantity(position) for _, position in positions(holdings))
-
-
-
-
 def account_display(account_key: Any) -> str:
     """An account key as the operator reads it. Webull keys an account
     `profile:account_id` when it has several logins; that shows as

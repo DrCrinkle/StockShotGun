@@ -89,18 +89,12 @@ class _Progress:
         return {**payload, "messages": self.lines} if self._json else payload
 
 
-def _print(payload: Any, as_json: bool) -> None:
+def _print(payload: dict[str, Any], as_json: bool) -> None:
     if as_json:
         print(json.dumps(payload, indent=2, default=str))
         return
-    if isinstance(payload, dict):
-        for k, v in payload.items():
-            print(f"  {k}: {v}")
-    elif isinstance(payload, list):
-        for item in payload:
-            print(item)
-    else:
-        print(payload)
+    for k, v in payload.items():
+        print(f"  {k}: {v}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -165,11 +159,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse_broker_list(raw: str | list[str] | None) -> list[str] | None:
+def _parse_broker_list(raw: str | None) -> list[str] | None:
     if raw is None:
         return None
-    if isinstance(raw, list):
-        return raw
     return [b.strip() for b in raw.split(",") if b.strip()]
 
 
@@ -195,8 +187,7 @@ async def _cmd_list_brokers(engine: ExecutionEngine, args: argparse.Namespace) -
 
 
 async def _cmd_holdings(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
-    brokers = _parse_broker_list(args.brokers)
-    return int(ExitCode.SUCCESS), await engine.get_holdings(ticker=args.ticker, brokers=brokers)
+    return int(ExitCode.SUCCESS), await engine.get_holdings(ticker=args.ticker, brokers=args.brokers)
 
 
 async def _cmd_propose(engine: ExecutionEngine, args: argparse.Namespace) -> Result:

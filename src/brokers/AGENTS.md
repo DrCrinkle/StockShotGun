@@ -126,11 +126,11 @@ HMAC-SHA256 signed and also need an `x-access-token` trade token, minted by
 `WEBULL_PROFILES`; every request carries its login's profile. A login that
 fails while another works is in `session["failed"]`, and holdings then raise.
 
-**BBAE**: `_login_broker` (CAPTCHA and emailed code via `interaction.ask`)
-and the holdings helper live in `bbae.py`.
+**BBAE**: `_login_broker` asks for the CAPTCHA and the emailed code via
+`interaction.ask`.
 
 **Robinhood**: `robin_stocks` keeps auth in module globals; the session
-payload is `{"authenticated": True, "account_ids": [...]}`. The login is
+payload is `{"account_ids": [...]}`. The login is
 verified (`rh.login` swallows a failed device approval) and tried once.
 
 **Public**: after a 401, `_fresh_token` mints a new access token (the cached

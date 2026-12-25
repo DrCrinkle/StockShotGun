@@ -436,19 +436,20 @@ from execution.engine import reject_untargetable_brokers
 
 class RejectUntargetableBrokersTest(unittest.TestCase):
     SCOPED = {"Fennel"}
+    ORDER = {"Chase", "Fennel", "SoFi"}
 
     def test_no_selection_is_allowed(self):
-        self.assertIsNone(reject_untargetable_brokers(None, self.SCOPED))
-        self.assertIsNone(reject_untargetable_brokers({}, self.SCOPED))
+        self.assertIsNone(reject_untargetable_brokers(None, self.SCOPED, self.ORDER))
+        self.assertIsNone(reject_untargetable_brokers({}, self.SCOPED, self.ORDER))
 
     def test_scoped_broker_is_allowed(self):
         self.assertIsNone(
-            reject_untargetable_brokers({"Fennel": ["F1"]}, self.SCOPED)
+            reject_untargetable_brokers({"Fennel": ["F1"]}, self.SCOPED, self.ORDER)
         )
 
     def test_blind_broker_is_refused_by_name(self):
         with self.assertRaises(AccountTargetError) as ctx:
-            reject_untargetable_brokers({"SoFi": ["A1"]}, self.SCOPED)
+            reject_untargetable_brokers({"SoFi": ["A1"]}, self.SCOPED, self.ORDER)
         message = str(ctx.exception)
         self.assertIn("SoFi", message)
         self.assertIn("--account", message)
@@ -456,7 +457,7 @@ class RejectUntargetableBrokersTest(unittest.TestCase):
     def test_message_lists_every_blind_broker_sorted(self):
         with self.assertRaises(AccountTargetError) as ctx:
             reject_untargetable_brokers(
-                {"SoFi": ["A1"], "Chase": ["C1"], "Fennel": ["F1"]}, self.SCOPED
+                {"SoFi": ["A1"], "Chase": ["C1"], "Fennel": ["F1"]}, self.SCOPED, self.ORDER
             )
         self.assertIn("Chase, SoFi", str(ctx.exception))
 

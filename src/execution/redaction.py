@@ -1,6 +1,7 @@
 """Credential-shaped keys never leave the process (ISA ISC-16).
 
-Applied at the MCP boundary to broker payloads and to every logged tool call.
+Applied to every broker holdings payload, whichever surface asked, and to
+every logged tool call.
 """
 
 from __future__ import annotations

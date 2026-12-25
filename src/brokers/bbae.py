@@ -57,9 +57,8 @@ async def _prepare_order(broker, side, qty, ticker) -> _PreparedOrder:
 async def bbaeTrade(broker, side, qty, ticker, price):
     """Execute a trade on the broker.
 
-    Returns:
-        True: Trade executed successfully on at least one account
-        False: Trade failed on all accounts
+    Returns True when BBAE accepted the order, False otherwise, including
+    when an error left the outcome unknown.
     """
 
     try:
@@ -116,13 +115,7 @@ async def bbaeValidate(broker, side, qty, ticker, price):
     return (False, str(prepared.validation.get("Message", "Validation failed")))
 
 
-async def bbaeGetHoldings(broker, ticker=None):
-    """Get holdings from the broker."""
-
-    return await _get_broker_holdings(broker, _NAME, ticker)
-
-
-async def _login_broker(broker_api, broker_name):
+async def _login_broker(broker_api):
     """Log in, asking the operator for a CAPTCHA and an emailed code when
     BBAE wants them. Raises when the login fails."""
     await asyncio.to_thread(broker_api.make_initial_request)
@@ -134,7 +127,7 @@ async def _login_broker(broker_api, broker_name):
     if login_ticket.get("Data").get("needSmsVerifyCode", False):
         if login_ticket.get("Data").get("needCaptchaCode", False):
             captcha_image = await asyncio.to_thread(broker_api.request_captcha)
-            captcha_path = settings.PROJECT_ROOT / f"{broker_name}captcha.png"
+            captcha_path = settings.PROJECT_ROOT / f"{_NAME}captcha.png"
             await asyncio.to_thread(captcha_image.save, captcha_path, format="PNG")
             captcha_input = await interaction.ask(
                 f"CAPTCHA image saved to {captcha_path}. Please open it and type in the code: "
@@ -145,7 +138,7 @@ async def _login_broker(broker_api, broker_name):
         else:
             await asyncio.to_thread(broker_api.request_email_code)
 
-        otp_code = await interaction.ask(f"Enter {broker_name} security code: ")
+        otp_code = await interaction.ask(f"Enter {_NAME} security code: ")
         login_ticket = await asyncio.to_thread(
             broker_api.generate_login_ticket_email, otp_code
         )
@@ -157,11 +150,11 @@ async def _login_broker(broker_api, broker_name):
         raise RuntimeError(f"Login failed. Response: {login_response}")
 
 
-async def _get_broker_holdings(broker_api, broker_name, ticker=None):
-    """Helper function to get holdings for BBAE"""
+async def bbaeGetHoldings(broker, ticker=None):
+    """Get holdings from the broker."""
     try:
         holdings_data = {}
-        holdings_response = await asyncio.to_thread(broker_api.get_account_holdings)
+        holdings_response = await asyncio.to_thread(broker.get_account_holdings)
 
         if holdings_response.get("Outcome") != "Success":
             raise Exception(
@@ -173,7 +166,7 @@ async def _get_broker_holdings(broker_api, broker_name, ticker=None):
         if ticker:
             positions = [pos for pos in positions if pos.get("Symbol") == ticker]
 
-        account_info = await asyncio.to_thread(broker_api.get_account_info)
+        account_info = await asyncio.to_thread(broker.get_account_info)
         account_number = account_info.get("Data").get("accountNumber")
 
         formatted_positions = [
@@ -192,7 +185,7 @@ async def _get_broker_holdings(broker_api, broker_name, ticker=None):
         return holdings_data
 
     except Exception as e:
-        raise RuntimeError(f"Error retrieving {broker_name} holdings: {e}") from e
+        raise RuntimeError(f"Error retrieving {_NAME} holdings: {e}") from e
 
 
 async def get_bbae_session():
@@ -200,6 +193,6 @@ async def get_bbae_session():
         BBAEAPI, os.getenv("BBAE_USER"), os.getenv("BBAE_PASS"),
         creds_path=f"{settings.TOKENS_DIR}/",
     )
-    await _login_broker(broker, _NAME)
+    await _login_broker(broker)
     print(f"✓ {_NAME} session initialized")
     return broker

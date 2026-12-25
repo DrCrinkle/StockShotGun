@@ -948,12 +948,7 @@ async def webullHealth(mock: bool = False):
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     webull_session = await session_manager.get_session(BROKER_NAME)
-                if webull_session:
-                    details["accounts_discovered"] = len(webull_session.get("account_ids") or [])
-                else:
-                    details["init_error"] = (
-                        "Webull session not initialized (run `./stockshotgun webull-token`)"
-                    )
+                details["accounts_discovered"] = len(webull_session["account_ids"])
             except Exception as exc:
                 details["init_error"] = str(exc)
     else:

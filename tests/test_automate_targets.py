@@ -258,7 +258,9 @@ def test_supersession_preserves_pending_reconciliation(tmp_path):
         _run(tmp_path, db, first, recap=STOCK_BACK.format('Tradier'))
     second = FakeEngine(holdings=_holds({'Tradier': 2}))
     _, data = _run(tmp_path, db, second, recap=STOCK_BACK.format('Tradier updated'))
-    RsaService(db).mark_sell_executed(1, datetime.now())
+    store = AutomationRecapStore(db)
+    store.mark_sell_triggers_executed([1], datetime.now())
+    store.close()
     assert _statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'pending'}
     assert not second.calls_to('execute_order')
     assert data['held'][0]['id'] == 2

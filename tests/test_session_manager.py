@@ -36,7 +36,7 @@ def fake_broker(monkeypatch):
         name="Fake",
         credentials=(registry.Credential("FAKE_TOKEN", "Token"),),
         trade="x:y",
-        holdings="brokers.holdings:total_quantity",  # never reached: no session
+        holdings="brokers.holdings:quantity_by_account",  # never reached: no session
         session_getter="x:y",
         rate_limit=1,
     )

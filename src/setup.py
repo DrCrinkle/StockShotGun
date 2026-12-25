@@ -70,12 +70,9 @@ def setup(broker_filter=None):
             existing_value = os.getenv(cred.env)
             if existing_value:
                 print(f"{spec.name} {prompt}: [existing value hidden] (press ENTER to keep)")
-                value = (
-                    input(f"New {spec.name} {prompt} (or ENTER to keep existing): ")
-                    or existing_value
-                )
+                value = input(f"New {spec.name} {prompt} (or ENTER to keep existing): ")
             else:
-                value = input(f"{spec.name} {prompt}: ") or ""
+                value = input(f"{spec.name} {prompt}: ")
             if value:
                 os.environ[cred.env] = value
 

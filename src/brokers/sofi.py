@@ -59,10 +59,8 @@ def _parse_js_cookies(cookie_string):
 class _CookieCollector:
     """Collects cookies from Set-Cookie response headers via CDP events.
 
-    Chrome throttles all CDP cookie-read calls (storage.getCookies,
-    network.getCookies, network.getAllCookies) when the browser isn't
-    focused, making post-login extraction impossible. Instead we capture
-    Set-Cookie headers in real-time as responses arrive during login.
+    A fallback for _collect_all_cookies, whose CDP read of the browser's store
+    can fail (Chrome may throttle it when the window is not focused).
     """
 
     def __init__(self):

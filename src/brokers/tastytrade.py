@@ -101,7 +101,7 @@ async def tastyValidate(session, side, qty, ticker, price):
 
 async def tastyGetHoldings(session, ticker=None):
 
-    session = session['client_session'] if isinstance(session, dict) else session
+    session = session['client_session']
     accounts = await Account.get(session)
 
     holdings_data = {}

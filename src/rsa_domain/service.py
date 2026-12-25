@@ -1,6 +1,6 @@
 """The RSA application service: every RSA operation a surface can ask for.
 
-The CLI handlers and the ExecutionEngine's MCP tools are adapters over this
+The CLI handlers and the router's RSA tools (`RsaTools`) are adapters over this
 module. They render its results into their own contracts (a JSON envelope, an
 MCP dict) and never reimplement the work.
 
@@ -15,15 +15,18 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from brokers.accounts import is_blind
 from brokers import holdings as holdings_reader
+from enforcement.safety_settings import max_daily_usd
 from rsa_domain.dates import split_date_iso
 from rsa_domain.ledger import LedgerTrade, RsaStore
 from rsa_domain.ratio import SplitRatio, canonical_ratio, parse_ratio
@@ -227,10 +230,6 @@ def default_signal_sources() -> list[SignalSource]:
 EdgarFetch = Callable[[int], Awaitable[list[SplitFiling]]]
 
 
-async def _fetch_edgar(lookback_days: int) -> list[SplitFiling]:
-    return await edgar.fetch_split_filings(lookback_days=lookback_days)
-
-
 @dataclass
 class SignalScan:
     """One scan of every source. Sources fail independently: one upstream
@@ -257,10 +256,6 @@ class RsaService:
         Generations prevent a stale sweep from spending a newly reset budget.
         Never automatically reimburse a proposal with an uncertain outcome.
         """
-        import time
-        from decimal import Decimal
-        from enforcement.safety_settings import max_daily_usd
-
         cap = int(Decimal(str(max_daily_usd())) * 100)
         with self._ledger() as ledger, ledger.conn as db:
             db.execute('BEGIN IMMEDIATE')
@@ -291,10 +286,6 @@ class RsaService:
         return int(row['generation'])
 
     def reset_loop(self, trade_id: int, reason: str) -> None:
-        import time
-        from decimal import Decimal
-        from enforcement.safety_settings import max_daily_usd
-
         if not reason.strip():
             raise ValueError('review reason required')
         with self._ledger() as ledger, ledger.conn as db:
@@ -529,8 +520,7 @@ class RsaService:
             for existing in ledger.replay_candidates(ticker, legacy_only=fully_keyed):
                 # Compared as splits, not text: "1 : 20" and "1:20" are one.
                 if (
-                    existing.ticker != ticker
-                    or canonical_ratio(existing.split_ratio) != canonical_ratio(split_ratio)
+                    canonical_ratio(existing.split_ratio) != canonical_ratio(split_ratio)
                     or not existing.is_open
                 ):
                     continue
@@ -594,11 +584,6 @@ class RsaService:
             PendingSell(int(row["id"]), str(row["ticker"]), list(json.loads(row["brokers_json"])))
             for row in rows
         ]
-
-
-    def mark_sell_executed(self, trigger_id: int, now: datetime) -> None:
-        with self._signals() as store:
-            store.mark_sell_triggers_executed([trigger_id], now)
 
     def source_targets(self, kind: str, source_id: int) -> SourceTargets:
         """`kind` is 'buy' (a buy_signals id) or 'sell' (a trigger id)."""
@@ -715,7 +700,7 @@ class RsaService:
         """Store filings that mention a reverse split as leads, then return
         `(counts, every 'new' lead)` without the raw search payload. A fetch
         failure raises."""
-        filings = await (fetch or _fetch_edgar)(lookback_days)
+        filings = await (fetch or edgar.fetch_split_filings)(lookback_days)
         with self._signals() as store:
             counts = store.upsert_edgar_leads(filings, now=now)
             leads = [

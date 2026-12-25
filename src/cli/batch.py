@@ -9,7 +9,6 @@ from cli_runtime import CliRuntimeError, ExitCode
 from cli.common import (
     Brokerage,
     MessageSink,
-    raise_parser_error,
     brokerage_for,
     check_brokers,
     invalid_brokers,

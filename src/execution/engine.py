@@ -152,7 +152,7 @@ def filter_accounts_by_selection(
 def reject_untargetable_brokers(
     selection: dict[str, list[str]] | None,
     account_scoped_brokers: set[str],
-    known_brokers: set[str] | None = None,
+    known_brokers: set[str],
 ) -> None:
     """Refuse `--account` for brokers whose trade fn cannot target one account.
 
@@ -164,16 +164,14 @@ def reject_untargetable_brokers(
     blind broker — it is a broker that does not exist here (a typo, or one
     excluded from `--broker`), and calling it "migration pending" would be a
     false explanation. Those pass through to `filter_accounts_by_selection`,
-    which reports them as unknown. `None` means "treat every named broker as
-    known", the caller-less default the unit tests use.
+    which reports them as unknown.
     """
     if not selection:
         return
     blind = sorted(
         b
         for b in selection
-        if (known_brokers is None or b in known_brokers)
-        and b not in account_scoped_brokers
+        if b in known_brokers and b not in account_scoped_brokers
     )
     if blind:
         raise AccountTargetError(
@@ -212,12 +210,8 @@ class ExecutionEngine:
     reconcile_reason: str | None = None
 
     @classmethod
-    def from_all_brokers(
-        cls,
-        core: EnforcementCore | None = None,
-        provider: AccountStatusProvider | None = None,
-    ) -> "ExecutionEngine":
-        return cls.from_brokers(resolve_enabled_brokers(), core=core, provider=provider)
+    def from_all_brokers(cls, core: EnforcementCore | None = None) -> "ExecutionEngine":
+        return cls.from_brokers(resolve_enabled_brokers(), core=core)
 
     @classmethod
     def from_brokers(
@@ -377,8 +371,7 @@ class ExecutionEngine:
                 if verdict is True or verdict is None:
                     validated_set.add(broker)
                 else:
-                    raw = result[1] if len(result) > 1 else ""
-                    skipped_map[broker] = preflight_reason(raw)
+                    skipped_map[broker] = preflight_reason(result[1])
 
         validated = [b for b in selected_brokers if b in validated_set]
         skipped = [(b, skipped_map[b]) for b in selected_brokers if b in skipped_map]
@@ -761,5 +754,3 @@ class ExecutionEngine:
             proposal_id=proposal_id,
             dry_run=dry_run,
         )
-
-

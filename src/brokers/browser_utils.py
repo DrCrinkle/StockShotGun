@@ -23,25 +23,20 @@ def headless_from_env(default: bool) -> bool:
 
 
 
-async def create_browser(headless=None, user_agent=None, browser_args=None):
+async def create_browser(headless=None):
     """Create a zendriver browser instance with standard configuration.
+
+    The browser keeps its own user agent: overriding it alone makes the
+    fingerprint inconsistent.
 
     Args:
         headless: Run in headless mode. If None, reads HEADLESS env var (default true).
-        user_agent: User agent override. Defaults to None, which keeps the
-            browser's own self-consistent UA. Pass a string to override.
-        browser_args: Additional browser arguments to pass through.
     """
     if headless is None:
         headless = headless_from_env(default=True)
 
-    args = list(browser_args or [])
-    if user_agent:
-        args.append(f"--user-agent={user_agent}")
-
     browser_path = os.getenv("BROWSER_PATH", "/usr/bin/helium-browser")
     return await Browser.create(
-        browser_args=args,
         headless=headless,
         browser_executable_path=browser_path,
     )
@@ -87,21 +82,17 @@ async def get_page_title(page) -> str:
         return ""
 
 
-async def wait_for_ready_state(page, state="complete", timeout=10):
-    """Wait for document.readyState to reach the target state.
+async def wait_for_ready_state(page, timeout=10):
+    """Wait for document.readyState to reach "complete".
 
     Args:
         page: Page to check.
-        state: Target readyState ("loading", "interactive", "complete").
         timeout: Max seconds to wait.
     """
-    states = ["loading", "interactive", "complete"]
-    target = states.index(state)
-
     for _ in range(timeout * 4):  # Poll every 0.25s
         try:
             current = await page.evaluate("document.readyState")
-            if current and states.index(current) >= target:
+            if current == "complete":
                 return
         except (asyncio.TimeoutError, AttributeError, RuntimeError, TypeError, ValueError):
             pass
@@ -321,8 +312,7 @@ class BrowserBrokerClient:
         self._trade_lock = asyncio.Lock()
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if self._browser:
-            await stop_browser(self._browser, log=logger)
+        await stop_browser(self._browser, log=logger)
         self._browser = None
         self._page = None
         self._accounts = None

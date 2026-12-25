@@ -13,7 +13,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
-from tastytrade import Session
 
 TASTYTRADE_OAUTH_APP_URL = (
     "https://my.tastytrade.com/app.html#/manage/api-access/oauth-applications"
@@ -36,29 +35,22 @@ class _OAuthCallbackHandler(BaseHTTPRequestHandler):
 
         if "error" in params:
             _OAuthCallbackHandler.auth_error = params["error"][0]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-            self.wfile.write(
-                b"<html><body><h2>Authorization failed.</h2>"
-                b"<p>You can close this tab.</p></body></html>"
-            )
+            status = 200
+            body = b"<h2>Authorization failed.</h2><p>You can close this tab.</p>"
         elif "code" in params:
             _OAuthCallbackHandler.auth_code = params["code"][0]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-            self.wfile.write(
-                b"<html><body><h2>Authorization successful!</h2>"
-                b"<p>You can close this tab and return to the terminal.</p></body></html>"
+            status = 200
+            body = (
+                b"<h2>Authorization successful!</h2>"
+                b"<p>You can close this tab and return to the terminal.</p>"
             )
         else:
-            self.send_response(400)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-            self.wfile.write(
-                b"<html><body><h2>Missing code parameter.</h2></body></html>"
-            )
+            status = 400
+            body = b"<h2>Missing code parameter.</h2>"
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<html><body>" + body + b"</body></html>")
 
     def log_message(self, format, *args):
         pass  # Suppress request logging
@@ -103,7 +95,6 @@ def setup_tastytrade():
     2. Opens browser to TastyTrade authorization page
     3. Starts a local server to capture the callback with the authorization code
     4. Exchanges the code for tokens
-    5. Validates by creating a Session
 
     Returns:
         True if credentials were set, False if skipped.
@@ -204,13 +195,6 @@ def setup_tastytrade():
         return False
 
     print("Tokens received!")
-
-    print("Validating credentials...")
-    try:
-        Session(client_secret, refresh_token)
-        print("TastyTrade credentials validated successfully!")
-    except Exception as e:
-        print(f"Warning: Validation failed ({e}), saving credentials anyway.")
 
     os.environ["TASTY_CLIENT_ID"] = client_id
     os.environ["TASTY_CLIENT_SECRET"] = client_secret

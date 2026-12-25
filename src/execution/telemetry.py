@@ -47,7 +47,8 @@ _PRIVATE_ARGS = {"account_id", "accounts", "recap_text", "reason", "execution", 
 
 
 def _redact(value: Any) -> Any:
-    """Recursively scrub credential-shaped keys + truncate token values."""
+    """Recursively drop credential and token keys, mask private args, and keep
+    only a prefix of proposal and idempotency keys."""
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         for k, v in value.items():

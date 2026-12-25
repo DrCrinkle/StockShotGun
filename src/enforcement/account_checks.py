@@ -53,8 +53,8 @@ def check_reconciliation(
     """Return the list of (account, stored, observed) that diverge beyond
     epsilon. If any diverge and `force=False`, raise.
 
-    Only fires on buys — sells against a known position do not require pre-buy
-    reconciliation (the sell path has its own settled-cash + observed_qty path).
+    Only fires on buys. A sell is not checked against holdings here; a
+    mismatch surfaces at the broker.
     """
     if intent.side != OrderSide.BUY:
         return []

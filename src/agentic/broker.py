@@ -18,11 +18,7 @@ from brokers import registry
 
 
 def _resolve_spec(name: str) -> "registry.BrokerSpec | None":
-    spec = registry.get(name)
-    if spec is not None:
-        return spec
-    match = next((n for n in registry.all_names() if n.lower() == name.lower()), None)
-    return registry.get(match) if match else None
+    return next((s for s in registry.all_specs() if s.name.lower() == name.lower()), None)
 
 
 def main(argv: list[str] | None = None) -> int:

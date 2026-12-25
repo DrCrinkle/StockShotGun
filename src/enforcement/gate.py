@@ -36,8 +36,6 @@ from enforcement.types import (
     Proposal,
 )
 
-DEFAULT_PROPOSAL_TTL_SECONDS = 300.0
-
 
 @dataclass
 class EnforcementCore:
@@ -51,7 +49,7 @@ class EnforcementCore:
     proposal_store: ProposalStore
     audit: AuditLog
     breaker: CircuitBreaker
-    proposal_ttl_seconds: float = DEFAULT_PROPOSAL_TTL_SECONDS
+    proposal_ttl_seconds: float
     reconciliation_epsilon: float = DEFAULT_RECONCILIATION_EPSILON
 
     @classmethod
@@ -234,11 +232,7 @@ class EnforcementCore:
                     },
                 )
             )
-            return proposal, GateDecision(
-                allowed=True,
-                idempotency_key=None,
-                skipped_brokers=skipped,
-            )
+            return proposal, GateDecision(skipped_brokers=skipped)
         except GateError as e:
             self.audit.append(
                 AuditEntry(
@@ -296,7 +290,7 @@ class EnforcementCore:
                                              dry_run=normalized.dry_run, result='rejected', reason=exc.reason))
             raise
         key = idempotency_key(leg_token or "dryrun", leg.broker, leg.account_id)
-        return GateDecision(allowed=True, idempotency_key=key), consumed
+        return GateDecision(idempotency_key=key), consumed
 
     def record_leg_outcome(
         self,

@@ -7,7 +7,8 @@ echo "[verify] Checking shared order routing and refusal before broker dispatch"
 uv run --python 3.14 python -m pytest -p no:cacheprovider -q tests/test_execution_layering.py \
     tests/test_order_submission.py::test_only_the_submission_flow_proposes_or_executes_orders \
     tests/agentic_tests/test_cli.py::test_static_no_direct_broker_sdk_calls_in_cli \
-    tests/agentic_tests/test_broker_mcp_server.py::test_live_place_without_token_blocked_before_sdk
+    tests/agentic_tests/test_broker_mcp_server.py::test_live_place_without_token_blocked_before_sdk \
+    tests/test_plugin_package.py
 
 echo "[verify] Running MCP tests without broker network access"
 if [[ $(uname -s) == Linux ]]; then
@@ -31,11 +32,6 @@ uv run --python 3.14 mypy . --show-error-codes --pretty --ignore-missing-imports
 
 echo "[verify] Running syntax compilation checks"
 uv run --python 3.14 python -m py_compile stockshotgun src/main.py src/setup.py src/brokers/*.py src/tui/*.py
-
-echo "[verify] Validating agent plugin manifests"
-for manifest in plugin/plugin.json plugin/mcp.json plugin/.claude-plugin/plugin.json plugin/.mcp.json .claude-plugin/marketplace.json; do
-    uv run --python 3.14 python -c "import json,sys; json.load(open(sys.argv[1]))" "$manifest"
-done
 
 echo "[verify] Running safe smoke tests"
 uv run --python 3.14 python src/main.py --help >/dev/null 2>&1

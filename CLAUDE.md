@@ -28,7 +28,7 @@ The application supports both CLI and TUI (Terminal User Interface) modes for fl
   - `retry_operation` - Exponential-backoff retry for transient failures only (network errors, timeouts, HTTP 5xx and 429); `HttpStatusError` carries a status so it is visible to it
   - `normalize_qty` / `format_qty` and `broker_event`
 - `session_manager.py` - Owns the session lifecycle: one login per broker per process, via the broker's `get_{broker}_session()`. A broker without credentials has a `None` session and is skipped; a failed login raises `BrokerLoginFailed` (remembered for 60 seconds so queued legs do not each log in again); selective broker initialization reduces startup time
-- `holdings.py` - The one reader of the holdings shape (`positions`, `quantity_by_account`, `total_quantity`)
+- `holdings.py` - The one reader of the holdings shape (`positions`, `quantity_by_account`)
 - `accounts.py` - The blind-account placeholder `BLIND_ACCOUNT_ID` (`"primary"`) and `is_blind`
 - `errors.py` - `BrokerLoginFailed`
 

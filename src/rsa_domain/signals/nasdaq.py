@@ -1,8 +1,8 @@
 """Nasdaq corporate-actions splits calendar source adapter.
 
 Pure source layer: fetch + parse only. Storage lives in
-`AutomationRecapStore.upsert_calendar_signals`; orchestration in the
-`signals` CLI and the router's `scan_signals`.
+`AutomationRecapStore.upsert_calendar_signals`; orchestration in
+`RsaService.scan_signals`.
 """
 
 from __future__ import annotations
@@ -78,11 +78,10 @@ def parse_splits_payload(payload: dict[str, Any] | None) -> list[CalendarSignal]
     return signals
 
 
-async def fetch_splits_calendar(date_str: str | None = None) -> dict[str, Any]:
-    """Fetch the raw splits-calendar payload for a date (defaults to today
-    on the Nasdaq side). Network errors propagate to the caller."""
-    params = {"date": date_str} if date_str else {}
+async def fetch_splits_calendar() -> dict[str, Any]:
+    """Fetch the raw splits-calendar payload for today (Nasdaq's default).
+    Network errors propagate to the caller."""
     async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.get(NASDAQ_SPLITS_URL, params=params, headers=_HEADERS)
+        response = await client.get(NASDAQ_SPLITS_URL, headers=_HEADERS)
         response.raise_for_status()
         return response.json()

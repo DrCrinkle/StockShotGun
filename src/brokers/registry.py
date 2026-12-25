@@ -118,11 +118,11 @@ class BrokerSpec:
         """The required credential env vars."""
         return tuple(c.env for c in self.credentials if c.required)
 
-    def missing_credentials(self, getenv: Callable[[str], Optional[str]] = os.getenv) -> list[str]:
+    def missing_credentials(self) -> list[str]:
         """Required env vars that are unset; empty when an alternative set is complete."""
-        if any(all(getenv(v) for v in alt) for alt in self.credential_alternatives):
+        if any(all(os.getenv(v) for v in alt) for alt in self.credential_alternatives):
             return []
-        return [v for v in self.env_vars if not getenv(v)]
+        return [v for v in self.env_vars if not os.getenv(v)]
 
 
 # Canonical broker order. Dict insertion order carries it, so this tuple is the

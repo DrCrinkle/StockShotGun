@@ -299,9 +299,7 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
 def _summarise_keys(payload: Any) -> str:
     """Top-level key names of a response body, for diagnostics.
 
-    Key NAMES only — never values. Fidelity's order responses were not captured
-    during the design spike (requests only), so the first live order should have
-    its shape read off this line and folded into ``_order_outcome``.
+    Key NAMES only — never values.
     """
     if isinstance(payload, dict):
         return ",".join(sorted(payload.keys())[:12]) or "<empty dict>"
@@ -692,7 +690,7 @@ class FidelitySession:
         """True when the cached jar still reaches a logged-in positions page.
 
         Pure HTTP — no browser, no CSRF token needed (the page itself is a plain
-        GET). Used by ``validate()`` and as the L1 pre-check.
+        GET). Used by ``validate()``.
         """
         cookies = self.load_cookies()
         if not cookies:
@@ -1129,9 +1127,9 @@ class FidelityClient:
     """Holdings, orders, and validation over ``curl_cffi``.
 
     Every method asks :class:`FidelitySession` for cookies, headers, and the
-    positions body template. This class contains no browser code at all — the
-    only escalation it can cause is the one ``FidelitySession`` performs on its
-    behalf inside ``positions_payload``.
+    positions body template. This class contains no browser code;
+    ``FidelitySession`` opens a browser on its behalf in ``positions_payload``
+    and ``trade_token``.
     """
 
     def __init__(self, session: FidelitySession) -> None:
@@ -1309,8 +1307,8 @@ class FidelityClient:
         Fidelity sets them together. A market order is ``priceTypeCode="M"`` with
         ``limitPrice`` null; a limit order sets ``priceTypeCode="L"`` and the
         price. ``previewInd``/``confInd`` are both ``true`` on the submitted
-        call, which is what the live capture showed — preview is a client-side
-        render, not a server-side order stage.
+        call, which is what the live capture showed; ``_preview_one`` sends
+        ``confInd`` false.
         """
         action = "B" if str(side).lower() == "buy" else "S"
         is_limit = price is not None
@@ -1413,7 +1411,7 @@ class FidelityClient:
 
         Returns a normalised dict. ``found`` is False when Fidelity reports
         ``isNotFound``; ``status`` is its own wording (``Open``, ``Executed``,
-        ``Cancelled``) and ``decode_status`` the machine form.
+        ``Cancelled``).
 
         **A confirmation number that does not exist returns HTTP 500, not
         ``isNotFound``** (verified live 2026-08-29 with a junk id). So a raised
@@ -1446,7 +1444,7 @@ class FidelityClient:
 
         order_a = payload.get("orderA") or {}
         if order_a.get("isNotFound"):
-            return {"found": False, "conf_num": order_id, "account": account_num}
+            return {"found": False}
 
         details = (
             ((order_a.get("details") or {}).get("order") or {})
@@ -1455,24 +1453,7 @@ class FidelityClient:
         )
         first = details[0] if isinstance(details, list) and details else {}
         status_detail = first.get("statusDetail") or {}
-        amount = status_detail.get("amountDetail") or {}
-        base = first.get("baseOrderDetail") or {}
-        ids = first.get("idDetail") or {}
-
-        return {
-            "found": True,
-            "account": first.get("acctNum") or account_num,
-            "conf_num": ids.get("confNum") or order_id,
-            "system_order_id": ids.get("systemOrderId"),
-            "status": status_detail.get("statusDesc"),
-            "decode_status": status_detail.get("decodeStatus"),
-            "cancelable": status_detail.get("cancelableInd"),
-            "side": base.get("orderActionCode"),
-            "qty": _num(base.get("qty")),
-            "qty_executed": _num(amount.get("qtyExec")),
-            "qty_remaining": _num(amount.get("qtyRemaining")),
-            "description": base.get("description"),
-        }
+        return {"found": True, "status": status_detail.get("statusDesc")}
 
     async def _preview_one(
         self, order_details: dict[str, Any]
@@ -1741,8 +1722,7 @@ class FidelityClient:
         smaller version of the N² hazard the registry's own comments call out,
         and one approval silently becoming N sells. Candidate accounts beyond
         the first are reported loudly instead. Real per-account fan-out is the
-        documented end state and arrives when both registry flags migrate
-        together.
+        documented end state and arrives with ``account_scoped=True``.
 
         The escalation ladder runs *before* any order, never after: the account
         discovery read exercises L0 -> L1 -> retry, so by the time we POST

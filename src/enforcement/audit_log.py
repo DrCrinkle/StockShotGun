@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from enforcement.errors import AuditChainBroken
+from enforcement.errors import AuditChainBroken, GateError
 
 GENESIS_HASH = "0" * 64
 
@@ -162,7 +162,6 @@ class AuditLog:
                 continue
             if (observed_since is not None and event['result'] == 'ok' and event.get('token') in pending
                     and datetime.fromisoformat(event['ts']).timestamp() >= observed_since):
-                from enforcement.errors import GateError
                 raise GateError('Account snapshot is stale after another placement; refresh before proposing')
             if event['result'] == 'ok' or event.get('reason') in _NOT_SENT_REASONS:
                 pending.pop(str(event.get('token')), None)

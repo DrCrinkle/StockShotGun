@@ -104,9 +104,7 @@ class ChaseClient(BrowserBrokerClient):
 
     async def _authenticate(self):
         try:
-            self._browser = await create_browser(
-                headless=self._headless, user_agent=None
-            )
+            self._browser = await create_browser(headless=self._headless)
 
             self._page = await self._browser.get(
                 "https://secure.chase.com/web/auth/?fromOrigin=https://secure.chase.com"
@@ -513,7 +511,8 @@ class ChaseClient(BrowserBrokerClient):
         properly await async IIFEs (returns {} instead of the resolved value).
         We fire the fetch, store the result on window, then read it back.
 
-        Returns the parsed JSON response, or None on failure.
+        Returns the parsed JSON, ``{"error": ...}`` when the request failed, or
+        None when no answer arrived in 10 seconds.
         """
         body_js = json.dumps(body) if body else "undefined"
         stash_key = f"__chaseApi_{uuid.uuid4().hex[:8]}"
@@ -785,7 +784,7 @@ class ChaseClient(BrowserBrokerClient):
             broker_event(f"Trading on: {account_name} ({account_id})", logger=logger)
 
             try:
-                # ── Step 2a: Prerequisite calls (establish server-side session) ─
+                # Responses unused: these calls establish the server-side session.
                 violations_url = f"{CASH_VIOLATIONS_URL}?digital-account-identifier={account_id}"
                 await self._call_chase_api(violations_url, method="GET")
 

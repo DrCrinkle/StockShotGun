@@ -259,7 +259,8 @@ both registry flags together removes the asymmetry, and is still the end state.
 `POST /ftgw/digital/trade-equity/orderStatus` with `{"accountNum", "orderId"}`
 returns one order by confirmation number: status (`Open`/`Executed`/`Cancelled`),
 quantities executed and remaining, cancelability, and a human description.
-Exposed as `fidelityGetOrderStatus(account_num, order_id)`.
+Read by `FidelityClient.get_order_status(account_num, order_id)`, which keeps
+only the status.
 
 `_place_one` now calls it after a successful `placeOrder` and only stands behind
 the success if Fidelity can find the order. This exists because an HTTP 200 was

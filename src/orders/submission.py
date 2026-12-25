@@ -215,7 +215,8 @@ class Submission:
         """`{successful, failed, skipped, statuses}` for the whole run.
 
         Counts are per leg over the executed orders; `skipped` counts every
-        broker that sat an order out (pre-flight or account discovery).
+        broker that sat an order out (pre-flight or account discovery) plus
+        every account the gate dropped.
         `list_skips` also names each order's skipped brokers in its status,
         giving an order that never executed a status of its own.
         """

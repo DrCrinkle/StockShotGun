@@ -244,7 +244,7 @@ def test_blind_adapters_keep_empty_dispatch_accounts(monkeypatch):
     monkeypatch.setattr(firstrade.ft_account, 'FTAccountData', lambda session: Accounts())
     monkeypatch.setattr(tastytrade.Account, 'get', accounts)
     assert asyncio.run(firstrade.firstradeGetHoldings(object(), 'XYZ'))['B'] == []
-    assert asyncio.run(tastytrade.tastyGetHoldings(object(), 'XYZ')) == {'B': []}
+    assert asyncio.run(tastytrade.tastyGetHoldings({'client_session': object()}, 'XYZ')) == {'B': []}
 
 
 def test_firstrade_raises_on_an_error_reply_to_the_positions_read(monkeypatch):

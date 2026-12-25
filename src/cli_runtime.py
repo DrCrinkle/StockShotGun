@@ -50,7 +50,6 @@ def build_response_envelope(
     command: str | None,
     request_id: str,
     data: dict[str, Any] | None = None,
-    warnings: list[str] | None = None,
     errors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
@@ -59,7 +58,7 @@ def build_response_envelope(
         "request_id": request_id,
         "timestamp": datetime.now(UTC).isoformat(),
         "data": data or {},
-        "warnings": warnings or [],
+        "warnings": [],
         "errors": errors or [],
     }
 

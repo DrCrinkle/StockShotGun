@@ -5,8 +5,6 @@ import os
 import re
 import asyncio
 import logging
-from collections.abc import Awaitable
-from typing import cast
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from .browser_utils import (
@@ -164,8 +162,8 @@ class WellsFargoClient(BrowserBrokerClient):
 
     async def _is_logged_in(self, page):
         """Check if the current page indicates an authenticated session."""
-        url = (await cast(Awaitable[str], get_page_url(page))).lower()
-        title = (await cast(Awaitable[str], get_page_title(page))).lower()
+        url = (await get_page_url(page)).lower()
+        title = (await get_page_title(page)).lower()
         return (
             any(m in url for m in _OVERVIEW_URL_MARKERS)
             and any(m in title for m in _OVERVIEW_TITLE_MARKERS)
@@ -237,14 +235,13 @@ class WellsFargoClient(BrowserBrokerClient):
             ):  # Give the login a little longer before assuming puzzle
                 await asyncio.sleep(1)
 
-                current_url = await cast(Awaitable[str], get_page_url(page))
-                page_title = await cast(Awaitable[str], get_page_title(page))
+                current_url = await get_page_url(page)
+                page_title = await get_page_title(page)
 
                 url_lower = (current_url or "").lower()
 
                 if _shows_overview(current_url, page_title):
-                    if not login_verified:
-                        broker_event("Successfully logged in!", logger=logger)
+                    broker_event("Successfully logged in!", logger=logger)
                     login_verified = True
                     break
 
@@ -282,14 +279,14 @@ class WellsFargoClient(BrowserBrokerClient):
                 )
 
                 async def _check_2fa():
-                    url = (await cast(Awaitable[str], get_page_url(page))).lower()
+                    url = (await get_page_url(page)).lower()
                     return "interdiction" not in url
 
                 if await poll_for_condition(_check_2fa, timeout=120, interval=2):
                     broker_event("✓ 2FA completed successfully", logger=logger)
 
-            current_url = await cast(Awaitable[str], get_page_url(page))
-            page_title = await cast(Awaitable[str], get_page_title(page))
+            current_url = await get_page_url(page)
+            page_title = await get_page_title(page)
 
             already_on_overview = _shows_overview(current_url, page_title)
 
@@ -352,7 +349,7 @@ class WellsFargoClient(BrowserBrokerClient):
     async def _discover_accounts(self):
         """
         Discover all Wells Fargo accounts by parsing the accounts page.
-        Returns list of dicts with account info: {index, name, number, balance, x_param}
+        Returns list of dicts with account info: {index, name, number, x_param}
         """
         assert self._page is not None
         try:
@@ -422,12 +419,7 @@ class WellsFargoClient(BrowserBrokerClient):
                     balance_cells = row.css("td[data-sort-value]")
                     balance = 0.0
                     if balance_cells:
-                        balance_text = balance_cells[-1].text(strip=True)
-                        balance_text = balance_text.replace("$", "").replace(",", "")
-                        try:
-                            balance = float(balance_text)
-                        except (ValueError, TypeError):
-                            pass
+                        balance = _dollars(balance_cells[-1].text(strip=True)) or 0.0
 
                     accounts.append(
                         {
@@ -435,7 +427,6 @@ class WellsFargoClient(BrowserBrokerClient):
                             "data_p_account": account_attr,
                             "name": account_name,
                             "number": account_number,
-                            "balance": balance,
                             "x_param": x_param,
                         }
                     )
@@ -466,7 +457,6 @@ class WellsFargoClient(BrowserBrokerClient):
                         "index": 0,
                         "name": "Default Account",
                         "number": "",
-                        "balance": 0.0,
                         "x_param": x_param,
                     }
                 ]
@@ -481,7 +471,6 @@ class WellsFargoClient(BrowserBrokerClient):
                     "index": 0,
                     "name": "Default Account",
                     "number": "",
-                    "balance": 0.0,
                     "x_param": x_param,
                 }
             ]
@@ -556,9 +545,7 @@ class WellsFargoClient(BrowserBrokerClient):
                 if any(marker in page_content_lower for marker in cloudflare_markers):
                     raise RuntimeError(f"Error page detected for {account_name}")
 
-                html = page_content
-
-                holdings = parse_holdings_table(html)
+                holdings = parse_holdings_table(page_content)
 
                 if ticker:
                     holdings = [

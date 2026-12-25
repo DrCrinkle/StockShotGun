@@ -13,7 +13,6 @@ class TUIInputHandler:
         self.loop = None
         self._pending_requests = deque()
         self._active_request = None
-        self._modal_widget = None
         self.input_edit = None
 
     def set_loop(self, loop):
@@ -27,8 +26,7 @@ class TUIInputHandler:
         """
         future = asyncio.get_running_loop().create_future()
         self._pending_requests.append((prompt_text, future))
-        if self._active_request is None:
-            self._show_next_prompt()
+        self._show_next_prompt()
         return await future
 
     def _show_next_prompt(self):
@@ -72,17 +70,15 @@ class TUIInputHandler:
             title=" User Input Required ",
         )
 
-        self._modal_widget = urwid.Overlay(
+        self.original_widget = loop.widget
+        loop.widget = urwid.Overlay(
             dialog,
-            loop.widget,
+            self.original_widget,
             align="center",
             width=MODAL_WIDTH,
             valign="middle",
             height=MODAL_HEIGHT,
         )
-
-        self.original_widget = loop.widget
-        loop.widget = self._modal_widget
 
         self.original_unhandled_input = loop.unhandled_input
         loop.unhandled_input = self._handle_modal_input
@@ -122,8 +118,7 @@ class TUIInputHandler:
         self._active_request = None
         if not future.done():
             future.set_result(result)
-        if self._pending_requests:
-            self._show_next_prompt()
+        self._show_next_prompt()
 
     def _close_modal(self):
         loop = self.loop
@@ -131,7 +126,6 @@ class TUIInputHandler:
             loop.widget = self.original_widget
             loop.unhandled_input = self.original_unhandled_input
             loop.draw_screen()
-        self._modal_widget = None
         self.input_edit = None
 
 
