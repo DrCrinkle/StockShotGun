@@ -18,23 +18,14 @@ from types import SimpleNamespace
 import pytest
 
 from cli.batch import run_batch
-from cli.common import Brokerage
+from cli.common import Brokerage, _no_sessions
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from enforcement import GateError
 from execution.ports import ExecutionResult, PlaceResult
+from harness import cli_ctx, discovery_proposal, rejection
 
 BANNER = "DRY RUN — full pipeline rehearsal, no orders placed"
-
-
-def _ctx(**over):
-    base = dict(output_format="json", mock_brokers=False, dry_run=False)
-    base.update(over)
-    return SimpleNamespace(**base)
-
-
-async def _no_sessions(brokers):
-    return None
 
 
 def _batch(tmp_path, orders, engine, context=None, broker=None):
@@ -45,7 +36,7 @@ def _batch(tmp_path, orders, engine, context=None, broker=None):
         run_batch(
             args,
             parser=None,
-            context=context or _ctx(),
+            context=context or cli_ctx(),
             brokerage=Brokerage(engine=engine, init_sessions=_no_sessions),
         )
     )
@@ -67,25 +58,6 @@ def _failed(pid, ticker, side, broker="Public"):
                         idempotency_key=f"k-{pid}", reason="boom", detail="broker error"),
         ),
     )
-
-
-def _rejection(pid):
-    return ExecutionResult.rejected(
-        pid, False, "proposal_not_found", f"no proposal with id {pid}"
-    )
-
-
-def _discovery_skip(broker, detail):
-    return {
-        "proposal_id": "p1",
-        "estimated_usd": 1.0,
-        "leg_count": 1,
-        "accounts_by_broker": {"Public": ["primary"]},
-        "skipped_brokers": [
-            {"broker": broker, "account_id": "", "reason": "account_discovery_failed",
-             "detail": detail}
-        ],
-    }
 
 
 def test_batch_envelope_is_pinned(tmp_path):
@@ -143,7 +115,7 @@ def test_batch_aborts_wholesale_on_first_gate_rejection(tmp_path):
 
 
 def test_batch_execute_rejection_carries_completed_results_in_details(tmp_path):
-    engine = FakeEngine(executions=[None, _rejection("p2")])
+    engine = FakeEngine(executions=[None, rejection("p2")])
     with pytest.raises(CliRuntimeError) as excinfo:
         _batch(tmp_path, [_order("buy", "TSLA"), _order("sell", "AAPL")], engine)
 
@@ -169,7 +141,7 @@ def test_batch_aggregates_partial_failures_across_orders(tmp_path):
 
 def test_batch_dry_run_is_full_pipeline_rehearsal(tmp_path):
     engine = FakeEngine()
-    exit_code, data = _batch(tmp_path, [_order("buy", "TSLA")], engine, _ctx(dry_run=True))
+    exit_code, data = _batch(tmp_path, [_order("buy", "TSLA")], engine, cli_ctx(dry_run=True))
 
     assert engine.calls_to("propose_order")[0]["dry_run"] is True
     assert engine.calls_to("execute_order")[0]["dry_run"] is True
@@ -179,13 +151,13 @@ def test_batch_dry_run_is_full_pipeline_rehearsal(tmp_path):
 
 
 def test_batch_dry_run_banner_prints_once_in_text_mode(tmp_path, capsys):
-    _batch(tmp_path, [_order("buy", "TSLA")], FakeEngine(), _ctx(dry_run=True, output_format="text"))
+    _batch(tmp_path, [_order("buy", "TSLA")], FakeEngine(), cli_ctx(dry_run=True, output_format="text"))
     assert capsys.readouterr().out.count(BANNER) == 1
 
 
 def test_batch_surfaces_account_discovery_skips(tmp_path):
     detail = "Fennel: spec is account_scoped but session yielded no real account_ids"
-    engine = FakeEngine(proposals=[_discovery_skip("Fennel", detail), None])
+    engine = FakeEngine(proposals=[discovery_proposal("Fennel"), None])
     exit_code, data = _batch(tmp_path, [_order("buy", "TSLA"), _order("sell", "AAPL")], engine)
 
     assert exit_code == ExitCode.SUCCESS
@@ -200,8 +172,8 @@ def test_batch_surfaces_account_discovery_skips(tmp_path):
 
 
 def test_batch_discovery_skip_reaches_stdout_in_text_mode(tmp_path, capsys):
-    engine = FakeEngine(proposals=[_discovery_skip("Fennel", "Fennel: no real account_ids")])
-    _batch(tmp_path, [_order("buy", "TSLA")], engine, _ctx(output_format="text"))
+    engine = FakeEngine(proposals=[discovery_proposal("Fennel")])
+    _batch(tmp_path, [_order("buy", "TSLA")], engine, cli_ctx(output_format="text"))
 
     out = capsys.readouterr().out
     assert "[discovery] ⚠ Fennel skipped" in out

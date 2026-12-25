@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.engine import ExecutionEngine
 from rsa_domain.recap import (
     AutomationRecapStore,
     parse_chat_recap,
 )
-from harness import make_core, rows, rsa_router
+from harness import rows, rsa_over
 
 
 SAMPLE_RECAP = """ -Stocks Back and Latest-
@@ -158,13 +158,7 @@ def test_record_recap_deduplicates_on_replay(tmp_path: Path):
 
 @pytest.fixture
 def router(tmp_path: Path) -> ExecutionEngine:
-    core = make_core(tmp_path)
-    return rsa_router(
-        broker_servers={},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(tmp_path / "automation.sqlite3"),
-    )
+    return rsa_over(tmp_path, tmp_path / "automation.sqlite3")
 
 
 def test_router_recap_ingest_returns_structured_summary(router: ExecutionEngine):

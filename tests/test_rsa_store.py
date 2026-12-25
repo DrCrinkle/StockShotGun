@@ -223,7 +223,3 @@ class RsaStoreRecordTradeTests(unittest.TestCase):
         self.assertEqual(store.list_trades(), [])
         self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM rsa_positions").fetchone()[0], 0)
         store.close()
-
-
-if __name__ == "__main__":
-    unittest.main()

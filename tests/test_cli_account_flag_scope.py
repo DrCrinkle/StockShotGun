@@ -1,10 +1,7 @@
 """`--account` must be refused by every command that does not honor it.
 
-`_add_shared_cli_args` used to declare `--account` on the shared parent, so all
-eleven subparsers inherited it and only `buy`/`sell` ever read it. `batch`
-(`--from-file`) and `automate` are real-money paths: they accepted an account
-scope and placed estate-wide anyway. Final review I4 — accepted-and-dropped is
-the failure mode this branch exists to remove, not one to ship.
+`batch` (`--from-file`) and `automate` place real orders: an account scope they
+accepted and dropped would place estate-wide.
 
 Two mechanisms, because there are two ways the flag can arrive:
   * AFTER a subcommand -> only buy/sell declare it, so argparse rejects it.
@@ -12,8 +9,8 @@ Two mechanisms, because there are two ways the flag can arrive:
     or the TUI) -> the root parser accepts it so `reject_unhonored_account`
     can refuse it BY NAME. Left undeclared at the root, argparse swallows the
     value as the `action` positional and reports an invalid-choice error that
-    never mentions --account. The guard runs from both `main` (the TUI never
-    reaches `run_cli`) and `run_cli`.
+    never mentions --account. `main` runs the guard before choosing between the
+    TUI and `run_cli`.
 """
 
 from __future__ import annotations
@@ -95,8 +92,7 @@ def test_omitting_account_leaves_it_unset(parser, action):
 
 
 def test_account_with_no_action_at_all_is_refused(parser):
-    """The TUI path. `main` reaches it without going through `run_cli`, so the
-    guard has to run in both places."""
+    """The TUI path, which never goes through `run_cli`."""
     args = parser.parse_args(["--account", "Fennel:X"])
     with pytest.raises(CliRuntimeError) as excinfo:
         main.reject_unhonored_account(args)

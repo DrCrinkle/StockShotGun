@@ -223,11 +223,16 @@ class WebullProfileLoadingTest(unittest.TestCase):
             "os.environ", _clean_env(WEBULL_PROFILES=_TWO_PROFILES), clear=True
         ):
             profiles = webull.load_profiles()
-            first, _ = webull._sign("/openapi/account/list", profile=profiles[0])
-            second, _ = webull._sign("/openapi/account/list", profile=profiles[1])
+            swapped = {**profiles[0], "app_secret": profiles[1]["app_secret"]}
+            with mock.patch.object(webull, "_nonce", lambda: "n"), mock.patch.object(
+                webull, "datetime", _FixedClock
+            ):
+                first, _ = webull._sign("/openapi/account/list", profile=profiles[0])
+                second, _ = webull._sign("/openapi/account/list", profile=profiles[1])
+                other, _ = webull._sign("/openapi/account/list", profile=swapped)
         self.assertEqual(first["x-app-key"], "us.k1")
         self.assertEqual(second["x-app-key"], "us.k2")
-        self.assertNotEqual(first["x-signature"], second["x-signature"])
+        self.assertNotEqual(first["x-signature"], other["x-signature"])
 
 
 class _FakeResponse:
@@ -313,13 +318,7 @@ class WebullTokenRefreshTest(unittest.IsolatedAsyncioTestCase):
         return token, saved
 
     async def test_successful_refresh_replaces_the_token(self):
-        new = {
-            "token": "new-token",
-            "status": "NORMAL",
-            "expires": int(
-                (datetime.now(timezone.utc) + timedelta(days=15)).timestamp() * 1000
-            ),
-        }
+        new = {**self._token(15), "token": "new-token"}
         token, saved = await self._ensure_with(self._token(1), new)
         self.assertEqual(token, "new-token")
         self.assertEqual(saved.get("token"), "new-token")
@@ -444,18 +443,12 @@ class WebullTokenRefreshTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stored["token"], "fresh-token")
 
     async def test_refresh_error_body_passes_on_only_the_error_code(self):
-        class _Resp:
-            status_code = 417
-            text = '{"error_code":"TOKEN_NOT_EXIST","message":"Sorry, token not exist."}'
-
-            def json(self):
-                return json.loads(self.text)
-
-        async def fake_request(*a, **k):
-            return _Resp()
+        response = _FakeResponse(
+            417, {"error_code": "TOKEN_NOT_EXIST", "message": "Sorry, token not exist."}
+        )
 
         profile = {"name": "default", "app_key": "k", "app_secret": "s"}
-        with mock.patch.object(webull, "_request", side_effect=fake_request):
+        with mock.patch.object(webull, "_request", return_value=response):
             result = await webull._refresh_token(profile, "old-token")
         self.assertEqual(result, {"error_code": "TOKEN_NOT_EXIST"})
 
@@ -465,20 +458,15 @@ class WebullTokenRefreshTest(unittest.IsolatedAsyncioTestCase):
         what the operator must do, and nothing retries it."""
         calls = []
 
-        class _Resp:
-            status_code = 417
-            text = (
-                '{"error_code":"VERIFY_FAILURE_EXCEED_LIMIT","message":"Your '
-                'verification have failed 5 times in total, please stop your '
-                'program and retry login."}'
-            )
-
-            def json(self):
-                return json.loads(self.text)
+        response = _FakeResponse(417, {
+            "error_code": "VERIFY_FAILURE_EXCEED_LIMIT",
+            "message": "Your verification have failed 5 times in total, please stop your "
+            "program and retry login.",
+        })
 
         async def fake_request(*a, **k):
             calls.append(a[1])
-            return _Resp()
+            return response
 
         profile = {"name": "default", "app_key": "k", "app_secret": "s"}
         with (
@@ -541,13 +529,7 @@ class WebullTokenRefreshTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved.get("status"), "NORMAL")
 
     async def test_expired_token_is_still_renewed_when_refresh_works(self):
-        new = {
-            "token": "new-token",
-            "status": "NORMAL",
-            "expires": int(
-                (datetime.now(timezone.utc) + timedelta(days=15)).timestamp() * 1000
-            ),
-        }
+        new = {**self._token(15), "token": "new-token"}
         token, saved = await self._ensure_with(self._token(-1), new)
         self.assertEqual(token, "new-token")
         self.assertEqual(saved.get("token"), "new-token")
@@ -645,10 +627,6 @@ class WebullMultiProfileFanoutTest(unittest.IsolatedAsyncioTestCase):
 
         # Same account id under two logins must not collapse into one key.
         self.assertEqual(sorted(holdings), ["main:A1", "second:A1"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 def test_health_probe_without_credentials_is_not_ready(monkeypatch):

@@ -19,19 +19,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.common import Brokerage
+from cli.common import Brokerage, _no_sessions
 from cli.trade import run_trade
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
-from execution.engine import AccountTargetError
+from execution.engine import (
+    AccountTargetError,
+    ExecutionEngine,
+    PermissiveAccountStatusProvider,
+    UnknownAccountError,
+)
+from execution.in_process import InProcessBroker
 from execution.ports import ExecutionResult
-from harness import make_core
-
-
-def _ctx(**over):
-    base = dict(output_format="json", mock_brokers=False, dry_run=False)
-    base.update(over)
-    return SimpleNamespace(**base)
+from harness import cli_ctx, engine_over, fake_broker, make_core
 
 
 def _args(**over):
@@ -40,24 +40,18 @@ def _args(**over):
     return SimpleNamespace(**base)
 
 
-def _brokerage(engine: FakeEngine, initialized: list | None = None) -> Brokerage:
-    async def init_sessions(brokers):
-        if initialized is not None:
-            initialized.append(list(brokers))
-
-    return Brokerage(engine=engine, init_sessions=init_sessions)
+def _brokerage(engine) -> Brokerage:
+    return Brokerage(engine=engine, init_sessions=_no_sessions)
 
 
-def _trade(args, context, engine: FakeEngine):
+def _trade(args, context, engine):
     return asyncio.run(run_trade(args, parser=None, context=context, brokerage=_brokerage(engine)))
 
 
-# --------------------------------------------------------------------------
-# Mock path — locks the _mock_batch_results envelope exactly.
-# --------------------------------------------------------------------------
+# Mock path.
 def test_mock_buy_envelope_is_pinned():
     args = _args(quantity=10, ticker="TSLA", broker=["Public", "Robinhood"])
-    exit_code, data = asyncio.run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
+    exit_code, data = asyncio.run(run_trade(args, parser=None, context=cli_ctx(mock_brokers=True)))
 
     # A mock run is the real order run against the mock engine, as a
     # rehearsal: the same envelope as a dry run, with `mock: True`.
@@ -94,7 +88,7 @@ def test_mock_buy_envelope_is_pinned():
 
 def test_mock_sell_with_limit_price_is_pinned():
     args = _args(action="sell", quantity=5, ticker="AAPL", price=175.5, broker=["Public"])
-    exit_code, data = asyncio.run(run_trade(args, parser=None, context=_ctx(mock_brokers=True)))
+    exit_code, data = asyncio.run(run_trade(args, parser=None, context=cli_ctx(mock_brokers=True)))
 
     assert exit_code == ExitCode.SUCCESS
     assert data["order"] == {
@@ -109,13 +103,11 @@ def test_mock_sell_with_limit_price_is_pinned():
     ]
 
 
-# --------------------------------------------------------------------------
 # Live and dry-run envelopes.
-# --------------------------------------------------------------------------
 def test_live_buy_envelope_is_pinned():
     engine = FakeEngine()
     exit_code, data = _trade(
-        _args(broker=["Public", "Robinhood"], split_ratio="1:10"), _ctx(), engine
+        _args(broker=["Public", "Robinhood"], split_ratio="1:10"), cli_ctx(), engine
     )
 
     assert exit_code == ExitCode.SUCCESS
@@ -150,7 +142,7 @@ def test_live_buy_envelope_is_pinned():
 
 def test_dry_run_is_full_pipeline_rehearsal():
     engine = FakeEngine()
-    exit_code, data = _trade(_args(broker=["Public", "Robinhood"]), _ctx(dry_run=True), engine)
+    exit_code, data = _trade(_args(broker=["Public", "Robinhood"]), cli_ctx(dry_run=True), engine)
 
     proposes = engine.calls_to("propose_order")
     executes = engine.calls_to("execute_order")
@@ -173,7 +165,7 @@ def test_a_placed_buy_is_written_to_the_ledger_named_by_db_path(tmp_path):
 
     db = str(tmp_path / "run.sqlite3")
     engine = FakeEngine(holdings={"Public": {"acct-1": [{"symbol": "XYZ", "quantity": 1}]}})
-    _, data = _trade(_args(broker=["Public"], split_ratio="1:10", db_path=db), _ctx(), engine)
+    _, data = _trade(_args(broker=["Public"], split_ratio="1:10", db_path=db), cli_ctx(), engine)
 
     trade = RsaService(db).trade(1)
     assert trade is not None
@@ -183,14 +175,14 @@ def test_a_placed_buy_is_written_to_the_ledger_named_by_db_path(tmp_path):
 
 def test_a_lower_case_ticker_is_traded_upper_case():
     engine = FakeEngine()
-    _, data = _trade(_args(ticker=" xyz ", broker=["Public"]), _ctx(), engine)
+    _, data = _trade(_args(ticker=" xyz ", broker=["Public"]), cli_ctx(), engine)
 
     assert engine.calls_to("propose_order")[0]["ticker"] == "XYZ"
     assert data["order"]["ticker"] == "XYZ"
 
 
 def test_dry_run_banner_prints_once_in_text_mode(capsys):
-    _trade(_args(broker=["Public"]), _ctx(dry_run=True, output_format="text"), FakeEngine())
+    _trade(_args(broker=["Public"]), cli_ctx(dry_run=True, output_format="text"), FakeEngine())
 
     out = capsys.readouterr().out
     assert out.count("DRY RUN — full pipeline rehearsal, no orders placed") == 1
@@ -205,7 +197,7 @@ def test_sessions_are_initialized_for_the_selected_brokers_before_any_engine_cal
         initialized.append((list(brokers), list(engine.call_order)))
 
     brokerage = Brokerage(engine=engine, init_sessions=init_sessions)
-    asyncio.run(run_trade(_args(broker=["Public", "Robinhood"]), None, _ctx(), brokerage))
+    asyncio.run(run_trade(_args(broker=["Public", "Robinhood"]), None, cli_ctx(), brokerage))
 
     assert initialized == [(["Public", "Robinhood"], [])]
 
@@ -222,7 +214,7 @@ def test_account_scoped_fan_out_renders_per_leg():
             }
         ]
     )
-    exit_code, data = _trade(_args(ticker="TSLA", broker=["Public", "Robinhood"]), _ctx(), engine)
+    exit_code, data = _trade(_args(ticker="TSLA", broker=["Public", "Robinhood"]), cli_ctx(), engine)
 
     assert exit_code == ExitCode.SUCCESS
     assert data["results"]["successful"] == 3
@@ -232,9 +224,7 @@ def test_account_scoped_fan_out_renders_per_leg():
     ]
 
 
-# --------------------------------------------------------------------------
 # Execute-time rejection — must NOT read as success.
-# --------------------------------------------------------------------------
 def test_execute_rejection_is_not_success():
     engine = FakeEngine(
         executions=[
@@ -244,19 +234,17 @@ def test_execute_rejection_is_not_success():
         ]
     )
     with pytest.raises(CliRuntimeError) as excinfo:
-        _trade(_args(broker=["Public", "Robinhood"]), _ctx(), engine)
+        _trade(_args(broker=["Public", "Robinhood"]), cli_ctx(), engine)
 
     assert excinfo.value.exit_code == ExitCode.FULL_BROKER_FAILURE
 
 
-# --------------------------------------------------------------------------
 # Pre-flight exhaustion: dry-run and live agree on the exit code.
-# --------------------------------------------------------------------------
 def test_dry_run_no_ready_brokers_matches_live_exit_code():
     outcomes = {}
     for dry_run in (False, True):
         engine = FakeEngine(preflight_failures={"Public": "nope"})
-        exit_code, data = _trade(_args(broker=["Public"]), _ctx(dry_run=dry_run), engine)
+        exit_code, data = _trade(_args(broker=["Public"]), cli_ctx(dry_run=dry_run), engine)
         assert engine.calls_to("propose_order") == []
         assert data["results"]["successful"] == 0
         assert data["validation_skipped"] == [{"broker": "Public", "reason": "nope"}]
@@ -269,7 +257,7 @@ def test_a_broker_failing_preflight_is_dropped_before_propose_and_reported():
     engine = FakeEngine(preflight_failures={"Robinhood": "Insufficient shares (0 available)"})
     _, data = _trade(
         _args(action="sell", quantity=5, ticker="ABC", price=1.0, broker=["Public", "Robinhood"]),
-        _ctx(),
+        cli_ctx(),
         engine,
     )
 
@@ -282,9 +270,7 @@ def test_a_broker_failing_preflight_is_dropped_before_propose_and_reported():
     assert "Robinhood" in data["results"]["statuses"][0]["skipped"]
 
 
-# --------------------------------------------------------------------------
-# --account (account-scoped-brokers plan, rulings R11 and R23).
-# --------------------------------------------------------------------------
+# --account selection (specs/account-scoped-brokers.md).
 def test_account_target_error_is_invalid_args_not_internal_error():
     engine = FakeEngine(
         proposals=[
@@ -295,7 +281,7 @@ def test_account_target_error_is_invalid_args_not_internal_error():
         ]
     )
     with pytest.raises(CliRuntimeError) as excinfo:
-        _trade(_args(broker=["Public"], account=["Public:nope"]), _ctx(dry_run=True), engine)
+        _trade(_args(broker=["Public"], account=["Public:nope"]), cli_ctx(dry_run=True), engine)
 
     # The selector reached the engine; nothing was minted or executed.
     assert engine.calls_to("propose_order")[0]["accounts"] == {"Public": ["nope"]}
@@ -306,7 +292,7 @@ def test_account_target_error_is_invalid_args_not_internal_error():
 
 def test_account_without_broker_targets_only_the_named_broker():
     engine = FakeEngine()
-    _trade(_args(ticker="KAPA", account=["Fennel:acct0001"]), _ctx(dry_run=True), engine)
+    _trade(_args(ticker="KAPA", account=["Fennel:acct0001"]), cli_ctx(dry_run=True), engine)
 
     propose = engine.calls_to("propose_order")
     assert len(propose) == 1
@@ -318,10 +304,6 @@ def test_an_account_at_a_broker_that_fails_preflight_does_not_refuse_the_order(t
     """`--account Robinhood:R1` with Robinhood dropped at pre-flight: the
     selection goes with it, so Public is still bought and Robinhood is
     reported skipped (it was refused as INVALID_ARGS, nothing placed)."""
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-    from execution.in_process import InProcessBroker
-    from harness import fake_broker
-
     placed = []
 
     async def trade(side, qty, ticker, price, account_id=None):
@@ -353,16 +335,10 @@ def test_an_account_at_a_broker_that_fails_preflight_does_not_refuse_the_order(t
         validators={"Robinhood": refuses},
     )
 
-    async def init_sessions(brokers):
-        return None
-
-    code, data = asyncio.run(
-        run_trade(
-            _args(ticker="KAPA", price=1, broker=["Robinhood","Public"], account=["Robinhood:R1"]),
-            None,
-            _ctx(),
-            Brokerage(engine=engine, init_sessions=init_sessions),
-        )
+    code, data = _trade(
+        _args(ticker="KAPA", price=1, broker=["Robinhood", "Public"], account=["Robinhood:R1"]),
+        cli_ctx(),
+        engine,
     )
 
     assert code == ExitCode.SUCCESS
@@ -374,9 +350,6 @@ def test_the_flow_still_refuses_a_selection_naming_a_broker_outside_the_order(tm
     """Only a broker dropped at pre-flight loses its selection. One the order
     never had is a mistake, refused before anything is minted, and not as an
     account the broker stopped listing."""
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider, UnknownAccountError
-    from execution.in_process import InProcessBroker
-    from harness import fake_broker
     from orders.submission import Order, OrderRefused, propose_orders
 
     async def trade(side, qty, ticker, price):
@@ -385,16 +358,8 @@ def test_the_flow_still_refuses_a_selection_naming_a_broker_outside_the_order(tm
     async def holdings(ticker=None):
         return {}
 
-    async def init_sessions(brokers):
-        return None
-
-    core = make_core(tmp_path)
     public = fake_broker("Public", trade_fn=trade, holdings_fn=holdings)
-    engine = ExecutionEngine(
-        broker_servers={"Public": InProcessBroker(public, core=core)},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
+    engine = engine_over(tmp_path, public)
     order = Order(
         action="buy", quantity=1, ticker="KAPA", price=None, brokers=("Public",),
         accounts={"Robinhood": ["R1"]},
@@ -402,7 +367,7 @@ def test_the_flow_still_refuses_a_selection_naming_a_broker_outside_the_order(tm
     with pytest.raises(OrderRefused) as refused:
         asyncio.run(
             propose_orders(
-                [order], engine=engine, init_sessions=init_sessions, dry_run=True,
+                [order], engine=engine, init_sessions=_no_sessions, dry_run=True,
                 emit=lambda line: None,
             )
         )
@@ -418,7 +383,7 @@ def test_account_naming_a_broker_outside_broker_flag_is_rejected():
     with pytest.raises(CliRuntimeError) as excinfo:
         _trade(
             _args(ticker="KAPA", broker=["Public"], account=["Fennel:acct0001"]),
-            _ctx(dry_run=True),
+            cli_ctx(dry_run=True),
             engine,
         )
 
@@ -427,9 +392,7 @@ def test_account_naming_a_broker_outside_broker_flag_is_rejected():
     assert engine.calls == []
 
 
-# --------------------------------------------------------------------------
-# Account-discovery skips (final review R22): the operator has to SEE them.
-# --------------------------------------------------------------------------
+# Account-discovery skips: the operator has to SEE them.
 def test_discovery_skip_is_surfaced_in_the_envelope():
     engine = FakeEngine(
         proposals=[
@@ -449,7 +412,7 @@ def test_discovery_skip_is_surfaced_in_the_envelope():
             }
         ]
     )
-    _, data = _trade(_args(ticker="KAPA", broker=["Public", "Robinhood"]), _ctx(), engine)
+    _, data = _trade(_args(ticker="KAPA", broker=["Public", "Robinhood"]), cli_ctx(), engine)
 
     assert data["results"]["successful"] == 1
     assert data["discovery_skipped"] == [
@@ -463,7 +426,6 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
     """An order that placed nothing anywhere must never exit 0. With every
     broker dropped at account discovery nothing is proposed, the same as
     every broker failing pre-flight: exit 3, with each broker's reason."""
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
     from execution.in_process import AccountDiscoveryError
 
     class _NoAccounts:
@@ -478,17 +440,7 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
         provider=PermissiveAccountStatusProvider(),
     )
 
-    async def init_sessions(brokers):
-        return None
-
-    exit_code, data = asyncio.run(
-        run_trade(
-            _args(ticker="KAPA", broker=["Public", "Robinhood"]),
-            None,
-            _ctx(),
-            Brokerage(engine=engine, init_sessions=init_sessions),
-        )
-    )
+    exit_code, data = _trade(_args(ticker="KAPA", broker=["Public", "Robinhood"]), cli_ctx(), engine)
 
     assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
     assert data["results"]["successful"] == 0
@@ -499,10 +451,6 @@ def test_every_broker_skipped_at_discovery_is_not_success(tmp_path):
 
 
 def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason(tmp_path):
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-    from execution.in_process import InProcessBroker
-    from harness import fake_broker
-
     async def trade(side, qty, ticker, price, account_id=None):
         raise AssertionError("nothing may be placed")
 
@@ -512,7 +460,6 @@ def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason
     async def accounts():
         raise RuntimeError("token refresh in flight")
 
-    core = make_core(tmp_path)
     robinhood = fake_broker(
         "Robinhood",
         trade_fn=trade,
@@ -520,23 +467,9 @@ def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason
         list_accounts_fn=accounts,
         account_scoped=True,
     )
-    engine = ExecutionEngine(
-        broker_servers={"Robinhood": InProcessBroker(robinhood, core=core)},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
+    engine = engine_over(tmp_path, robinhood)
 
-    async def init_sessions(brokers):
-        return None
-
-    exit_code, data = asyncio.run(
-        run_trade(
-            _args(action="sell", ticker="KAPA", broker=["Robinhood"]),
-            None,
-            _ctx(),
-            Brokerage(engine=engine, init_sessions=init_sessions),
-        )
-    )
+    exit_code, data = _trade(_args(action="sell", ticker="KAPA", broker=["Robinhood"]), cli_ctx(), engine)
 
     assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
     assert data["discovery_skipped"] == [
@@ -545,9 +478,7 @@ def test_a_sell_whose_only_broker_fails_discovery_exits_non_zero_with_the_reason
     assert any("[discovery]" in line and "token refresh" in line for line in data["messages"])
 
 
-# --------------------------------------------------------------------------
 # A broker whose module failed to load (real engine, fake brokers).
-# --------------------------------------------------------------------------
 _UNLOADABLE = "ModuleNotFoundError: No module named 'public_sdk'"
 
 
@@ -557,9 +488,7 @@ def _estate_with_unloadable(tmp_path, unloadable, placed, *, scoped=()):
     when named in `scoped`) except `unloadable`, which failed to load.
     Every placement is appended to `placed` as (broker, account)."""
     from brokers import registry
-    from execution.engine import ExecutionEngine
     from execution.in_process import BrokerUnavailable
-    from harness import fake_broker
 
     def broker(name):
         async def trade(side, qty, ticker, price, account_id=None):
@@ -583,26 +512,17 @@ def _estate_with_unloadable(tmp_path, unloadable, placed, *, scoped=()):
         name: BrokerUnavailable(name, _UNLOADABLE) if name == unloadable else broker(name)
         for name in registry.enabled_names()
     }
-    from execution.engine import PermissiveAccountStatusProvider
     return ExecutionEngine.from_brokers(loaded, core=make_core(tmp_path), provider=PermissiveAccountStatusProvider())
 
 
-async def _no_sessions(brokers):
-    return None
-
-
 def test_a_default_buy_places_everywhere_but_a_broker_that_failed_to_load(tmp_path):
-    """With no `--broker` the order goes to every enabled broker. One whose
-    module failed to load was missing from the engine, so propose refused the
-    whole order as an unknown broker and nothing placed anywhere. It is now
-    skipped, with its load failure, and the rest place."""
+    """With no `--broker` the order goes to every enabled broker; one whose
+    module failed to load is skipped with its load failure, and the rest place."""
     from brokers import registry
 
     placed: list = []
     engine = _estate_with_unloadable(tmp_path, "Public", placed)
-    code, data = asyncio.run(
-        run_trade(_args(ticker="KAPA", price=1), None, _ctx(), Brokerage(engine=engine, init_sessions=_no_sessions))
-    )
+    code, data = _trade(_args(ticker="KAPA", price=1), cli_ctx(), engine)
 
     others = [name for name in registry.enabled_names() if name != "Public"]
     assert code == ExitCode.SUCCESS
@@ -627,13 +547,10 @@ def test_an_account_selection_at_a_broker_that_failed_to_load_is_skipped_not_ref
     selection and the order goes on at the others."""
     placed: list = []
     engine = _estate_with_unloadable(tmp_path, "Robinhood", placed, scoped=("Fennel",))
-    code, data = asyncio.run(
-        run_trade(
-            _args(ticker="KAPA", price=1, broker=["Robinhood","Fennel"], account=["Robinhood:R1", "Fennel:A2"]),
-            None,
-            _ctx(),
-            Brokerage(engine=engine, init_sessions=_no_sessions),
-        )
+    code, data = _trade(
+        _args(ticker="KAPA", price=1, broker=["Robinhood", "Fennel"], account=["Robinhood:R1", "Fennel:A2"]),
+        cli_ctx(),
+        engine,
     )
 
     assert code == ExitCode.SUCCESS

@@ -1,21 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from pathlib import Path
 from typing import Any
-
-import pytest
 
 from execution.in_process import ResolvedBroker
 from agentic._base import build_fastmcp_server
+from agentic._subprocess import _extract_dict
+from execution.engine import PermissiveAccountStatusProvider
 from enforcement import (
     BrokerAccount,
     EnforcementCore,
     OrderIntent,
     OrderSide,
 )
-from harness import fake_broker, make_core
+from harness import fake_broker
 
 EXPECTED_TOOLS = {
     "place_at_broker",
@@ -34,23 +32,14 @@ def _fake_spec() -> ResolvedBroker:
     async def fake_holdings(ticker: str | None = None) -> Any:
         return {ticker or "ALL": 0.0}
 
-    # account_scoped=True: the place_at_broker round-trip below places
-    # a leg at the real account id "acc1" — simulating an account-scoped
-    # broker (like Fennel post-ADR-0006-completion), so `fake_trade` accepts
-    # the `account_id` keyword `place_at_broker` passes when the flag is set.
-    # The account-blind dispatch guard (final-review C1) is covered in
-    # tests/agentic_tests/test_broker_mcp_server.py.
+    # account_scoped: the round-trip below places a leg at the real account id
+    # "acc1", so place_at_broker passes fake_trade the `account_id` keyword.
     return fake_broker(
         "FakeBroker",
         trade_fn=fake_trade,
         holdings_fn=fake_holdings,
         account_scoped=True,
     )
-
-
-@pytest.fixture
-def core(tmp_path: Path) -> EnforcementCore:
-    return make_core(tmp_path)
 
 
 def test_fastmcp_server_registers_canonical_tools(core: EnforcementCore):
@@ -86,17 +75,7 @@ def test_place_at_broker_tool_round_trips_through_fastmcp(core: EnforcementCore)
         dry_run=False,
     )
 
-    class FakeProvider:
-        def get_settled_cash(self, b, a):
-            return 10_000.0
-
-        def get_day_trades_in_window(self, b, a):
-            return 0
-
-        def get_observed_qty(self, b, a, t):
-            return 0.0
-
-    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, PermissiveAccountStatusProvider(), ref_price=5.0)
 
     result = asyncio.run(
         app.call_tool(
@@ -112,25 +91,7 @@ def test_place_at_broker_tool_round_trips_through_fastmcp(core: EnforcementCore)
             },
         )
     )
-    # FastMCP call_tool returns a tuple of (content_blocks, structured?) depending
-    # on version — we accept either by hunting for the dict result.
-    payload: dict[str, Any] | None = None
-    for item in (result if isinstance(result, tuple) else (result,)):
-        if isinstance(item, dict) and "ok" in item:
-            payload = item
-            break
-        if isinstance(item, list):
-            for block in item:
-                text = getattr(block, "text", None)
-                if isinstance(text, str):
-                    try:
-                        decoded = json.loads(text)
-                        if isinstance(decoded, dict) and "ok" in decoded:
-                            payload = decoded
-                            break
-                    except json.JSONDecodeError:
-                        continue
-    assert payload is not None, f"could not locate result dict in {result!r}"
+    payload = _extract_dict(result)
     assert payload["ok"] is True
     assert payload["broker"] == spec.name
     assert payload["dry_run"] is False
@@ -141,13 +102,4 @@ def test_health_check_tool_returns_metadata(core: EnforcementCore):
     spec = _fake_spec()
     app = build_fastmcp_server(spec, core=core)
     result = asyncio.run(app.call_tool("health_check", {}))
-    # The tool returns a dict; FastMCP wraps it — find the dict.
-    for item in (result if isinstance(result, tuple) else (result,)):
-        if isinstance(item, dict) and item.get("broker") == spec.name:
-            return
-        if isinstance(item, list):
-            for block in item:
-                text = getattr(block, "text", None)
-                if isinstance(text, str) and spec.name in text:
-                    return
-    raise AssertionError(f"health_check result missing broker name: {result!r}")
+    assert _extract_dict(result)["broker"] == spec.name

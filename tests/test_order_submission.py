@@ -81,9 +81,7 @@ def _discovery_skip(broker="Fennel"):
     }
 
 
-# --------------------------------------------------------------------------
 # The fake keeps the real engine's signatures.
-# --------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "method",
     [
@@ -104,9 +102,7 @@ def test_fake_engine_methods_take_the_real_engines_parameters(method):
     assert shape(getattr(FakeEngine, method)) == shape(getattr(ExecutionEngine, method))
 
 
-# --------------------------------------------------------------------------
 # Order of operations.
-# --------------------------------------------------------------------------
 def test_a_refusal_withdraws_the_proposals_made_before_it():
     """Left standing, they hold the budget a resubmit of the same orders needs."""
     engine = FakeEngine(proposals=[None, GateError("no limit price")])
@@ -213,9 +209,7 @@ def test_dry_run_is_announced_once_and_bound_end_to_end():
     assert submission.dry_run is True
 
 
-# --------------------------------------------------------------------------
 # Execute-time rejection: one policy, chosen by the surface.
-# --------------------------------------------------------------------------
 def test_stop_on_rejection_leaves_later_orders_unexecuted():
     engine = FakeEngine(executions=[_rejection()])
     submission = _submit([_order("TSLA"), _order("AAPL")], engine, stop=True)
@@ -243,9 +237,7 @@ def test_continue_on_rejection_executes_the_orders_after_it():
     assert any("rejected by enforcement gate" in m for m in messages)
 
 
-# --------------------------------------------------------------------------
 # Progress lines.
-# --------------------------------------------------------------------------
 def test_a_failing_progress_sink_never_aborts_the_run():
     engine = FakeEngine(
         proposals=[_discovery_skip(), None], preflight_failures={"Robinhood": "no shares"}
@@ -320,9 +312,7 @@ def test_gate_account_skips_are_not_discovery_skips():
     assert not any("[discovery]" in m for m in messages)
 
 
-# --------------------------------------------------------------------------
 # One flow: no surface talks to the engine's order methods itself.
-# --------------------------------------------------------------------------
 def test_only_the_submission_flow_proposes_or_executes_orders():
     surfaces = [
         ROOT / "src" / "main.py",

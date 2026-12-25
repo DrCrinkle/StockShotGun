@@ -1,9 +1,7 @@
 """RSA ledger capture for every placed buy (`orders.submission.record_buy`).
 
-The ledger used to be written only by the MCP router, then by buy/sell and
-batch; automate and TUI buys never reached it, so the sweep could not see
-the play. The submission flow now writes it for every surface, into the
-run's own store. These tests write a real ledger in a temp database.
+The sweep cannot see a play that is not in the ledger. These tests write a
+real ledger in a temp database.
 """
 
 import asyncio

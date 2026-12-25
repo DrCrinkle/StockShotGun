@@ -1,8 +1,7 @@
 """`scripts/backfill_rsa_ledger.py` rebuilds ledger rows from the audit log.
 
-It called `RsaService(engine.store_path)` and `engine.record_rsa_trade`, both
-long gone, so it crashed on any date that had legs. These run its core on a
-tiny audit log and a temp store, never building the real engine.
+These run its core on a tiny audit log and a temp store, never building the real
+engine.
 """
 
 from __future__ import annotations

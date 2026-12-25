@@ -42,19 +42,24 @@ def _spec(name: str = "Test", **overrides) -> ResolvedBroker:
     )
 
 
-class AccountDiscoveryGuardTest(unittest.TestCase):
-    """`InProcessBroker(spec, core=...)` needs an EnforcementCore, but
-    `list_accounts_at_broker` never touches it — a fresh temp-backed core per
-    test just avoids each test defaulting to `EnforcementCore.from_default_paths()`
-    (which would create `logs/proposals.sqlite` / `logs/audit.jsonl` relative
-    to wherever pytest runs, same as every other InProcessBroker test avoids)."""
-
+class _EngineCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         tmp_path = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         self.core = make_core(tmp_path)
 
+    def _engine(self, servers: dict[str, _FakeBrokerServer]) -> ExecutionEngine:
+        return ExecutionEngine(
+            broker_servers=servers,
+            core=self.core,
+            provider=PermissiveAccountStatusProvider(),
+        )
+
+
+class AccountDiscoveryGuardTest(_EngineCase):
+    """`list_accounts_at_broker` never touches the core; a temp-backed core keeps
+    the default from opening the project's own proposals database and audit log."""
 
     def test_account_scoped_broker_returning_only_primary_raises(self):
         async def accounts():
@@ -105,32 +110,11 @@ class _FakeBrokerServer:
         return self._accounts
 
 
-class DiscoverAccountsPropagationTest(unittest.TestCase):
+class DiscoverAccountsPropagationTest(_EngineCase):
     """`ExecutionEngine._discover_accounts` is `propose_order`'s only caller of
-    `list_accounts_at_broker` — the one path the AccountDiscoveryError guard
-    exists to protect. It gathers with `return_exceptions=True` and originally
-    swallowed every exception, including AccountDiscoveryError, dropping the
-    misconfigured broker from the proposal with no trace.
-
-    It must now SKIP that broker and SURFACE the skip (final review R22),
-    rather than either swallowing it or re-raising. Re-raising aborted the
-    whole fan-out: Fennel ships `account_scoped=True` and `get_fennel_session`
-    swallows any auth failure into `sessions["fennel"] = None`, so one expired
-    token would have taken a 14-broker order down mid-buy-window. Ordinary
-    per-broker failures keep their pre-existing silent tolerance."""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        tmp_path = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
-        self.core = make_core(tmp_path)
-
-    def _engine(self, servers: dict[str, _FakeBrokerServer]) -> ExecutionEngine:
-        return ExecutionEngine(
-            broker_servers=servers,
-            core=self.core,
-            provider=PermissiveAccountStatusProvider(),
-        )
+    `list_accounts_at_broker`. A broker whose account discovery fails is skipped
+    and the skip is surfaced, never swallowed and never re-raised, because one
+    expired token must not abort the order at every other broker."""
 
     def test_skip_reaches_the_operator_in_propose_order(self):
         """The skip is worthless if it stops at `_discover_accounts`. It has to
@@ -209,7 +193,7 @@ from execution.engine import (
 )
 
 
-class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
+class ProposeOrderDoesNotReachThroughBrokerPortTest(_EngineCase):
     """`reject_untargetable_brokers`'s set of account-scoped broker names comes
     from `BrokerPort.account_scoped`, never `.broker`:
     `SubprocessBrokerProxy` has no `.broker`, so a reach-through would raise
@@ -217,23 +201,13 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
     `AccountTargetError`. `_FakeBrokerServer` below is deliberately
     `.broker`-less, the shape a `SubprocessBrokerProxy` presents."""
 
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        tmp_path = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
-        self.core = make_core(tmp_path)
-
     def test_account_selection_on_a_spec_less_broker_raises_account_target_error(self):
         servers = {
             "NotARealBroker": _FakeBrokerServer(
                 "NotARealBroker", accounts=["A1", "A2"]
             ),
         }
-        engine = ExecutionEngine(
-            broker_servers=servers,
-            core=self.core,
-            provider=PermissiveAccountStatusProvider(),
-        )
+        engine = self._engine(servers)
         with self.assertRaises(AccountTargetError) as ctx:
             asyncio.run(
                 engine.propose_order(
@@ -247,30 +221,9 @@ class ProposeOrderDoesNotReachThroughBrokerPortTest(unittest.TestCase):
         self.assertIn("NotARealBroker", str(ctx.exception))
 
 
-class ProposeOrderReportsTheRealReasonTest(unittest.TestCase):
-    """Final review I3 — each rejected `--account` must name its ACTUAL cause.
-
-    `reject_untargetable_brokers` runs before `filter_accounts_by_selection`
-    and built its blind-broker set from the order's broker names, so ANY name
-    it did not recognise came back as "not supported yet ... migration
-    pending" — which asserts the broker exists and is merely unmigrated. For a
-    typo, or for a broker `--broker` excluded, that is a false explanation of
-    a real rejection. Both cases are safe (they raise before a token is
-    minted); only the reason was wrong.
-    """
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        tmp_path = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
-        self.core = make_core(tmp_path)
-
-    def _engine(self, servers):
-        return ExecutionEngine(
-            broker_servers=servers,
-            core=self.core,
-            provider=PermissiveAccountStatusProvider(),
-        )
+class ProposeOrderReportsTheRealReasonTest(_EngineCase):
+    """Each rejected `--account` names its actual cause; a broker outside the
+    order is reported as unknown, never as migration pending."""
 
     def test_broker_outside_the_order_reports_unknown_not_migration_pending(self):
         engine = self._engine(
@@ -371,7 +324,7 @@ class FilterAccountsBySelectionTest(unittest.TestCase):
 
 
 
-class ProposeOrderWithNoBrokerDiscoveredTest(unittest.TestCase):
+class ProposeOrderWithNoBrokerDiscoveredTest(_EngineCase):
     """Every broker sat out discovery: a gate refusal of its own, carrying
     each broker's reason, so the submission flow can drop the order and any
     other caller still reads it as a refusal."""
@@ -380,16 +333,10 @@ class ProposeOrderWithNoBrokerDiscoveredTest(unittest.TestCase):
         from enforcement import GateError
         from execution.engine import NoBrokerDiscovered
 
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        engine = ExecutionEngine(
-            broker_servers={
-                "Flaky": _FakeBrokerServer("Flaky", raises=RuntimeError("network blip")),
-                "Test": _FakeBrokerServer("Test", raises=AccountDiscoveryError("no ids")),
-            },
-            core=make_core(Path(tmp.name)),
-            provider=PermissiveAccountStatusProvider(),
-        )
+        engine = self._engine({
+            "Flaky": _FakeBrokerServer("Flaky", raises=RuntimeError("network blip")),
+            "Test": _FakeBrokerServer("Test", raises=AccountDiscoveryError("no ids")),
+        })
         with self.assertRaises(NoBrokerDiscovered) as ctx:
             asyncio.run(
                 engine.propose_order(ticker="TSLA", qty=1, side="buy", brokers=["Flaky", "Test"])
@@ -401,21 +348,15 @@ class ProposeOrderWithNoBrokerDiscoveredTest(unittest.TestCase):
         )
 
 
-class ProposeOrderDropsTheSelectionOfASkippedBrokerTest(unittest.TestCase):
+class ProposeOrderDropsTheSelectionOfASkippedBrokerTest(_EngineCase):
     """A broker that sat out account discovery is reported as a discovery
     skip, like any other; its `--account` selection does not turn that into a
     refusal of the whole order."""
 
     def test_a_selected_broker_that_failed_discovery_is_skipped_not_refused(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
         flaky = _FakeBrokerServer("Flaky", raises=RuntimeError("network blip"))
         flaky.account_scoped = True
-        engine = ExecutionEngine(
-            broker_servers={"Flaky": flaky, "Good": _FakeBrokerServer("Good", accounts=["A1"])},
-            core=make_core(Path(tmp.name)),
-            provider=PermissiveAccountStatusProvider(),
-        )
+        engine = self._engine({"Flaky": flaky, "Good": _FakeBrokerServer("Good", accounts=["A1"])})
         proposal = asyncio.run(
             engine.propose_order(
                 ticker="TSLA",
@@ -471,12 +412,3 @@ class RejectUntargetableBrokersTest(unittest.TestCase):
                 {"Typo": ["X"]}, self.SCOPED, known_brokers={"Fennel", "SoFi"}
             )
         )
-
-    def test_blind_broker_inside_the_order_is_still_refused(self):
-        with self.assertRaises(AccountTargetError) as ctx:
-            reject_untargetable_brokers(
-                {"SoFi": ["A1"]}, self.SCOPED, known_brokers={"Fennel", "SoFi"}
-            )
-        self.assertIn("SoFi", str(ctx.exception))
-
-

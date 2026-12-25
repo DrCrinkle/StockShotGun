@@ -2,8 +2,12 @@
 
 import asyncio
 from decimal import Decimal
+from types import SimpleNamespace
 
-from brokers import tastytrade
+from brokers import registry, tastytrade
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.in_process import resolve_broker
+from harness import make_core
 
 
 class _FakeEquity:
@@ -35,8 +39,6 @@ def test_fractional_float_quantity_keeps_its_decimal_digits(monkeypatch):
 
 
 def test_one_proposed_account_means_one_sdk_order(monkeypatch):
-    from types import SimpleNamespace
-
     _built_quantity(monkeypatch, 1)
     sent = []
 
@@ -53,25 +55,27 @@ def test_one_proposed_account_means_one_sdk_order(monkeypatch):
     assert sent == [('B', Decimal('-5'), False)]
 
 
-def test_filled_without_detail_is_a_confirmed_placement_requiring_review(tmp_path, monkeypatch, broker_sessions):
-    from types import SimpleNamespace
-    from brokers import registry
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-    from execution.in_process import resolve_broker
-    from harness import make_core
-
+def _engine(tmp_path, monkeypatch, broker_sessions, place):
+    """An engine over TastyTrade's one account, "A", which orders through `place`."""
     _built_quantity(monkeypatch, 1)
-    async def place(*args, **kwargs):
-        return SimpleNamespace(order=SimpleNamespace(status=SimpleNamespace(value='Filled'), legs=[]))
+
     async def fetch(client, account_number):
         return SimpleNamespace(account_number=account_number, place_order=place)
+
     monkeypatch.setattr(tastytrade.Account, 'get', fetch)
-    monkeypatch.setenv('SSG_MAX_FILL_DEVIATION_PCT', '2')
     broker_sessions['TastyTrade'] = {'client_session': object(), 'account_ids': ['A']}
     spec = registry.get('TastyTrade')
     assert spec is not None
-    engine = ExecutionEngine.from_brokers({'TastyTrade': resolve_broker(spec)}, core=make_core(tmp_path),
-                                          provider=PermissiveAccountStatusProvider())
+    return ExecutionEngine.from_brokers({'TastyTrade': resolve_broker(spec)}, core=make_core(tmp_path),
+                                        provider=PermissiveAccountStatusProvider())
+
+
+def test_filled_without_detail_is_a_confirmed_placement_requiring_review(tmp_path, monkeypatch, broker_sessions):
+    async def place(*args, **kwargs):
+        return SimpleNamespace(order=SimpleNamespace(status=SimpleNamespace(value='Filled'), legs=[]))
+
+    monkeypatch.setenv('SSG_MAX_FILL_DEVIATION_PCT', '2')
+    engine = _engine(tmp_path, monkeypatch, broker_sessions, place)
     proposal = asyncio.run(engine.propose_order(ticker='XYZ', qty=1, side='buy', price=5, dry_run=False))
     result = asyncio.run(engine.execute_order(proposal_id=proposal['proposal_id'], dry_run=False))
     assert result.legs[0].ok
@@ -80,28 +84,14 @@ def test_filled_without_detail_is_a_confirmed_placement_requiring_review(tmp_pat
 
 
 def test_immediate_fill_is_linked_to_leg_without_guessing_quote(tmp_path, monkeypatch, broker_sessions):
-    from types import SimpleNamespace
-    from brokers import registry
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-    from execution.in_process import resolve_broker
-    from harness import make_core
-
-    _built_quantity(monkeypatch, 1)
     async def place(*args, **kwargs):
         fill = SimpleNamespace(fill_id='confirmed', quantity=1, fill_price=4.75)
         return SimpleNamespace(order=SimpleNamespace(status=SimpleNamespace(value='Filled'),
                                                      legs=[SimpleNamespace(fills=[fill])]))
 
-    async def fetch(client, account_number):
-        return SimpleNamespace(account_number=account_number, place_order=place)
-
-    monkeypatch.setattr(tastytrade.Account, 'get', fetch)
     monkeypatch.setenv('SSG_MAX_FILL_DEVIATION_PCT', '2')
-    broker_sessions['TastyTrade'] = {'client_session': object(), 'account_ids': ['A']}
-    spec = registry.get('TastyTrade')
-    assert spec is not None
-    engine = ExecutionEngine.from_brokers({'TastyTrade': resolve_broker(spec)}, core=make_core(tmp_path),
-                                          provider=PermissiveAccountStatusProvider())
+    engine = _engine(tmp_path, monkeypatch, broker_sessions, place)
+
     async def run():
         plan = await engine.propose_order(ticker='XYZ', qty=1, side='buy', price=5, dry_run=False)
         return await engine.execute_order(proposal_id=plan['proposal_id'], dry_run=False)
@@ -115,28 +105,12 @@ def test_immediate_fill_is_linked_to_leg_without_guessing_quote(tmp_path, monkey
 
 
 def test_unrecordable_fill_leaves_the_order_placed_and_halts(tmp_path, monkeypatch, broker_sessions):
-    from types import SimpleNamespace
-    from brokers import registry
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-    from execution.in_process import resolve_broker
-    from harness import make_core
-
-    _built_quantity(monkeypatch, 1)
-
     async def place(*args, **kwargs):
         fill = SimpleNamespace(fill_id='confirmed', quantity=1, fill_price=0)
         return SimpleNamespace(order=SimpleNamespace(status=SimpleNamespace(value='Filled'),
                                                      legs=[SimpleNamespace(fills=[fill])]))
 
-    async def fetch(client, account_number):
-        return SimpleNamespace(account_number=account_number, place_order=place)
-
-    monkeypatch.setattr(tastytrade.Account, 'get', fetch)
-    broker_sessions['TastyTrade'] = {'client_session': object(), 'account_ids': ['A']}
-    spec = registry.get('TastyTrade')
-    assert spec is not None
-    engine = ExecutionEngine.from_brokers({'TastyTrade': resolve_broker(spec)}, core=make_core(tmp_path),
-                                          provider=PermissiveAccountStatusProvider())
+    engine = _engine(tmp_path, monkeypatch, broker_sessions, place)
 
     async def run():
         plan = await engine.propose_order(ticker='XYZ', qty=1, side='buy', price=5, dry_run=False)

@@ -246,9 +246,7 @@ def test_dry_run_with_every_broker_failing_preflight_executes_nothing(router):
 
 @pytest.mark.parametrize("command", ["propose", "dry-run"])
 def test_an_order_every_broker_sat_out_at_discovery_is_reported_alike(tmp_path: Path, command):
-    """The seventh audit's probe: `dry-run` built its own nothing-proposed
-    payload and dropped why (no `reason`, no `discovery_skipped`). Both
-    commands now say it the one way."""
+    """`propose` and `dry-run` both report `reason` and `discovery_skipped`."""
     async def trade(side, qty, ticker, price):
         raise AssertionError("nothing may be placed")
 
@@ -333,7 +331,7 @@ def test_static_no_direct_broker_sdk_calls_in_cli():
     """
     cli_path = Path(__file__).resolve().parents[2] / "src" / "agentic" / "cli.py"
     source = cli_path.read_text(encoding="utf-8")
-    # Strip docstring + comments so example phrasing doesn't trigger
+    # Drop comment lines so example phrasing doesn't trigger
     source_lines = [
         ln for ln in source.splitlines()
         if not ln.lstrip().startswith("#")

@@ -13,12 +13,8 @@ from tui.broker_auth import authenticate_broker, log_in_and_authenticate
 
 
 class FidelityAuthTest(unittest.TestCase):
-    """Fidelity must never be auto-logged-in.
-
-    Its login answers an MFA challenge no headless browser can satisfy, and a
-    silent fall-through surfaces as an empty holdings list, which the post-split
-    sweep reads as a state to act on.
-    """
+    """The button only probes the saved Fidelity session and never starts the
+    headless push login, which belongs to a real holdings read."""
 
     def test_live_session_reports_ready(self):
         with mock.patch(

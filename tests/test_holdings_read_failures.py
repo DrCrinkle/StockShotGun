@@ -17,23 +17,14 @@ import requests
 
 from brokers import chase, fennel, firstrade, public, robinhood, schwab, sofi, tradier, webull
 from brokers.base import APICache
-
-
-class _Response:
-    def __init__(self, status_code: int, payload: Any = None, text: str = "") -> None:
-        self.status_code = status_code
-        self._payload = payload
-        self.text = text or str(payload)
-
-    def json(self) -> Any:
-        return self._payload
+from harness import FakeResponse
 
 
 def test_tradier_raises_when_one_account_cannot_be_read(monkeypatch):
     async def fake_get(url, headers=None, params=None):
         if "/accounts/A2/" in url:
-            return _Response(500, text="upstream down")
-        return _Response(200, {"positions": "null"})
+            return FakeResponse(500, text="upstream down")
+        return FakeResponse(200, {"positions": "null"})
 
     monkeypatch.setattr(tradier.http_client, "get", fake_get)
     session = {"token": "t", "account_ids": ["A1", "A2"]}
@@ -45,7 +36,7 @@ def test_tradier_account_with_no_positions_reads_as_empty(monkeypatch):
     """Tradier reports an empty account as {"positions": "null"}."""
 
     async def fake_get(url, headers=None, params=None):
-        return _Response(200, {"positions": "null"})
+        return FakeResponse(200, {"positions": "null"})
 
     monkeypatch.setattr(tradier.http_client, "get", fake_get)
     holdings = asyncio.run(tradier.tradierGetHoldings({"token": "t", "account_ids": ["A1"]}))
@@ -55,10 +46,10 @@ def test_tradier_account_with_no_positions_reads_as_empty(monkeypatch):
 def test_schwab_raises_when_one_account_cannot_be_read():
     client = SimpleNamespace(
         Account=SimpleNamespace(Fields=SimpleNamespace(POSITIONS="positions")),
-        get_account_numbers=lambda: _Response(
+        get_account_numbers=lambda: FakeResponse(
             200, [{"accountNumber": "111", "hashValue": "h1"}]
         ),
-        get_account=lambda account_hash, fields=None: _Response(503, text="busy"),
+        get_account=lambda account_hash, fields=None: FakeResponse(503, text="busy"),
     )
     with pytest.raises(RuntimeError, match="111"):
         asyncio.run(schwab.schwabGetHoldings(client))
@@ -66,7 +57,7 @@ def test_schwab_raises_when_one_account_cannot_be_read():
 
 def test_fennel_raises_when_one_account_cannot_be_read(monkeypatch):
     async def fake_post(url, headers=None, json=None, timeout=None):
-        return _Response(500, text="nope")
+        return FakeResponse(500, text="nope")
 
     monkeypatch.setattr(fennel.http_client, "post", fake_post)
     with pytest.raises(RuntimeError, match="acct-A"):
@@ -77,7 +68,7 @@ def test_fennel_raises_when_one_account_cannot_be_read(monkeypatch):
 
 def test_public_raises_when_an_account_401s_and_no_fresh_token_is_had(monkeypatch):
     async def fake_get(url, headers=None):
-        return _Response(401, text="expired")
+        return FakeResponse(401, text="expired")
 
     async def cached(session):
         return "cached"
@@ -95,7 +86,7 @@ def test_public_raises_when_an_account_401s_and_no_fresh_token_is_had(monkeypatc
 
 def test_webull_raises_when_one_account_cannot_be_read(monkeypatch):
     async def fake_request(method, uri, **kwargs):
-        return _Response(500, text="nope")
+        return FakeResponse(500, text="nope")
 
     monkeypatch.setattr(webull, "_request", fake_request)
     session = {
@@ -107,7 +98,7 @@ def test_webull_raises_when_one_account_cannot_be_read(monkeypatch):
 
 def test_webull_raises_when_one_login_failed_to_initialize(monkeypatch):
     async def fake_request(method, uri, **kwargs):
-        return _Response(200, [{"symbol": "TSLA", "quantity": "1"}])
+        return FakeResponse(200, [{"symbol": "TSLA", "quantity": "1"}])
 
     monkeypatch.setattr(webull, "_request", fake_request)
     session = {
@@ -264,8 +255,8 @@ def test_firstrade_raises_on_an_error_reply_to_the_positions_read(monkeypatch):
 def test_sofi_raises_when_one_account_cannot_be_read(monkeypatch):
     def fake_get(url, impersonate=None, headers=None, cookies=None):
         if url.endswith("/v1/json/accounts"):
-            return _Response(200, [{"id": "1", "apexAccountId": "S1"}])
-        return _Response(500)
+            return FakeResponse(200, [{"id": "1", "apexAccountId": "S1"}])
+        return FakeResponse(500)
 
     monkeypatch.setattr(sofi.curl_requests, "get", fake_get)
     session = {"_cached_cookies": {"SOFI_SESSION": "x"}}

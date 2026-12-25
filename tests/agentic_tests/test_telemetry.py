@@ -14,13 +14,13 @@ from typing import Any, Iterator
 
 import pytest
 
-from execution.in_process import ResolvedBroker, InProcessBroker
+from execution.in_process import ResolvedBroker
 from execution.telemetry import configure_telemetry_log, reset_telemetry_log
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.engine import ExecutionEngine
 from enforcement import (
     EnforcementCore,
 )
-from harness import fake_broker, make_core
+from harness import engine_on, fake_broker
 
 
 def _fake_spec(name: str) -> ResolvedBroker:
@@ -42,19 +42,9 @@ def telemetry_dir(tmp_path: Path) -> Iterator[Path]:
 
 
 @pytest.fixture
-def core(tmp_path: Path) -> EnforcementCore:
-    return make_core(tmp_path)
-
-
-@pytest.fixture
 def router(core: EnforcementCore) -> ExecutionEngine:
     specs = [_fake_spec("FakeA"), _fake_spec("FakeB")]
-    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    return ExecutionEngine(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
+    return engine_on(core, *specs)
 
 
 def _read_log(d: Path) -> list[dict[str, Any]]:

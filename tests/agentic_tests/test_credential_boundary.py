@@ -5,24 +5,21 @@ Two layers of defense:
   1. **Static scan** of `src/agentic/` source: forbidden patterns include
      SDK credential field names (`password`, `_secret`, `oauth_token`,
      `refresh_token`, `cookies`, `session_cookie`) anywhere in tool source.
-     Legitimate token-like fields in our domain (`confirmation_token`,
-     `leg_token`, `proposal_id`, `intent_hash`, `idempotency_key`,
-     `prev_hash`, `this_hash`) are allowlisted.
   2. **Runtime fuzz** of every router + per-broker MCP tool with fake SPECs
      that return responses containing credential-shaped string keys. The
      assertions confirm the agentic layer never PROPAGATES the credential
      keys into MCP-tool responses (the broker layer might internally hold
      them, but they MUST NOT escape).
 
-The raw-SQL check (ISC-19) is a static scan asserting `agentic/` source has
-no `executescript(` / `execute(` / `cursor(` calls except via imports from
-`enforcement.*` / `rsa_store` / `sweep_persistence` — the documented
-persistence primitives.
+The raw-SQL check (ISC-19) is a static scan of `agentic/` source for
+`execute` with a string literal, `executescript`, `executemany` and
+`sqlite3` calls; persistence belongs to `enforcement` and `rsa_domain`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -31,12 +28,12 @@ import pytest
 
 from execution.in_process import ResolvedBroker, InProcessBroker
 from agentic._base import build_fastmcp_server
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.engine import ExecutionEngine
 from agentic.router._server import build_router_fastmcp_server
 from enforcement import (
     EnforcementCore,
 )
-from harness import fake_broker, make_core
+from harness import engine_on, fake_broker
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENTIC_DIR = ROOT / "src" / "agentic"
@@ -56,29 +53,6 @@ FORBIDDEN_CREDENTIAL_STEMS = (
     "mfa_code",
     "otp_code",
 )
-
-# Allowlist: legitimate token-shaped names in our domain. These appear in
-# code naturally and are NOT credential leaks.
-LEGITIMATE_TOKEN_NAMES = {
-    "confirmation_token",
-    "leg_token",
-    "proposal_id",
-    "intent_hash",
-    "idempotency_key",
-    "prev_hash",
-    "this_hash",
-    "audit_chain_broken",
-    "tokeninvalid",
-    "tokenexpired",
-    "tokenalreadyused",
-    "leg_tokens",
-    "ttl_seconds",
-    "valid_until_ts",
-    "token_already_used",  # gate-error reason code
-    "token_invalid",
-    "token_expired",
-    "live_order_requires_confirmation",
-}
 
 
 def _python_sources() -> list[Path]:
@@ -111,16 +85,14 @@ def test_static_no_credential_field_names_in_agentic_source():
         for stem in FORBIDDEN_CREDENTIAL_STEMS:
             for m in re.finditer(rf"\b\w*{re.escape(stem)}\w*\b", text, re.IGNORECASE):
                 hit = m.group(0)
-                if hit.lower() in LEGITIMATE_TOKEN_NAMES:
-                    continue
                 line = text[: m.start()].count("\n") + 1
                 hits.append((src_path.relative_to(ROOT), f"line {line}", hit))
     assert hits == [], f"credential field names leaked into agentic source: {hits}"
 
 
 def test_static_no_raw_sql_in_agentic_source():
-    """ISC-19 static layer: agentic/ does not run raw SQL. Persistence goes
-    through enforcement / rsa_store / sweep_persistence imports only.
+    """ISC-19 static layer: agentic/ does not run raw SQL. Persistence belongs
+    to enforcement and rsa_domain.
     """
     forbidden_patterns = [
         r"\.execute\s*\(\s*['\"]",  # .execute('SELECT ...) or .execute("CREATE ...
@@ -140,10 +112,7 @@ def test_static_no_raw_sql_in_agentic_source():
         for pat in forbidden_patterns:
             for m in re.finditer(pat, stripped):
                 hits.append((src_path.relative_to(ROOT), pat, m.group(0)[:60]))
-    assert hits == [], (
-        f"agentic/ must not run raw SQL — go through enforcement/* "
-        f"or rsa_store/sweep_persistence: {hits}"
-    )
+    assert hits == [], f"agentic/ must not run raw SQL; go through enforcement or rsa_domain: {hits}"
 
 
 def _credential_leaking_spec(name: str) -> ResolvedBroker:
@@ -173,29 +142,15 @@ def _credential_leaking_spec(name: str) -> ResolvedBroker:
     return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
 
 
-def _serialize(obj: Any) -> str:
-    """Best-effort flatten an arbitrary response into a single string for
-    credential-stem scanning. We accept dataclasses, dicts, lists, primitives.
-    """
-    import json
-    from dataclasses import asdict, is_dataclass
-
-    if is_dataclass(obj) and not isinstance(obj, type):
-        return json.dumps(asdict(obj), default=str)
-    if isinstance(obj, (dict, list, tuple)):
-        return json.dumps(obj, default=str)
-    return str(obj)
-
-
 def _assert_no_credentials(payload: Any) -> None:
-    blob = _serialize(payload).lower()
+    blob = json.dumps(payload, default=str).lower()
     leaked = [stem for stem in FORBIDDEN_CREDENTIAL_STEMS if stem in blob]
     assert not leaked, f"credential stems leaked: {leaked} in payload {blob[:200]}"
 
 
 @pytest.fixture
-def core(tmp_path: Path) -> EnforcementCore:
-    return make_core(tmp_path)
+def leaky_router(core: EnforcementCore) -> ExecutionEngine:
+    return engine_on(core, _credential_leaking_spec("Leaky"))
 
 
 def test_runtime_broker_health_check_does_not_leak(core: EnforcementCore):
@@ -204,30 +159,16 @@ def test_runtime_broker_health_check_does_not_leak(core: EnforcementCore):
     _assert_no_credentials(health)
 
 
-def test_runtime_broker_holdings_does_not_leak_into_router(core: EnforcementCore):
-    """Even when the broker SDK returns credential-shaped fields in its
-    holdings response, the router's `get_holdings` MCP tool must not echo
-    them. Today the router DOES embed the raw holdings dict — this test
-    documents that as a gap to fix at the router-tool boundary."""
-    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
-    router = ExecutionEngine(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
-    out = asyncio.run(router.get_holdings(ticker="TSLA"))
+def test_runtime_broker_holdings_does_not_leak_into_router(leaky_router: ExecutionEngine):
+    """Credential-shaped fields in a broker's holdings payload are stripped
+    before `get_holdings` returns."""
+    out = asyncio.run(leaky_router.get_holdings(ticker="TSLA"))
     _assert_no_credentials(out)
 
 
-def test_runtime_router_propose_response_has_no_credentials(core: EnforcementCore):
-    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
-    router = ExecutionEngine(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
+def test_runtime_router_propose_response_has_no_credentials(leaky_router: ExecutionEngine):
     out = asyncio.run(
-        router.propose_order(
+        leaky_router.propose_order(
             ticker="TSLA",
             qty=1.0,
             side="buy",
@@ -239,15 +180,9 @@ def test_runtime_router_propose_response_has_no_credentials(core: EnforcementCor
     _assert_no_credentials(out)
 
 
-def test_runtime_router_execute_response_has_no_credentials(core: EnforcementCore):
-    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
-    router = ExecutionEngine(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
+def test_runtime_router_execute_response_has_no_credentials(leaky_router: ExecutionEngine):
     proposal = asyncio.run(
-        router.propose_order(
+        leaky_router.propose_order(
             ticker="TSLA",
             qty=1.0,
             side="buy",
@@ -257,23 +192,17 @@ def test_runtime_router_execute_response_has_no_credentials(core: EnforcementCor
         )
     )
     out = asyncio.run(
-        router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
+        leaky_router.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
     ).as_dict()
     _assert_no_credentials(out)
 
 
 def test_runtime_fastmcp_tools_registered_have_no_credentials_in_descriptions(
-    core: EnforcementCore,
+    core: EnforcementCore, leaky_router: ExecutionEngine
 ):
     """The FastMCP tool registry exposes tool name + inputSchema to MCP
     clients. Confirm none of those carry credential stems either."""
-    servers = {"Leaky": InProcessBroker(_credential_leaking_spec("Leaky"), core=core)}
-    router = ExecutionEngine(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
-    router_app = build_router_fastmcp_server(router)
+    router_app = build_router_fastmcp_server(leaky_router)
     broker_app = build_fastmcp_server(
         _credential_leaking_spec("Leaky"), core=core
     )

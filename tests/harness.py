@@ -9,19 +9,38 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from agentic.router.rsa_tools import RsaTools
 from enforcement import AuditLog, EnforcementCore, ProposalStore
 from enforcement.circuit_breaker import CircuitBreaker
-from execution.engine import ExecutionEngine
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
 from brokers.registry import BrokerSpec, HoldingsFn, TradeFn, ValidateFn
-from execution.in_process import ListAccountsFn, ResolvedBroker
+from execution.in_process import InProcessBroker, ListAccountsFn, ResolvedBroker
+from execution.ports import ExecutionResult
 from rsa_domain.ledger import RsaStore
+from rsa_domain.recap import AutomationRecapStore
 
 # `fake_broker` hands its functions over directly, so the spec's refs are
 # never resolved.
 _UNRESOLVED_REF = "harness:fake_broker"
+
+
+class FakeResponse:
+    """An HTTP reply: status, JSON payload and text."""
+
+    def __init__(self, status_code: int, payload: Any = None, text: str = "") -> None:
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text or str(payload)
+
+    def json(self) -> Any:
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
 
 
 def break_broker_modules(monkeypatch: Any, *names: str) -> None:
@@ -42,7 +61,6 @@ def make_core(
     directory: Path,
     *,
     threshold: int = 3,
-    cooldown_seconds: float = 10.0,
     proposal_ttl_seconds: float = 60.0,
 ) -> EnforcementCore:
     """An EnforcementCore whose proposal store and audit log live in
@@ -50,26 +68,33 @@ def make_core(
     return EnforcementCore(
         proposal_store=ProposalStore(directory / "proposals.sqlite"),
         audit=AuditLog(directory / "audit.jsonl"),
-        breaker=CircuitBreaker(threshold=threshold, cooldown_seconds=cooldown_seconds),
+        breaker=CircuitBreaker(threshold=threshold, cooldown_seconds=10.0),
         proposal_ttl_seconds=proposal_ttl_seconds,
     )
 
 
-def rsa_router(
-    *,
-    store_path: str | None = None,
-    signal_sources: Any = None,
-    edgar_fetcher: Any = None,
-    **engine_fields: Any,
-) -> RsaTools:
+def rsa_router(*, store_path: str, **engine_fields: Any) -> RsaTools:
     """The router's RSA tools over an `ExecutionEngine(**engine_fields)`; the
     engine itself is `.engine`."""
-    return RsaTools(
-        ExecutionEngine(**engine_fields),
-        **({"store_path": store_path} if store_path is not None else {}),
-        signal_sources=signal_sources,
-        edgar_fetcher=edgar_fetcher,
-    )
+    return RsaTools(ExecutionEngine(**engine_fields), store_path=store_path)
+
+
+def _engine_fields(core: EnforcementCore, brokers: tuple[ResolvedBroker, ...]) -> dict[str, Any]:
+    return {
+        "broker_servers": {b.name: InProcessBroker(b, core=core) for b in brokers},
+        "core": core,
+        "provider": PermissiveAccountStatusProvider(),
+    }
+
+
+def engine_on(core: EnforcementCore, *brokers: ResolvedBroker) -> ExecutionEngine:
+    """An engine over `brokers` that shares `core`, with ample account state."""
+    return ExecutionEngine(**_engine_fields(core, brokers))
+
+
+def rsa_over(directory: Path, db_path: str | Path, *brokers: ResolvedBroker) -> RsaTools:
+    """`rsa_router` over `brokers`, its core in `directory` and its ledger at `db_path`."""
+    return rsa_router(store_path=str(db_path), **_engine_fields(make_core(directory), brokers))
 
 
 def fake_broker(
@@ -79,10 +104,7 @@ def fake_broker(
     holdings_fn: HoldingsFn,
     validate_fn: ValidateFn | None = None,
     list_accounts_fn: ListAccountsFn | None = None,
-    requires_mfa: bool = False,
-    supports_fractional: bool = False,
     account_scoped: bool = False,
-    notes: str = "",
 ) -> ResolvedBroker:
     """A broker for `InProcessBroker` built from test doubles instead of the
     registry: the flags go on a registry `BrokerSpec` whose function refs are
@@ -96,10 +118,7 @@ def fake_broker(
         holdings=_UNRESOLVED_REF,
         session_getter=_UNRESOLVED_REF,
         rate_limit=1,
-        requires_mfa=requires_mfa,
-        supports_fractional=supports_fractional,
         account_scoped=account_scoped,
-        notes=notes,
     )
     return ResolvedBroker(
         spec=spec,
@@ -110,6 +129,19 @@ def fake_broker(
     )
 
 
+def logging_broker(name: str, trade_log: list[Any]) -> ResolvedBroker:
+    """A broker that appends each trade to `trade_log` and holds 100 shares."""
+
+    async def fake_trade(side: str, qty: float, ticker: str, price: float | None) -> Any:
+        trade_log.append((name, side, qty, ticker, price))
+        return True
+
+    async def fake_holdings(ticker: str | None = None) -> Any:
+        return {ticker or "ALL": 100.0}
+
+    return fake_broker(name, trade_fn=fake_trade, holdings_fn=fake_holdings)
+
+
 def seed_trade(
     store_path: str | Path,
     ticker: str,
@@ -117,7 +149,6 @@ def seed_trade(
     positions: list[tuple[str, str, int]],
     *,
     expected_split_date: str | None = None,
-    signal_id: int | None = None,
     now: datetime | None = None,
 ) -> tuple[int, list[int]]:
     """A ledger trade written the way production writes one
@@ -327,3 +358,63 @@ def holdings_spec(
         account_scoped=account_scoped,
         list_accounts_fn=accounts if account_scoped else None,
     )
+
+
+def cli_ctx(**over: Any) -> SimpleNamespace:
+    base = dict(output_format="json", mock_brokers=False, dry_run=False)
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+def rejection(pid: str) -> ExecutionResult:
+    return ExecutionResult.rejected(
+        pid, False, "proposal_not_found", f"no proposal with id {pid}"
+    )
+
+
+def discovery_proposal(broker: str = "Fennel") -> dict[str, Any]:
+    return {
+        "proposal_id": "p1",
+        "estimated_usd": 1.0,
+        "leg_count": 1,
+        "accounts_by_broker": {"Public": ["primary"]},
+        "skipped_brokers": [
+            {"broker": broker, "account_id": "", "reason": "account_discovery_failed",
+             "detail": f"{broker}: spec is account_scoped but session "
+             "yielded no real account_ids"}
+        ],
+    }
+
+
+def engine_over(directory: Path, broker: ResolvedBroker) -> ExecutionEngine:
+    return engine_on(make_core(directory), broker)
+
+
+def seed_buys(db: str, *tickers: str) -> None:
+    """Pending 1:10 buy signals, ids from 1 in order."""
+    store = AutomationRecapStore(db)
+    for ticker in tickers:
+        store.conn.execute(
+            "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
+            " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (ticker, None, "1:10", 1, "", f"k-{ticker}", "pending",
+             datetime.now().isoformat()),
+        )
+    store.conn.commit()
+    store.close()
+
+
+def seed_sell(db: str, ticker: str, brokers_json: str = '["Public"]') -> None:
+    store = AutomationRecapStore(db)
+    store.conn.execute(
+        "INSERT INTO pending_sell_triggers(ticker, reason, brokers_json, source_hash,"
+        " status, created_at) VALUES (?,?,?,?,?,?)",
+        (ticker, "new", brokers_json, f"h-{ticker}", "pending",
+         datetime.now().isoformat()),
+    )
+    store.conn.commit()
+    store.close()
+
+
+def statuses(db: str, table: str) -> dict[int, str]:
+    return {r["id"]: r["status"] for r in rows(db, f"SELECT id, status FROM {table} ORDER BY id")}

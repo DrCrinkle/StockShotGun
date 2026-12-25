@@ -39,11 +39,10 @@ def _isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_broker_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test may reach a live broker. Importing `settings` loads the real
-    `.env`, so every broker credential is blanked here; a blank value also
-    keeps a child process's own `.env` load from refilling it (dotenv never
-    overrides a variable that is already set). Tests that need a broker
-    configured set their own fake values after this runs."""
+    """No test may reach a live broker. `PYTHON_DOTENV_DISABLED` above stops
+    `.env` loading, and this blanks any credential exported in the shell.
+    Tests that need a broker configured set their own fake values after this
+    runs."""
     from brokers import registry
 
     for spec in registry.all_specs():
@@ -87,6 +86,13 @@ def _no_live_edgar(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(edgar, "fetch_split_filings", _blocked)
     monkeypatch.setattr(edgar, "resolve_cik", _blocked)
+
+
+@pytest.fixture
+def core(tmp_path: Path):
+    from harness import make_core
+
+    return make_core(tmp_path)
 
 
 @pytest.fixture

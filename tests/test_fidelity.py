@@ -122,20 +122,8 @@ class RecordingHttp:
 
     @staticmethod
     def body_of(call: tuple[str, str, dict]) -> dict:
-        """Pull the JSON body out of a recorded call, however it was passed.
-
-        ``placeOrder`` goes out as ``json=``; the positions replay goes out as
-        raw ``data=`` bytes so it stays byte-identical to what the page sent.
-        """
-        _, _, kwargs = call
-        if "json" in kwargs:
-            return kwargs["json"]
-        raw = kwargs.get("data")
-        if isinstance(raw, (bytes, bytearray)):
-            raw = raw.decode()
-        if isinstance(raw, str):
-            return json.loads(raw)
-        raise AssertionError(f"no JSON body on recorded call: {sorted(kwargs)}")
+        """The JSON body of a recorded ``placeOrder`` call."""
+        return call[2]["json"]
 
 
 class BrowserForbidden(Exception):
@@ -247,13 +235,7 @@ def seeded_session(tmp_path, broker_sessions):
     )
 
     state = fidelity.FidelitySession(cookies_path=cookies_path, ctx_path=ctx_path)
-    broker_sessions["Fidelity"] = {
-        "username": "fake-user",
-        "password": "fake-pass",
-        "session": state,
-        "cookies_path": str(cookies_path),
-        "ctx_path": str(ctx_path),
-    }
+    broker_sessions["Fidelity"] = {"session": state}
     return state
 
 
@@ -319,6 +301,13 @@ def _ok_positions(method, url, kwargs):
     """A handler that answers every positions read successfully."""
     if "positions" in url:
         return FakeResponse(200, POSITIONS_PAYLOAD)
+    return FakeResponse(200, {})
+
+
+def _dead_positions(method, url, kwargs):
+    """A handler that refuses every positions read."""
+    if "positions" in url:
+        return FakeResponse(403, {"error": "forbidden"})
     return FakeResponse(200, {})
 
 
@@ -446,12 +435,7 @@ class TestEscalationLadder:
     ):
         """The ladder terminates. No unbounded 403/harvest loop."""
 
-        def handler(method, url, kwargs):
-            if "positions" in url:
-                return FakeResponse(403, {"error": "forbidden"})
-            return FakeResponse(200, {})
-
-        http = fake_http(handler)
+        http = fake_http(_dead_positions)
 
         harvests: list[int] = []
 
@@ -479,12 +463,7 @@ class TestEscalationLadder:
         raise has to tell the operator what to run.
         """
 
-        def handler(method, url, kwargs):
-            if "positions" in url:
-                return FakeResponse(403, {"error": "forbidden"})
-            return FakeResponse(200, {})
-
-        fake_http(handler)
+        fake_http(_dead_positions)
 
         with pytest.raises(fidelity.FidelityAuthRequired) as excinfo:
             asyncio.run(registry.resolve_holdings("Fidelity")())
@@ -494,7 +473,7 @@ class TestEscalationLadder:
             f"an L2 raise must name `./stockshotgun fidelity-login`; the "
             f"operator cannot act on {message!r}"
         )
-        assert no_browser.constructed == 1, "L1 tried once, as designed"
+        assert no_browser.constructed == 1, "L1 tried once; no credentials, so no login attempt"
 
     def test_a_200_that_landed_on_the_login_bounce_escalates(
         self, fake_http, no_browser, seeded_session
@@ -521,12 +500,7 @@ class TestEscalationLadder:
     ):
         """Restated as the property that actually protects the sweep."""
 
-        def handler(method, url, kwargs):
-            if "positions" in url:
-                return FakeResponse(403, {})
-            return FakeResponse(200, {})
-
-        fake_http(handler)
+        fake_http(_dead_positions)
 
         with pytest.raises(fidelity.FidelityError):
             result = asyncio.run(registry.resolve_holdings("Fidelity")())
@@ -748,9 +722,7 @@ class TestConfNumDiscipline:
             if "placeOrder" in url:
                 attempts.append(url)
                 raise TimeoutError("connection reset after the request was sent")
-            if "positions" in url:
-                return FakeResponse(200, POSITIONS_PAYLOAD)
-            return FakeResponse(200, {})
+            return _trade_handler()(method, url, kwargs)
 
         fake_http(handler)
 
@@ -778,9 +750,7 @@ class TestConfNumDiscipline:
             if "placeOrder" in url:
                 sent.append(kwargs["json"]["orderDetails"])
                 raise TimeoutError("no response")
-            if "positions" in url:
-                return FakeResponse(200, POSITIONS_PAYLOAD)
-            return FakeResponse(200, {})
+            return _trade_handler()(method, url, kwargs)
 
         fake_http(handler)
 
@@ -803,9 +773,7 @@ class TestConfNumDiscipline:
             if "placeOrder" in url:
                 attempts.append(url)
                 return FakeResponse(400, {"error": "rejected"})
-            if "positions" in url:
-                return FakeResponse(200, POSITIONS_PAYLOAD)
-            return FakeResponse(200, {})
+            return _trade_handler()(method, url, kwargs)
 
         fake_http(handler)
 
@@ -1140,9 +1108,7 @@ def test_health_flags_a_saved_session_without_login_credentials(tmp_path, monkey
     )
 
 
-# ===========================================================================
 # L2: headless push login (FIDELITY_USER/FIDELITY_PASS + a tap in the app)
-# ===========================================================================
 
 LOGIN_FORM = {"url": fidelity.LOGIN_URL, "buttons": [{"idx": 0, "id": "dom-login-button", "text": "Log in"}], "text": "Log in"}
 PUSH_CHOICE = {
@@ -1196,7 +1162,7 @@ def push_login(monkeypatch):
     """Fake browser + scripted 2FA pages; returns a recorder to drive and inspect.
 
     ``script`` is the sequence of page snapshots the login sees after pressing
-    Log in; the last one repeats. Timeouts are shrunk and polling is instant.
+    Log in; the last one repeats. Polling is instant; timeouts keep their real values.
     """
     monkeypatch.setenv("FIDELITY_USER", "fake-user")
     monkeypatch.setenv("FIDELITY_PASS", "fake-pass")

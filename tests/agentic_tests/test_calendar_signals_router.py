@@ -14,36 +14,22 @@ from pathlib import Path
 
 import pytest
 
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.engine import ExecutionEngine
 from rsa_domain.recap import AutomationRecapStore
 from rsa_domain.service import SignalSource
 from rsa_domain.signals.nasdaq import CalendarSignal
-from harness import make_core, rsa_router
+from harness import rsa_over
 
 
 @pytest.fixture
 def engine(tmp_path: Path) -> ExecutionEngine:
-    core = make_core(tmp_path)
-    return rsa_router(
-        broker_servers={},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(tmp_path / "automation.sqlite3"),
-    )
+    return rsa_over(tmp_path, tmp_path / "automation.sqlite3")
 
 
 def _seed_signal(db_path: str) -> int:
     store = AutomationRecapStore(db_path)
     store.upsert_calendar_signals(
-        [
-            CalendarSignal(
-                ticker="ABCD",
-                ratio="1:25",
-                effective_date="2099-01-15",
-                company="",
-                raw={},
-            )
-        ],
+        [_cs("ABCD", ratio="1:25", effective_date="2099-01-15")],
         source="nasdaq_calendar",
         now=datetime(2026, 7, 1),
     )

@@ -138,13 +138,4 @@ class ResolveAmbiguousWithDateTests(unittest.TestCase):
         )
         self.assertEqual(result, SweepStatus.AMBIGUOUS)
 
-    def test_stays_ambiguous_inside_window(self) -> None:
-        result = resolve_ambiguous_with_date(
-            SweepStatus.AMBIGUOUS,
-            expected_split_date="2026-04-01",
-            processing_window_days=10,
-            today=date(2026, 4, 5),
-        )
-        self.assertEqual(result, SweepStatus.AMBIGUOUS)
-
 

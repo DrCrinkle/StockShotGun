@@ -1,7 +1,6 @@
 """Pre-flight broker validation on the ExecutionEngine.
 
-`validate_targets` (ADR 0006: preflight moves onto the engine) preserves the
-original `_validate_brokers` / `cli_bridge.preflight_validate` semantics:
+What `validate_targets` does with each broker (ADR 0006):
 
   - a broker with no validate fn passes through (validated)
   - validate fn returning (True, _)  -> validated
@@ -32,17 +31,17 @@ def engine(tmp_path: Path) -> ExecutionEngine:
     )
 
 
-def test_no_validate_fn_passes_through(engine: ExecutionEngine):
-    engine.validators = {}
-    validated, skipped = asyncio.run(
+def _validate(engine: ExecutionEngine, brokers: list[str], **kwargs):
+    return asyncio.run(
         engine.validate_targets(
-            selected_brokers=["Alpha", "Beta"],
-            action="buy",
-            quantity=1,
-            ticker="TSLA",
-            price=None,
+            selected_brokers=brokers, action="buy", quantity=1, ticker="TSLA", price=None, **kwargs
         )
     )
+
+
+def test_no_validate_fn_passes_through(engine: ExecutionEngine):
+    engine.validators = {}
+    validated, skipped = _validate(engine, ["Alpha", "Beta"])
     assert set(validated) == {"Alpha", "Beta"}
     assert skipped == []
 
@@ -59,19 +58,9 @@ def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
 
     engine.validators = {"Good": ok, "NoCreds": no_creds, "Bad": reject}
 
-    validated, skipped = asyncio.run(
-        engine.validate_targets(
-            selected_brokers=["Good", "NoCreds", "Bad"],
-            action="buy",
-            quantity=1,
-            ticker="TSLA",
-            price=None,
-        )
-    )
+    validated, skipped = _validate(engine, ["Good", "NoCreds", "Bad"])
     assert set(validated) == {"Good", "NoCreds"}
     assert skipped == [("Bad", "Insufficient shares (0 available)")]
-
-
 
 
 def test_timeout_is_skipped(engine: ExecutionEngine):
@@ -81,16 +70,7 @@ def test_timeout_is_skipped(engine: ExecutionEngine):
 
     engine.validators = {"Slow": slow}
 
-    validated, skipped = asyncio.run(
-        engine.validate_targets(
-            selected_brokers=["Slow"],
-            action="buy",
-            quantity=1,
-            ticker="TSLA",
-            price=None,
-            timeout=0.05,
-        )
-    )
+    validated, skipped = _validate(engine, ["Slow"], timeout=0.05)
     assert validated == []
     assert skipped == [("Slow", "Validation timed out")]
 
@@ -121,8 +101,7 @@ def test_validations_run_concurrently(engine: ExecutionEngine):
 
 
 def test_engine_resolves_each_brokers_validate_fn_itself(tmp_path: Path):
-    """Surfaces no longer hand the engine a validate map: the engine built
-    from the registry carries one validator per broker spec that has one."""
+    """The registry-built engine carries one validator per broker spec that has one."""
     from brokers import registry
 
     core = make_core(tmp_path)
@@ -150,15 +129,7 @@ def test_every_refusal_reason_is_normalized_by_the_engine(engine: ExecutionEngin
         raise RuntimeError(f"{long_line}\nsecond line")
 
     engine.validators = {"Ret": returns_raw, "Blank": returns_blank, "Raise": raises_raw}
-    _, skipped = asyncio.run(
-        engine.validate_targets(
-            selected_brokers=["Ret", "Blank", "Raise"],
-            action="buy",
-            quantity=1,
-            ticker="TSLA",
-            price=None,
-        )
-    )
+    _, skipped = _validate(engine, ["Ret", "Blank", "Raise"])
     assert skipped == [
         ("Ret", long_line[:PREFLIGHT_REASON_LIMIT]),
         ("Blank", "validation failed"),

@@ -9,27 +9,12 @@ import asyncio
 from typing import Any
 
 from brokers import public, sofi
-
-
-class _Response:
-    def __init__(self, status_code: int, payload: Any = None, text: str = "") -> None:
-        self.status_code = status_code
-        self._payload = payload
-        self.text = text
-
-    def json(self) -> Any:
-        return self._payload
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            raise RuntimeError(f"HTTP {self.status_code}")
-
-
+from harness import FakeResponse
 
 
 def test_sofi_forgets_cookies_it_refused_on_a_holdings_read(monkeypatch):
     def refused(url, impersonate=None, headers=None, cookies=None):
-        return _Response(401)
+        return FakeResponse(401)
 
     monkeypatch.setattr(sofi.curl_requests, "get", refused)
     session: dict[str, Any] = {"_cached_cookies": {"SOFI_SESSION": "dead"}}
@@ -45,10 +30,10 @@ def test_sofi_forgets_refused_cookies_and_never_resends_the_order(monkeypatch):
 
     def refused_post(url, impersonate=None, json=None, headers=None, cookies=None):
         posts.append(url)
-        return _Response(401, text="unauthorized")
+        return FakeResponse(401, text="unauthorized")
 
     def funded_accounts(url, impersonate=None, headers=None, cookies=None):
-        return _Response(200, [{"accountId": "S1", "accountBuyingPower": 1000}])
+        return FakeResponse(200, [{"accountId": "S1", "accountBuyingPower": 1000}])
 
     monkeypatch.setattr(sofi.curl_requests, "post", refused_post)
     monkeypatch.setattr(sofi.curl_requests, "get", funded_accounts)
@@ -74,7 +59,7 @@ def test_public_resends_a_refused_order_once_with_a_newly_minted_token(monkeypat
 
     async def post(url, headers=None, json=None):
         sent.append(headers["Authorization"])
-        return _Response(401 if len(sent) == 1 else 200, {})
+        return FakeResponse(401 if len(sent) == 1 else 200, {})
 
     monkeypatch.setattr(public, "_refresh_token_if_needed", cached)
     monkeypatch.setattr(public, "_generate_access_token", mint)
@@ -97,8 +82,8 @@ def test_public_login_recovers_from_a_refused_cached_token(monkeypatch):
     async def get(url, headers=None):
         seen.append(headers["Authorization"])
         if headers["Authorization"] == "Bearer cached-token":
-            return _Response(401)
-        return _Response(200, {"accounts": [{"accountId": "P1"}]})
+            return FakeResponse(401)
+        return FakeResponse(200, {"accounts": [{"accountId": "P1"}]})
 
     monkeypatch.setattr(public, "_load_cached_token", lambda: "cached-token")
     monkeypatch.setattr(public, "_generate_access_token", mint)

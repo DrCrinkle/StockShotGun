@@ -1,8 +1,4 @@
-"""The TUI's broker status line comes from what each order actually did.
-
-It used to set every broker to "queued" on submit and leave it there: the
-"authing"/"timed-out" states it waited on were never set by anything.
-"""
+"""The TUI's broker status line comes from what each order actually did."""
 
 from __future__ import annotations
 

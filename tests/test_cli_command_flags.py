@@ -1,10 +1,8 @@
 """A flag only some commands read is declared by those commands alone.
 
-`--recap-file`, `--today-mmdd`, `--default-qty`, `--split-ratio` and
-`--db-path` used to sit on a parent every subcommand inherited, so
-`holdings --recap-file x` parsed and was silently dropped. `--db-path` and
-`--split-ratio` also stay on the root parser, for the batch path
-(`--from-file` takes no subcommand).
+`holdings --recap-file x` must be refused, not parsed and silently dropped.
+`--db-path` and `--split-ratio` also stay on the root parser, for the batch
+path (`--from-file` takes no subcommand).
 """
 
 from __future__ import annotations
@@ -14,25 +12,14 @@ import pytest
 import main
 from cli_runtime import ExitCode
 
-# (flag, value, the commands that read it, with the positionals each needs)
-SCOPED: list[tuple[str, str, dict[str, list[str]]]] = [
-    ("--force-reconcile", "split-confirmed", {"buy": ["1", "KAPA", "5"]}),
-    ("--recap-file", "r.txt", {"automate": []}),
-    ("--today-mmdd", "08/28", {"automate": []}),
-    ("--default-qty", "2", {"automate": []}),
-    ("--split-ratio", "1:10", {"buy": ["1", "KAPA"], "sell": ["1", "KAPA"]}),
-    (
-        "--db-path",
-        "/tmp/s.sqlite3",
-        {
-            "buy": ["1", "KAPA"],
-            "sell": ["1", "KAPA"],
-            "automate": [],
-            "sweep": ["KAPA"],
-            "signals": ["list"],
-            "status": [],
-        },
-    ),
+# (flag, value, the commands that read it)
+SCOPED: list[tuple[str, str, set[str]]] = [
+    ("--force-reconcile", "split-confirmed", {"buy"}),
+    ("--recap-file", "r.txt", {"automate"}),
+    ("--today-mmdd", "08/28", {"automate"}),
+    ("--default-qty", "2", {"automate"}),
+    ("--split-ratio", "1:10", {"buy", "sell"}),
+    ("--db-path", "/tmp/s.sqlite3", {"buy", "sell", "automate", "sweep", "signals", "status"}),
 ]
 
 POSITIONALS = {
@@ -57,9 +44,9 @@ def test_the_table_names_every_command():
 @pytest.mark.parametrize(
     "flag,value,command,positionals",
     [
-        (flag, value, command, positionals)
+        (flag, value, command, POSITIONALS[command])
         for flag, value, readers in SCOPED
-        for command, positionals in readers.items()
+        for command in sorted(readers)
     ],
 )
 def test_a_command_that_reads_a_flag_accepts_it(flag, value, command, positionals):

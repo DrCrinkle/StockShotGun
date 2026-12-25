@@ -19,14 +19,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = REPO_ROOT / "plugin"
 SKILL_DIR = PLUGIN / "skills" / "rsa-operator"
 
-MANIFESTS = [
-    PLUGIN / "plugin.json",
-    PLUGIN / "mcp.json",
-    PLUGIN / ".claude-plugin" / "plugin.json",
-    PLUGIN / ".mcp.json",
-    REPO_ROOT / ".claude-plugin" / "marketplace.json",
-]
-
 # Path-shaped tokens the plugin docs may reference in this repo.
 _REPO_PATH_RE = re.compile(r"(?<![\w/.$])((?:src|specs|scripts|tests|docs)/[\w./-]+)")
 _SKILL_PATH_RE = re.compile(r"(?<![\w/.$])(references/[\w./-]+\.md)")
@@ -44,7 +36,8 @@ def _read_frontmatter(path: Path) -> dict[str, str]:
 
     Deliberately not PyYAML: the plugin must stay installable without adding a
     test-only dependency to a trading app. Handles `key: value`, folded blocks
-    (`key: >-`), and skips nested maps, which is every shape the skill uses.
+    (`key: >-`), and folds a nested map into its parent key's text, which is every
+    shape the skill uses.
     """
     text = path.read_text()
     assert text.startswith("---\n"), f"{path} has no frontmatter"

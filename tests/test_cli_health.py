@@ -39,11 +39,9 @@ def test_a_broker_whose_module_fails_to_load_is_reported_unavailable(monkeypatch
 
 
 def test_mock_health_does_not_crash_on_a_health_hook_whose_module_fails_to_load(monkeypatch):
-    """The ninth audit's probe: the load was skipped under `--mock-brokers`
-    but the health hook was still resolved, so Webull's broken module
-    crashed `health --mock-brokers`. The hook is now resolved only for a
-    broker that loaded, in either mode. Mock still reports every broker
-    ready (it reads configuration, not brokers); the load failure is shown."""
+    """The health hook is resolved only for a broker that loaded, in either
+    mode. Mock still reports every broker ready (it reads configuration, not
+    brokers); the load failure is shown."""
     break_broker_modules(monkeypatch, "Webull")
 
     by_broker = _health(["Webull", "Public"], mock=True)

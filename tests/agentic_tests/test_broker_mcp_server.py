@@ -19,23 +19,8 @@ from enforcement import (
     OrderSide,
     idempotency_key,
 )
+from execution.engine import PermissiveAccountStatusProvider
 from harness import fake_broker, make_core
-
-
-class FakeProvider:
-    def get_settled_cash(self, broker: str, account_id: str) -> float:
-        return 10_000.0
-
-    def get_day_trades_in_window(self, broker: str, account_id: str) -> int:
-        return 0
-
-    def get_observed_qty(self, broker: str, account_id: str, ticker: str) -> float:
-        return 0.0
-
-
-@pytest.fixture
-def core(tmp_path: Path) -> EnforcementCore:
-    return make_core(tmp_path)
 
 
 def _fake_spec(name: str = "FakeBroker") -> tuple[ResolvedBroker, list[Any]]:
@@ -67,20 +52,26 @@ def _fake_spec(name: str = "FakeBroker") -> tuple[ResolvedBroker, list[Any]]:
     return spec, calls
 
 
-def test_dry_run_place_does_not_invoke_broker_sdk(core: EnforcementCore):
-    spec, calls = _fake_spec()
-    server = InProcessBroker(spec, core=core)
-    result = asyncio.run(
+def _place(
+    server: InProcessBroker, *, account_id: str = "acc1", dry_run: bool = False, token: str = ""
+) -> Any:
+    return asyncio.run(
         server.place_at_broker(
             ticker="TSLA",
             qty=10.0,
             side="buy",
             price=5.0,
-            account_id="acc1",
-            dry_run=True,
-            confirmation_token="",
+            account_id=account_id,
+            dry_run=dry_run,
+            confirmation_token=token,
         )
     )
+
+
+def test_dry_run_place_does_not_invoke_broker_sdk(core: EnforcementCore):
+    spec, calls = _fake_spec()
+    server = InProcessBroker(spec, core=core)
+    result = _place(server, dry_run=True)
     assert result.ok
     assert result.dry_run
     assert result.idempotency_key
@@ -90,17 +81,7 @@ def test_dry_run_place_does_not_invoke_broker_sdk(core: EnforcementCore):
 def test_live_place_without_token_blocked_before_sdk(core: EnforcementCore):
     spec, calls = _fake_spec()
     server = InProcessBroker(spec, core=core)
-    result = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="acc1",
-            dry_run=False,
-            confirmation_token="",
-        )
-    )
+    result = _place(server)
     assert not result.ok
     assert result.reason == LiveOrderRequiresConfirmation.reason
     assert calls == []  # SDK never reached
@@ -117,19 +98,9 @@ def test_live_place_with_valid_token_succeeds(core: EnforcementCore):
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
+    proposal, _ = core.propose_order(intent, PermissiveAccountStatusProvider(), ref_price=5.0)
     leg_token = proposal.legs[0].token
-    result = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="acc1",
-            dry_run=False,
-            confirmation_token=leg_token,
-        )
-    )
+    result = _place(server, token=leg_token)
     assert result.ok
     assert result.dry_run is False
     assert calls and calls[0][0] == "trade"
@@ -145,13 +116,9 @@ def test_health_check_returns_broker_metadata(core: EnforcementCore):
     assert h["breaker_open"] is False
 
 
-# --------------------------------------------------------------------------
-# Account-scoped dispatch guard (final-review C1). Every real registry spec
-# is account-blind (`TradeFn` has no account param), so a leg addressed to a
-# real (non-"primary") account id must FAIL LOUDLY per leg instead of being
-# placed account-blind — for internally-fanning fns (Fennel) blind placement
-# multiplies orders (N legs x N-account internal loop).
-# --------------------------------------------------------------------------
+# A leg addressed to a real account id at an account-blind broker must fail per
+# leg: a trade fn that fans out internally would place N legs x N accounts
+# orders.
 def _account_blind_spec(name: str = "BlindBroker") -> tuple[ResolvedBroker, list[Any]]:
     """Like `_fake_spec` but WITHOUT `account_scoped` — the shape of
     every account-blind registry broker."""
@@ -172,27 +139,7 @@ def test_account_blind_spec_rejects_real_account_leg_before_sdk(
     core: EnforcementCore,
 ):
     spec, calls = _account_blind_spec()
-    server = InProcessBroker(spec, core=core)
-    intent = OrderIntent(
-        ticker="TSLA",
-        side=OrderSide.BUY,
-        qty=10.0,
-        targets=(BrokerAccount(spec.name, "ira"),),
-        price=5.0,
-        dry_run=False,
-    )
-    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    result = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="ira",
-            dry_run=False,
-            confirmation_token=proposal.legs[0].token,
-        )
-    )
+    result = _place_live(core, spec, account_id="ira")
     assert not result.ok
     assert result.reason == "account_scoped_dispatch_unsupported"
     assert result.account_id == "ira"
@@ -206,17 +153,7 @@ def test_account_blind_guard_applies_to_dry_run_for_rehearsal_parity(
     the guard live fails it in rehearsal too."""
     spec, calls = _account_blind_spec()
     server = InProcessBroker(spec, core=core)
-    result = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="ira",
-            dry_run=True,
-            confirmation_token="",
-        )
-    )
+    result = _place(server, account_id="ira", dry_run=True)
     assert not result.ok
     assert result.reason == "account_scoped_dispatch_unsupported"
     assert calls == []
@@ -227,27 +164,7 @@ def test_account_blind_spec_still_places_primary_leg(core: EnforcementCore):
     discovery path assigns the "primary" placeholder, and those legs place
     normally."""
     spec, calls = _account_blind_spec()
-    server = InProcessBroker(spec, core=core)
-    intent = OrderIntent(
-        ticker="TSLA",
-        side=OrderSide.BUY,
-        qty=10.0,
-        targets=(BrokerAccount(spec.name, "primary"),),
-        price=5.0,
-        dry_run=False,
-    )
-    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    result = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="primary",
-            dry_run=False,
-            confirmation_token=proposal.legs[0].token,
-        )
-    )
+    result = _place_live(core, spec, account_id="primary")
     assert result.ok
     assert calls and calls[0][0] == "trade"
 
@@ -284,41 +201,16 @@ def test_broker_sdk_failure_trips_the_circuit_breaker(tmp_path: Path):
         # Places at "acc1" — see _fake_spec's note on account_scoped.
         account_scoped=True,
     )
-    server = InProcessBroker(spec, core=core)
-    intent = OrderIntent(
-        ticker="TSLA",
-        side=OrderSide.BUY,
-        qty=10.0,
-        targets=(BrokerAccount(spec.name, "acc1"),),
-        price=5.0,
-        dry_run=False,
-    )
-    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    result = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="acc1",
-            dry_run=False,
-            confirmation_token=proposal.legs[0].token,
-        )
-    )
+    result = _place_live(core, spec)
     assert not result.ok
     assert result.reason == "broker_sdk_failure"
     with pytest.raises(CircuitOpen):
         core.breaker.check(spec.name)
 
 
-# --------------------------------------------------------------------------
-# Broker-reported failure (2026-08-28). Brokers that catch their own SDK
-# exceptions never raise, so `place_at_broker` used to discard the return
-# value and record "placed" for an order that was never placed. SoFi
-# documents True/False/None; an explicit False must fail the leg. `None`
-# stays in the success path because the CLAUDE.md broker template returns
-# None on success.
-# --------------------------------------------------------------------------
+# Brokers that catch their own SDK exceptions never raise, so `place_at_broker`
+# must read the return value: only True or ConfirmedFills is a placed order, and
+# None and False fail the leg.
 def _returning_spec(value: Any, name: str = "ReturnBroker") -> ResolvedBroker:
     async def fake_trade(
         side: str, qty: float, ticker: str, price: float | None, account_id: str | None = None
@@ -333,28 +225,18 @@ def _returning_spec(value: Any, name: str = "ReturnBroker") -> ResolvedBroker:
     )
 
 
-def _place_live(core: EnforcementCore, spec: ResolvedBroker) -> Any:
+def _place_live(core: EnforcementCore, spec: ResolvedBroker, account_id: str = "acc1") -> Any:
     server = InProcessBroker(spec, core=core)
     intent = OrderIntent(
         ticker="TSLA",
         side=OrderSide.BUY,
         qty=10.0,
-        targets=(BrokerAccount(spec.name, "acc1"),),
+        targets=(BrokerAccount(spec.name, account_id),),
         price=5.0,
         dry_run=False,
     )
-    proposal, _ = core.propose_order(intent, FakeProvider(), ref_price=5.0)
-    return asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="acc1",
-            dry_run=False,
-            confirmation_token=proposal.legs[0].token,
-        )
-    )
+    proposal, _ = core.propose_order(intent, PermissiveAccountStatusProvider(), ref_price=5.0)
+    return _place(server, account_id=account_id, token=proposal.legs[0].token)
 
 
 def test_trade_fn_returning_false_fails_the_leg(core: EnforcementCore):
@@ -373,8 +255,6 @@ def test_trade_fn_returning_none_is_not_recorded_as_placed(core: EnforcementCore
     assert result.reason == "broker_reported_failure"
 
 
-
-
 def test_dry_run_leg_does_not_reset_the_breakers_error_streak(tmp_path: Path):
     # A dry-run leg reaches no broker, so recording it as a success wiped the
     # streak: two real failures, a rehearsal, and the third failure never
@@ -385,17 +265,7 @@ def test_dry_run_leg_does_not_reset_the_breakers_error_streak(tmp_path: Path):
 
     for _ in range(2):
         assert _place_live(core, spec).ok is False
-    rehearsal = asyncio.run(
-        server.place_at_broker(
-            ticker="TSLA",
-            qty=10.0,
-            side="buy",
-            price=5.0,
-            account_id="acc1",
-            dry_run=True,
-            confirmation_token="",
-        )
-    )
+    rehearsal = _place(server, dry_run=True)
     assert rehearsal.ok and rehearsal.dry_run
     assert _place_live(core, spec).ok is False
 

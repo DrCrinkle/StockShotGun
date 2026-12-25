@@ -20,16 +20,6 @@ import re
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "src"
 EXEC_DIR = ROOT / "execution"
 ENFORCEMENT_DIR = ROOT / "enforcement"
-_AGENTIC_IMPORT = re.compile(r"^\s*(?:from|import)\s+agentic\b", re.MULTILINE)
-
-
-def _find_agentic_imports(path: pathlib.Path) -> list[str]:
-    src = path.read_text(encoding="utf-8")
-    offenders = []
-    for m in _AGENTIC_IMPORT.finditer(src):
-        line = src[m.start() : src.find("\n", m.start())].strip()
-        offenders.append(f"{path.name}: {line}")
-    return offenders
 
 
 def _routing_misses(source: str, path: str) -> list[str]:
@@ -72,17 +62,11 @@ def test_neutral_execution_modules_do_not_import_agentic():
     # stay agentic-free, or the layering silently inverts for the new file.
     paths = sorted(EXEC_DIR.glob("*.py"))
     assert paths, f"no modules found under {EXEC_DIR}"
-    offenders: list[str] = []
-    for path in paths:
-        offenders.extend(_find_agentic_imports(path))
-    assert offenders == [], f"execution/ must not import agentic/: {offenders}"
+    assert _imports_of(EXEC_DIR, "agentic") == []
 
 
 def test_enforcement_modules_do_not_import_agentic():
-    offenders: list[str] = []
-    for path in sorted(ENFORCEMENT_DIR.glob("*.py")):
-        offenders.extend(_find_agentic_imports(path))
-    assert offenders == [], f"enforcement/ must not import agentic/: {offenders}"
+    assert _imports_of(ENFORCEMENT_DIR, "agentic") == []
 
 
 def _imports_of(directory: pathlib.Path, package: str) -> list[str]:

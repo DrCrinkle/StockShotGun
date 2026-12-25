@@ -1,8 +1,6 @@
 """The TUI sends broker SDK output into its panel without importing any SDK.
 
-It used to import robin_stocks itself to redirect Robinhood's output stream.
-That knowledge is now a `BrokerSpec.redirect_output` hook the TUI calls for
-every broker that has one.
+Each SDK's redirect is its broker's `BrokerSpec.redirect_output` hook.
 """
 
 from __future__ import annotations
@@ -66,10 +64,8 @@ class _RaisesAtImport(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 
 def test_a_broker_whose_module_raises_at_import_is_left_out_not_fatal(monkeypatch):
-    """The ninth audit's probe: the redirect skipped only an `ImportError`,
-    its own decision, so a module raising anything else at import crashed
-    TUI start, with stdout already redirected. It now skips what
-    `load_broker` reports unavailable, the decision the engine makes."""
+    """Any exception at import, not only `ImportError`, leaves the broker out, as
+    `load_broker` decides for the engine; otherwise TUI start crashes."""
     monkeypatch.setattr(registry, "_resolve_cache", {})
     monkeypatch.setattr(registry, "_call_cache", {})
     monkeypatch.delitem(sys.modules, "brokers.robinhood", raising=False)

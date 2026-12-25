@@ -16,9 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic.router.rsa_tools import RsaTools
-from execution.engine import PermissiveAccountStatusProvider
-from execution.in_process import InProcessBroker
-from harness import fake_broker, make_core, rsa_router, seed_trade
+from harness import fake_broker, rsa_over, seed_trade
 
 
 def _blind_engine(
@@ -49,14 +47,8 @@ def _blind_engine(
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
 
-    core = make_core(tmp_path)
     spec = fake_broker("Blind", trade_fn=trade, holdings_fn=holdings)
-    engine = rsa_router(
-        broker_servers={"Blind": InProcessBroker(spec, core=core)},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    engine = rsa_over(tmp_path, db_path, spec)
     return engine, trade_id, calls
 
 

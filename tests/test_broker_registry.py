@@ -1,11 +1,4 @@
-"""Tests for the single-source-of-truth broker registry (ADR 0004).
-
-These three properties are impossible to assert against the old five-registry
-layout — they are the whole point of the registry:
-
-1. consistency  — every spec resolves to real callables; flags are coherent
-2. isolation    — importing the registry imports no broker SDK
-"""
+"""Tests for the single-source-of-truth broker registry (ADR 0004)."""
 
 from __future__ import annotations
 
@@ -28,14 +21,6 @@ _seen: list[tuple] = []
 async def _recording_op(session, *args):
     _seen.append((session, *args))
     return True
-
-
-async def _never_called_op(session, *args):
-    _seen.append(("called", session, *args))
-
-
-async def _never_called_validate(session, *args):
-    _seen.append(("validated", session, *args))
 
 
 def _ref(fn) -> str:
@@ -163,22 +148,20 @@ def test_importing_registry_imports_no_broker_sdk():
     assert loaded == [], f"registry import pulled in broker SDKs: {loaded}"
 
 
-def test_a_resolved_broker_call_gets_its_session_and_one_rate_limit_slot(monkeypatch):
+def test_a_resolved_broker_call_gets_its_session_and_one_rate_limit_slot(
+    monkeypatch, broker_sessions
+):
     """Whichever surface calls a broker operation (engine, CLI holdings, TUI,
     pre-flight validate), the broker's limit is paid exactly once and the
     function receives the broker's session."""
     import asyncio
 
     from brokers import base
-    from brokers.session_manager import session_manager
 
     slots: list[tuple[str, float]] = []
 
     async def record(name, calls_per_second=None):
         slots.append((name, calls_per_second))
-
-    async def a_session(name):
-        return {"token": "t"}
 
     ref = _ref(_recording_op)
     spec = registry.BrokerSpec(
@@ -187,7 +170,7 @@ def test_a_resolved_broker_call_gets_its_session_and_one_rate_limit_slot(monkeyp
     )
     monkeypatch.setitem(registry.BROKERS, "Slow", spec)
     monkeypatch.setattr(base.rate_limiter, "wait_if_needed", record)
-    monkeypatch.setattr(session_manager, "get_session", a_session)
+    broker_sessions["Slow"] = {"token": "t"}
     _seen.clear()
 
     assert asyncio.run(registry.resolve_trade("Slow")("buy", 1, "X", None)) is True
@@ -196,22 +179,16 @@ def test_a_resolved_broker_call_gets_its_session_and_one_rate_limit_slot(monkeyp
     assert _seen == [({"token": "t"}, "buy", 1, "X", None), ({"token": "t"}, "X")]
 
 
-def test_a_broker_without_a_session_is_skipped_without_calling_it(monkeypatch):
+def test_a_broker_without_a_session_is_skipped_without_calling_it(monkeypatch, broker_sessions):
     import asyncio
 
-    from brokers.session_manager import session_manager
-
-    async def no_session(name):
-        return None
-
-    ref = _ref(_never_called_op)
+    ref = _ref(_recording_op)
     spec = registry.BrokerSpec(
         name="Off", credentials=(), rate_limit=1,
         trade=ref, holdings=ref, session_getter=ref,
-        validate=_ref(_never_called_validate),
+        validate=ref,
     )
     monkeypatch.setitem(registry.BROKERS, "Off", spec)
-    monkeypatch.setattr(session_manager, "get_session", no_session)
     _seen.clear()
 
     assert asyncio.run(registry.resolve_trade("Off")("buy", 1, "X", None)) is None

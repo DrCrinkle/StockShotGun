@@ -1,7 +1,7 @@
 """F3 v0.2 + v0.3 — sweep state writes + sell-on-arrived tool.
 
 Tests `run_sweep(dry_run=False)` persists classifications via
-`rsa_store.record_sweep`, and the new `sell_arrived(trade_id, price=?)` tool
+`RsaStore.record_sweep`, and the `sell_arrived(trade_id, price=?)` tool
 mints a multi-leg sell proposal for every ARRIVED leg.
 """
 
@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from execution.in_process import ResolvedBroker, InProcessBroker
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.in_process import ResolvedBroker
+from execution.engine import ExecutionEngine
 
 from rsa_domain.ledger import RsaStore
-from harness import fake_broker, holdings_spec, make_core, rsa_router, seed_trade
+from harness import fake_broker, holdings_spec, rsa_over, seed_trade
 
 
 def _holdings_spec(name: str, qty_map: dict[str, float]) -> ResolvedBroker:
@@ -39,19 +39,12 @@ def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
 
-    core = make_core(tmp_path)
     # Both brokers report 4 shares post-split (1:25 of 100) → both ARRIVED
     specs = [
         _holdings_spec("FakeA", {"TSLA": 4.0}),
         _holdings_spec("FakeB", {"TSLA": 4.0}),
     ]
-    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    router = rsa_router(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    router = rsa_over(tmp_path, db_path, *specs)
     return db_path, trade_id, router
 
 
@@ -135,15 +128,9 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
     db_path = tmp_path / "nothing.sqlite3"
     trade_id, _ = seed_trade(db_path, "WAIT", "1:25", [("FakeA", "acc1", 100)])
 
-    core = make_core(tmp_path)
     # FakeA still holds pre-split qty → AWAITING_SPLIT, not arrived
     spec = _holdings_spec("FakeA", {"WAIT": 100.0})
-    router = rsa_router(
-        broker_servers={spec.name: InProcessBroker(spec, core=core)},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    router = rsa_over(tmp_path, db_path, spec)
     out = asyncio.run(router.sell_arrived(trade_id))
     assert out["ok"] is False
     assert out["reason"] == "no_arrived_positions"
@@ -152,8 +139,7 @@ def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
 def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     tmp_path: Path,
 ):
-    """v0.4 — different observed quantities across arrived legs now produce
-    one proposal per qty group, not a wholesale rejection."""
+    """Arrived legs with different observed quantities get one proposal per quantity."""
     db_path = tmp_path / "het.sqlite3"
     trade_id, _ = seed_trade(
         db_path,
@@ -163,19 +149,12 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
         expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
     )
 
-    core = make_core(tmp_path)
     # FakeA: 4 shares (100/25), FakeB: 2 shares (50/25) — both arrived, diff qtys
     specs = [
         _holdings_spec("FakeA", {"HET": 4.0}),
         _holdings_spec("FakeB", {"HET": 2.0}),
     ]
-    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    router = rsa_router(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    router = rsa_over(tmp_path, db_path, *specs)
     out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
     assert out["ok"]
     assert out["proposal_count"] == 2  # one per qty group
@@ -194,16 +173,6 @@ def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
     assert fake_b_proposal["qty"] == 2.0
 
 
-def _engine(tmp_path: Path, db_path: Path, specs: list[ResolvedBroker]) -> ExecutionEngine:
-    core = make_core(tmp_path)
-    return rsa_router(
-        broker_servers={s.name: InProcessBroker(s, core=core) for s in specs},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
-
-
 def test_sell_arrived_reports_but_does_not_propose_a_temporary_symbol_share(
     tmp_path: Path,
 ):
@@ -213,7 +182,7 @@ def test_sell_arrived_reports_but_does_not_propose_a_temporary_symbol_share(
     past a freeze on `AREB`. It is reported as not proposed instead."""
     db_path = tmp_path / "d.sqlite3"
     trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("FakeA", "acc1", 25)])
-    router = _engine(tmp_path, db_path, [_holdings_spec("FakeA", {"AREBD": 1.0})])
+    router = rsa_over(tmp_path, db_path, _holdings_spec("FakeA", {"AREBD": 1.0}))
 
     sweep = asyncio.run(router.run_sweep(trade_id))
     [classification] = sweep["classifications"]
@@ -255,7 +224,7 @@ def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path)
     spec = fake_broker(
         "FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session
     )
-    out = asyncio.run(_engine(tmp_path, db_path, [spec]).run_sweep(trade_id, dry_run=False))
+    out = asyncio.run(rsa_over(tmp_path, db_path, spec).run_sweep(trade_id, dry_run=False))
 
     [classification] = out["classifications"]
     assert classification["resolved_status"] == "skipped"

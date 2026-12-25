@@ -37,8 +37,11 @@ def _args(tmp_path, action="scan", status=None):
     )
 
 
-def _context(output_format="json"):
-    return ExecutionContext(command="signals", output_format=output_format)
+def _run(tmp_path, sources, **args):
+    context = ExecutionContext(command="signals", output_format="json")
+    return asyncio.run(
+        run_signals(_args(tmp_path, **args), None, context, sources=sources, now=NOW)
+    )
 
 
 def _fake_fetcher(signals):
@@ -63,15 +66,7 @@ def _signal(ticker="ABCD", ratio="1:25", effective_date="2026-07-14"):
 
 
 def test_scan_persists_and_reports_counts(tmp_path):
-    exit_code, data = asyncio.run(
-        run_signals(
-            _args(tmp_path),
-            None,
-            _context(),
-            sources=_nasdaq(_fake_fetcher([_signal()])),
-            now=NOW,
-        )
-    )
+    exit_code, data = _run(tmp_path, _nasdaq(_fake_fetcher([_signal()])))
     assert exit_code == ExitCode.SUCCESS
     assert data["counts"] == {"new": 1, "seen": 0, "expired": 0}
     assert data["signals"][0]["ticker"] == "ABCD"
@@ -83,80 +78,25 @@ def test_scan_persists_and_reports_counts(tmp_path):
 
 def test_scan_expires_stale_signals(tmp_path):
     stale = _signal("OLDX", ratio="1:10", effective_date="2026-06-01")
-    exit_code, data = asyncio.run(
-        run_signals(
-            _args(tmp_path),
-            None,
-            _context(),
-            sources=_nasdaq(_fake_fetcher([stale])),
-            now=NOW,
-        )
-    )
+    exit_code, data = _run(tmp_path, _nasdaq(_fake_fetcher([stale])))
     assert exit_code == ExitCode.SUCCESS
     assert data["counts"]["expired"] == 1
     # scan output lists 'new' signals only; the freshly-expired one is gone
     assert data["signals"] == []
 
 
-def test_list_reads_without_network(tmp_path):
-    asyncio.run(
-        run_signals(
-            _args(tmp_path),
-            None,
-            _context(),
-            sources=_nasdaq(_fake_fetcher([_signal()])),
-            now=NOW,
-        )
-    )
-
-    # list must never touch the network / fetcher at all.
-    exit_code, data = asyncio.run(
-        run_signals(
-            _args(tmp_path, action="list"),
-            None,
-            _context(),
-            sources=_nasdaq(_must_not_fetch),
-            now=NOW,
-        )
-    )
-    assert exit_code == ExitCode.SUCCESS
-    assert data["signals"][0]["ticker"] == "ABCD"
-
-
 def test_list_status_filter(tmp_path):
-    asyncio.run(
-        run_signals(
-            _args(tmp_path),
-            None,
-            _context(),
-            sources=_nasdaq(
-                _fake_fetcher([_signal(), _signal("OLDX", effective_date="2026-06-01")])
-            ),
-            now=NOW,
-        )
+    _run(
+        tmp_path,
+        _nasdaq(_fake_fetcher([_signal(), _signal("OLDX", effective_date="2026-06-01")])),
     )
 
-    _, data = asyncio.run(
-        run_signals(
-            _args(tmp_path, action="list", status="expired"),
-            None,
-            _context(),
-            sources=_nasdaq(_must_not_fetch),
-            now=NOW,
-        )
-    )
+    _, data = _run(tmp_path, _nasdaq(_must_not_fetch), action="list", status="expired")
     assert [row["ticker"] for row in data["signals"]] == ["OLDX"]
 
     # default `list` (no --status) returns everything
-    _, data_all = asyncio.run(
-        run_signals(
-            _args(tmp_path, action="list"),
-            None,
-            _context(),
-            sources=_nasdaq(_must_not_fetch),
-            now=NOW,
-        )
-    )
+    exit_code, data_all = _run(tmp_path, _nasdaq(_must_not_fetch), action="list")
+    assert exit_code == ExitCode.SUCCESS
     assert len(data_all["signals"]) == 2
 
 
@@ -168,15 +108,8 @@ def _failing_fetcher(message):
 
 
 def test_scan_merges_finra_source(tmp_path):
-    exit_code, data = asyncio.run(
-        run_signals(
-            _args(tmp_path),
-            None,
-            _context(),
-            sources=_both(_fake_fetcher([_signal("NASQ")]), _fake_fetcher([_signal("OTCX", ratio="2:5")])),
-            now=NOW,
-        )
-    )
+    both = _both(_fake_fetcher([_signal("NASQ")]), _fake_fetcher([_signal("OTCX", ratio="2:5")]))
+    exit_code, data = _run(tmp_path, both)
     assert exit_code == ExitCode.SUCCESS
     assert data["counts"] == {"new": 2, "seen": 0, "expired": 0}
     assert "errors" not in data
@@ -185,15 +118,8 @@ def test_scan_merges_finra_source(tmp_path):
 
 
 def test_scan_reports_partial_failure_without_failing(tmp_path):
-    exit_code, data = asyncio.run(
-        run_signals(
-            _args(tmp_path),
-            None,
-            _context(),
-            sources=_both(_failing_fetcher("nasdaq down"), _fake_fetcher([_signal("OTCX")])),
-            now=NOW,
-        )
-    )
+    both = _both(_failing_fetcher("nasdaq down"), _fake_fetcher([_signal("OTCX")]))
+    exit_code, data = _run(tmp_path, both)
     assert exit_code == ExitCode.SUCCESS
     assert data["errors"] == {"nasdaq_calendar": "nasdaq down"}
     assert [row["ticker"] for row in data["signals"]] == ["OTCX"]
@@ -205,12 +131,4 @@ def test_scan_all_sources_failing_raises(tmp_path):
     from cli_runtime import CliRuntimeError
 
     with pytest.raises(CliRuntimeError, match="every split source"):
-        asyncio.run(
-            run_signals(
-                _args(tmp_path),
-                None,
-                _context(),
-                sources=_both(_failing_fetcher("nasdaq down"), _failing_fetcher("finra down")),
-                now=NOW,
-            )
-        )
+        _run(tmp_path, _both(_failing_fetcher("nasdaq down"), _failing_fetcher("finra down")))

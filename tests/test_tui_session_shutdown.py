@@ -15,22 +15,20 @@ from tui import app
 
 
 def test_run_tui_shuts_sessions_down_in_its_loop_before_closing_it(monkeypatch):
-    seen: list[tuple[asyncio.AbstractEventLoop, bool]] = []
+    seen: list[asyncio.AbstractEventLoop] = []
+    tui_loops: list[asyncio.AbstractEventLoop] = []
 
     async def shutdown_sessions() -> None:
-        loop = asyncio.get_running_loop()
-        seen.append((loop, loop.is_closed()))
+        seen.append(asyncio.get_running_loop())
 
     monkeypatch.setattr(app, "shutdown_sessions", shutdown_sessions)
     # Quit at once: no terminal is drawn.
-    monkeypatch.setattr(urwid.MainLoop, "run", lambda self: None)
+    monkeypatch.setattr(urwid.MainLoop, "run", lambda self: tui_loops.append(asyncio.get_event_loop()))
 
     app.run_tui()
 
-    assert len(seen) == 1
-    loop, closed_while_running = seen[0]
-    assert closed_while_running is False
-    assert loop.is_closed()  # the TUI's loop, closed after the shutdown
+    assert seen == tui_loops  # one shutdown, in the TUI's own loop
+    assert seen[0].is_closed()  # which is closed afterwards
 
 
 def test_submit_owns_only_the_queue_at_click_and_never_downgrades_a_bad_limit(monkeypatch):

@@ -168,8 +168,10 @@ class AwaitTwofaInputTest(unittest.TestCase):
 
     def test_returns_none_when_login_completed_without_mfa(self):
         # A remembered device skips OTP entirely; that is not a failure.
+        # A second probe would find the field and return its handle.
         page = ScriptedPage(
-            [{"present": False, "url": "https://www.sofi.com/wealth/app/overview"}]
+            [{"present": False, "url": "https://www.sofi.com/wealth/app/overview"}, {"present": True}],
+            elements={"input[id=code]": FakeElement()},
         )
         self.assertIsNone(asyncio.run(self.fn(page, timeout=3)))
 

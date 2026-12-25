@@ -17,17 +17,13 @@ from types import SimpleNamespace
 import pytest
 
 from cli.automate import run_automate
-from cli.common import Brokerage
-from cli_runtime import ExitCode
+from cli.common import Brokerage, _no_sessions
+from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from execution.ports import ExecutionResult, PlaceResult
-from harness import pre_round5_store, rows
+from harness import engine_over, pre_round5_store, rows, seed_buys, seed_sell, statuses
 from rsa_domain.recap import AutomationRecapStore
 from rsa_domain.service import RsaService
-
-
-async def _no_sessions(brokers):
-    return None
 
 
 def _configured(*names):
@@ -54,32 +50,6 @@ def _run(tmp_path, db, engine, *, broker=None, recap="no signals here", configur
     kwargs = {} if configured is None else {"configured": configured}
     brokerage = Brokerage(engine=engine, init_sessions=_no_sessions, **kwargs)
     return asyncio.run(run_automate(args, parser=None, context=context, brokerage=brokerage))
-
-
-def _seed_buy(db, ticker="TSLA"):
-    store = AutomationRecapStore(db)
-    store.conn.execute(
-        "INSERT INTO buy_signals(ticker, target_date, ratio, round_num, notes,"
-        " signal_key, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (ticker, None, "1:10", 1, "", f"k-{ticker}", "pending", datetime.now().isoformat()),
-    )
-    store.conn.commit()
-    store.close()
-
-
-def _seed_sell(db, ticker, brokers_json):
-    store = AutomationRecapStore(db)
-    store.conn.execute(
-        "INSERT INTO pending_sell_triggers(ticker, reason, brokers_json, source_hash,"
-        " status, created_at) VALUES (?,?,?,?,?,?)",
-        (ticker, "new", brokers_json, f"h-{ticker}", "pending", datetime.now().isoformat()),
-    )
-    store.conn.commit()
-    store.close()
-
-
-def _statuses(db, table):
-    return {r["id"]: r["status"] for r in rows(db, f"SELECT id, status FROM {table} ORDER BY id")}
 
 
 def _proposed(engine):
@@ -123,10 +93,8 @@ def _execution(pid, side, legs, ticker="TSLA"):
 @pytest.mark.parametrize('phase', ['validate_targets', 'execute_order'])
 def test_overlap_dispatches_once(tmp_path, phase, monkeypatch):
     """Start another invocation while the first holds either a stale plan or a live attempt."""
-    from cli_runtime import CliRuntimeError
-
     db = str(tmp_path / 's.db')
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     first, second = FakeEngine(), FakeEngine()
     original = getattr(first, phase)
 
@@ -143,13 +111,13 @@ def test_overlap_dispatches_once(tmp_path, phase, monkeypatch):
     except CliRuntimeError as exc:
         assert exc.exit_code == ExitCode.FULL_BROKER_FAILURE
     assert sum(len(e.calls_to('execute_order')) for e in (first, second)) == 1
-    assert _statuses(db, 'buy_signals') == {1: 'executed'}
+    assert statuses(db, 'buy_signals') == {1: 'executed'}
 
 
 @pytest.mark.parametrize('reason', ['broker_sdk_failure', 'exception', 'interrupted'])
 def test_ambiguous_buy_is_held_across_runs(tmp_path, reason):
     db = str(tmp_path / 's.db')
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     if reason == 'interrupted':
         with pytest.raises(RuntimeError, match='lost reply'):
             _run(tmp_path, db, FakeEngine(executions=[RuntimeError('lost reply')]), broker=('Public',))
@@ -167,7 +135,7 @@ def test_ambiguous_buy_is_held_across_runs(tmp_path, reason):
 
 def test_completed_subset_cannot_close_over_another_runs_new_debt(tmp_path, monkeypatch):
     db = str(tmp_path / 's.db')
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     engine = FakeEngine()
     dispatch = engine.execute_order
 
@@ -179,7 +147,7 @@ def test_completed_subset_cannot_close_over_another_runs_new_debt(tmp_path, monk
     _, result = _run(tmp_path, db, engine, broker=('Public',))
     assert result['executed_buy_signals'] == []
     assert result['still_owed'][0]['brokers'] == ['Tradier']
-    assert _statuses(db, 'buy_signals') == {1: 'pending'}
+    assert statuses(db, 'buy_signals') == {1: 'pending'}
 
 
 def test_adapter_that_swallows_a_timeout_is_not_retried(tmp_path, monkeypatch, broker_sessions):
@@ -187,7 +155,7 @@ def test_adapter_that_swallows_a_timeout_is_not_retried(tmp_path, monkeypatch, b
     from execution.in_process import resolve_broker
 
     db = str(tmp_path / 's.db')
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     broker_sessions['Fennel'] = {'access_token': 'test', 'account_ids': ['A']}
     requests = []
 
@@ -199,7 +167,7 @@ def test_adapter_that_swallows_a_timeout_is_not_retried(tmp_path, monkeypatch, b
     spec = registry.get('Fennel')
     assert spec is not None
     for index in range(2):
-        engine = _engine_over(tmp_path / str(index), resolve_broker(spec))
+        engine = engine_over(tmp_path / str(index), resolve_broker(spec))
         _, data = _run(tmp_path, db, engine, broker=('Fennel',))
         assert requests == ['A']
         assert data['held'][0]['brokers'] == ['Fennel']
@@ -221,7 +189,7 @@ def test_known_result_follows_supersession_during_dispatch(tmp_path, monkeypatch
     _, data = _run(tmp_path, db, followup)
     assert not data.get('held')
     assert len(followup.calls_to('execute_order')) == int(not placed)
-    assert _statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'superseded', 3: 'executed'}
+    assert statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'superseded', 3: 'executed'}
 
 
 def test_lazy_login_failure_never_reaches_dispatch_and_can_retry(tmp_path):
@@ -243,11 +211,11 @@ def test_lazy_login_failure_never_reaches_dispatch_and_can_retry(tmp_path):
         return {}
 
     db = str(tmp_path / 's.db')
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     client = Client('test', 'test')
     broker = fake_broker('Chase', trade_fn=client.trade, holdings_fn=positions)
     for _ in range(2):
-        _run(tmp_path, db, _engine_over(tmp_path, broker), broker=('Chase',))
+        _run(tmp_path, db, engine_over(tmp_path, broker), broker=('Chase',))
     assert attempts == ['login', 'login', 'sent']
 
 
@@ -261,44 +229,44 @@ def test_supersession_preserves_pending_reconciliation(tmp_path):
     store = AutomationRecapStore(db)
     store.mark_sell_triggers_executed([1], datetime.now())
     store.close()
-    assert _statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'pending'}
+    assert statuses(db, 'pending_sell_triggers') == {1: 'superseded', 2: 'pending'}
     assert not second.calls_to('execute_order')
     assert data['held'][0]['id'] == 2
 
 
 def test_a_buy_a_broker_sat_out_is_retried_only_at_that_broker(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
 
     first = FakeEngine(preflight_failures={"Tradier": "symbol not tradable"})
     _, data = _run(tmp_path, db, first, broker=("Public", "Tradier"))
     assert _proposed(first) == [("buy", 1, ["Public"], None)]
     assert data["executed_buy_signals"] == []
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
 
     second = FakeEngine()
     _, data = _run(tmp_path, db, second, broker=("Public", "Tradier"))
     assert _proposed(second) == [("buy", 1, ["Tradier"], None)]
     assert data["executed_buy_signals"] == [1]
-    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert statuses(db, "buy_signals") == {1: "executed"}
 
 
 def test_a_narrower_broker_selection_neither_resends_nor_closes(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     _run(tmp_path, db, FakeEngine(preflight_failures={"Tradier": "halted"}), broker=("Public", "Tradier"))
 
     narrower = FakeEngine()
     _, data = _run(tmp_path, db, narrower, broker=("Public",))
 
     assert narrower.calls_to("propose_order") == []
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
     assert any("Tradier" in line and "TSLA" in line for line in data["messages"])
 
 
 def test_a_cash_skip_is_not_closed_by_a_sibling_placement(tmp_path):
     db = str(tmp_path / 's.db')
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     proposal = {'proposal_id': 'p1', 'accounts_by_broker': {'TastyTrade': ['A']},
                 'skipped_brokers': [{'broker': 'TastyTrade', 'account_id': 'B',
                                      'reason': 'insufficient_settled_cash:1<10'}]}
@@ -313,12 +281,12 @@ def test_a_cash_skip_is_not_closed_by_a_sibling_placement(tmp_path):
 
 def test_a_buy_at_a_scoped_broker_is_retried_only_in_the_account_that_failed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     first = FakeEngine(
         executions=[_execution("p1", "buy", [("Robinhood", "R1", True), ("Robinhood", "R2", False)])]
     )
     _run(tmp_path, db, first, broker=("Robinhood",))
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
 
     second = FakeEngine()
     _, data = _run(tmp_path, db, second, broker=("Robinhood",))
@@ -342,7 +310,7 @@ def test_a_recap_that_edits_only_a_buy_lines_notes_buys_once(tmp_path):
     assert _proposed(first) == [("buy", 1, ["Public"], None)]
     assert _proposed(second) == []
     assert data["ingestion"]["new_buy_signals"] == 0
-    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert statuses(db, "buy_signals") == {1: "executed"}
 
 
 def _broker_states(db, kind):
@@ -361,56 +329,39 @@ def test_a_placed_leg_naming_no_account_at_a_scoped_broker_is_recorded_not_raise
     """Recording runs after the order placed, so it never raises. A leg with
     no account at a scoped broker (no engine sends one) is read at the
     broker's level: placed, so the broker is done and the buy executed once.
-    Round 6 raised here, inside on_executed, after the placement: nothing
-    was recorded and every later run bought again."""
+    A raise here would record nothing, and every later run would buy again."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     engine = FakeEngine(executions=[_execution("p1", "buy", [("Robinhood", "primary", True)])])
     _, data = _run(tmp_path, db, engine, broker=("Robinhood",))
 
     assert data["executed_buy_signals"] == [1]
-    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert statuses(db, "buy_signals") == {1: "executed"}
     assert _broker_states(db, "buy") == {"Robinhood": "done"}
     assert _account_states(db, "buy") == {}
 
 
 def test_a_failed_leg_naming_no_account_at_a_scoped_broker_stays_owed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     engine = FakeEngine(executions=[_execution("p1", "buy", [("Robinhood", "primary", False)])])
     _, data = _run(tmp_path, db, engine, broker=("Robinhood",))
 
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
     assert _broker_states(db, "buy") == {"Robinhood": "owed"}
     assert data["still_owed"] == [
         {"kind": "buy", "id": 1, "ticker": "TSLA", "brokers": ["Robinhood"]}
     ]
 
 
-def _engine_over(tmp_path, broker):
-    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
-    from execution.in_process import InProcessBroker
-    from harness import make_core
-
-    core = make_core(tmp_path)
-    return ExecutionEngine(
-        broker_servers={broker.spec.name: InProcessBroker(broker, core=core)},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-    )
-
-
 def test_automate_reads_scoping_from_the_engine_that_made_the_legs(tmp_path):
-    """The seventh audit's midway probe, as far as it can still be built: a
-    broker named Robinhood that this engine runs account-blind (the registry
-    says scoped). The engine sends it one blind leg; automate reads the legs
-    the engine's way, records the broker done, and the next run places
-    nothing. Round 6 asked the registry, raised after the placement, and
-    bought again every run."""
+    """This engine runs a broker named Robinhood account-blind though the
+    registry says scoped. It sends one blind leg; automate reads the legs the
+    engine's way, records the broker done, and the next run places nothing."""
     from harness import fake_broker
 
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     placed: list[str | None] = []
 
     async def trade(side, qty, ticker, price, account_id=None):
@@ -422,27 +373,27 @@ def test_automate_reads_scoping_from_the_engine_that_made_the_legs(tmp_path):
 
     blind = fake_broker("Robinhood", trade_fn=trade, holdings_fn=holdings)
     for run in (1, 2):
-        engine = _engine_over(tmp_path / f"e{run}", blind)
+        engine = engine_over(tmp_path / f"e{run}", blind)
         _run(tmp_path, db, engine, broker=("Robinhood",))
 
     assert placed == [None]
-    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert statuses(db, "buy_signals") == {1: "executed"}
     assert _broker_states(db, "buy") == {"Robinhood": "done"}
 
 
 def test_a_scoped_broker_discovering_only_the_blind_placeholder_places_nothing(tmp_path):
-    """The other half of the probe: a scoped broker whose discovery yields
-    only the blind placeholder sits the order out (discovery skip), so no
-    leg is sent, nothing raises, and the buy stays owed there."""
+    """A scoped broker whose discovery yields only the blind placeholder sits
+    the order out (discovery skip), so no leg is sent, nothing raises, and the
+    buy stays owed there."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     for run in (1, 2):
         engine, placed = _real_estate(tmp_path / f"e{run}", ["primary"])
         _, data = _run(tmp_path, db, engine, broker=("Robinhood",))
         assert placed == []
         assert [s["broker"] for s in data["discovery_skipped"]] == ["Robinhood"]
 
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
     assert _broker_states(db, "buy") == {"Robinhood": "owed"}
 
 
@@ -529,10 +480,8 @@ def _account_states(db, kind):
 
 
 def test_an_owed_account_the_broker_no_longer_lists_is_released_not_retried_forever(tmp_path):
-    from cli_runtime import CliRuntimeError
-
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     first, placed = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
     _run(tmp_path, db, first, broker=("Robinhood",))
     assert placed == [("Robinhood", "R1")]
@@ -552,10 +501,8 @@ def test_an_owed_account_the_broker_no_longer_lists_is_released_not_retried_fore
 
 
 def test_only_the_accounts_the_broker_no_longer_lists_are_released(tmp_path):
-    from cli_runtime import CliRuntimeError
-
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     first, _ = _real_estate(tmp_path / "e1", ["R1", "R2", "R3"], lambda a: a == "R1")
     _run(tmp_path, db, first, broker=("Robinhood",))
 
@@ -574,7 +521,7 @@ def test_only_the_accounts_the_broker_no_longer_lists_are_released(tmp_path):
 
 def test_a_scoped_broker_failing_preflight_on_a_retry_stays_owed_in_its_failed_account(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     both = ("Robinhood", "Public")
     first, placed = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1", public=False)
     _run(tmp_path, db, first, broker=both)
@@ -597,7 +544,7 @@ def test_a_scoped_broker_failing_preflight_on_a_retry_stays_owed_in_its_failed_a
 
 def test_a_failed_account_discovery_on_a_buy_retry_releases_nothing(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     first, _ = _real_estate(tmp_path / "e1", ["R1", "R2"], lambda a: a == "R1")
     _run(tmp_path, db, first, broker=("Robinhood",))
 
@@ -621,7 +568,7 @@ def test_a_failed_account_discovery_on_a_sell_leaves_that_broker_owed_and_sells_
     sell order has no target and is dropped, Public's still sells, and the
     next run sells at Robinhood only. It refused every order in the run."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Public", "Robinhood"]')
+    seed_sell(db, "KAPA", '["Public", "Robinhood"]')
     held = {
         "Robinhood": {"R1": [{"symbol": "KAPA", "quantity": 5}]},
         "Public": {"a1": [{"symbol": "KAPA", "quantity": 3}]},
@@ -646,7 +593,7 @@ def test_a_failed_account_discovery_on_a_sell_leaves_that_broker_owed_and_sells_
 
 def test_an_unconfigured_broker_is_never_owed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     engine = FakeEngine()
     _, data = _run(tmp_path, db, engine, broker=("Public", "Tradier"), configured=_configured("Public"))
 
@@ -656,7 +603,7 @@ def test_an_unconfigured_broker_is_never_owed(tmp_path):
 
 def test_a_broker_owed_and_since_unconfigured_is_released(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     _run(tmp_path, db, FakeEngine(preflight_failures={"Tradier": "halted"}), broker=("Public", "Tradier"))
 
     engine = FakeEngine()
@@ -671,12 +618,12 @@ def test_a_broker_owed_and_since_unconfigured_is_released(tmp_path):
 
 def test_a_source_with_no_configured_broker_stays_pending_and_says_so(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     engine = FakeEngine()
     _, data = _run(tmp_path, db, engine, broker=("Public",), configured=_configured())
 
     assert engine.calls_to("propose_order") == []
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
     assert any("no configured broker" in line for line in data["messages"])
 
 
@@ -684,13 +631,13 @@ def test_a_source_with_no_configured_broker_stays_pending_and_says_so(tmp_path):
 
 def test_a_sell_trigger_waits_for_a_broker_whose_holdings_could_not_be_read(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Public", "Tradier"]')
+    seed_sell(db, "KAPA", '["Public", "Tradier"]')
 
     first = FakeEngine(holdings=_holds({"Public": 3, "Tradier": RuntimeError("login failed")}))
     _, data = _run(tmp_path, db, first)
     assert _proposed(first) == [("sell", 3, ["Public"], None)]
     assert data["executed_sell_triggers"] == []
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
     # Public's read still shows the shares it sold (a stale read): not sold again.
     second = FakeEngine(holdings=_holds({"Public": 3, "Tradier": 2}))
@@ -702,7 +649,7 @@ def test_a_sell_trigger_waits_for_a_broker_whose_holdings_could_not_be_read(tmp_
 
 def test_shares_under_no_account_at_a_scoped_broker_keep_the_trigger_owed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Public", "Robinhood"]')
+    seed_sell(db, "KAPA", '["Public", "Robinhood"]')
     engine = FakeEngine(
         holdings=_holds({"Public": 3, "Robinhood": {"primary": [{"symbol": "KAPA", "quantity": 3}]}})
     )
@@ -710,12 +657,12 @@ def test_shares_under_no_account_at_a_scoped_broker_keep_the_trigger_owed(tmp_pa
 
     assert _proposed(engine) == [("sell", 3, ["Public"], None)]
     assert data["executed_sell_triggers"] == []
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 def test_named_accounts_selling_do_not_close_a_broker_that_also_reported_unnamed_shares(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Robinhood"]')
+    seed_sell(db, "KAPA", '["Robinhood"]')
     robinhood = {
         "Robinhood": {
             "R1": [{"symbol": "KAPA", "quantity": 3}],
@@ -731,12 +678,12 @@ def test_named_accounts_selling_do_not_close_a_broker_that_also_reported_unnamed
     second = FakeEngine(holdings=robinhood)
     _, data = _run(tmp_path, db, second)
     assert second.calls_to("propose_order") == []
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 def test_a_scoped_sell_is_retried_only_in_the_account_that_failed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Robinhood"]')
+    seed_sell(db, "KAPA", '["Robinhood"]')
     robinhood = {
         "Robinhood": {
             "R1": [{"symbol": "KAPA", "quantity": 3}],
@@ -760,7 +707,7 @@ def test_a_scoped_sell_is_retried_only_in_the_account_that_failed(tmp_path):
 
 def test_a_trigger_whose_only_sale_was_one_scoped_account_closes_once_the_rest_is_empty(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Robinhood"]')
+    seed_sell(db, "KAPA", '["Robinhood"]')
     first = FakeEngine(
         holdings={"Robinhood": {"R1": [{"symbol": "KAPA", "quantity": 3}],
                                 "R2": [{"symbol": "KAPA", "quantity": 2}]}},
@@ -796,7 +743,7 @@ def test_a_superseded_trigger_never_sells_twice(tmp_path):
 
     sold = sorted((p["brokers"][0], p["qty"]) for p in second.calls_to("propose_order"))
     assert sold == [("Fennel", 1), ("Tradier", 2)]
-    assert _statuses(db, "pending_sell_triggers") == {1: "superseded", 2: "executed"}
+    assert statuses(db, "pending_sell_triggers") == {1: "superseded", 2: "executed"}
     assert data["executed_sell_triggers"] == [2]
 
 
@@ -838,7 +785,7 @@ def test_a_dry_run_records_nothing_in_the_store(tmp_path):
 
 def test_a_run_with_nothing_to_send_still_reports_what_is_owed(tmp_path):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Tradier"]')
+    seed_sell(db, "KAPA", '["Tradier"]')
     _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({"Tradier": RuntimeError("down")})))
 
     assert data["generated_orders"] == 0
@@ -892,7 +839,7 @@ def _estate_with_unloadable_public(tmp_path, holdings=None):
     """A real engine built as `from_all_brokers` builds one, over an
     account-scoped Robinhood listing R1 and R2 and a Public whose module
     failed to load. Returns the engine and every (broker, account) placed."""
-    from execution.engine import ExecutionEngine
+    from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
     from execution.in_process import BrokerUnavailable
     from harness import fake_broker, make_core
 
@@ -915,7 +862,6 @@ def _estate_with_unloadable_public(tmp_path, holdings=None):
         list_accounts_fn=accounts,
         account_scoped=True,
     )
-    from execution.engine import PermissiveAccountStatusProvider
     engine = ExecutionEngine.from_brokers(
         {"Robinhood": robinhood, "Public": BrokerUnavailable("Public", _UNLOADABLE)},
         provider=PermissiveAccountStatusProvider(),
@@ -925,14 +871,11 @@ def _estate_with_unloadable_public(tmp_path, holdings=None):
 
 
 def test_a_broker_that_failed_to_load_stays_owed_and_never_blocks_the_others(tmp_path):
-    """The eighth audit's probe: the engine dropped a broker whose module
-    failed to resolve while the registry and `configured_brokers` still
-    counted it, so the buy owed it, propose refused it as an unknown broker,
-    and every run stopped with nothing placed anywhere. The engine now holds
-    it unavailable: run 1 places at Robinhood and skips Public with its load
-    failure; run 2 sends only Public, places nothing, re-places nothing."""
+    """The engine holds a broker whose module failed to load as unavailable:
+    run 1 places at Robinhood and skips Public with its load failure; run 2
+    sends only Public and places nothing."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     for run in (1, 2):
         engine, placed = _estate_with_unloadable_public(tmp_path / f"e{run}")
         code, data = _run(tmp_path, db, engine, broker=("Robinhood", "Public"))
@@ -951,7 +894,7 @@ def test_a_broker_that_failed_to_load_stays_owed_and_never_blocks_the_others(tmp
             {"kind": "buy", "id": 1, "ticker": "TSLA", "brokers": ["Public"]}
         ]
 
-    assert _statuses(db, "buy_signals") == {1: "pending"}
+    assert statuses(db, "buy_signals") == {1: "pending"}
     assert _broker_states(db, "buy") == {"Public": "owed", "Robinhood": "done"}
 
     # Public loads again: it alone is sent the buy, and the signal closes.
@@ -963,11 +906,10 @@ def test_a_broker_that_failed_to_load_stays_owed_and_never_blocks_the_others(tmp
 
 
 def test_a_sell_owed_at_a_broker_that_failed_to_load_sells_everywhere_else(tmp_path):
-    """The sell half: the holdings read of a broker the engine did not hold
-    raised a bare GateError out of `automate`, before any order. It is now a
-    failed read of that broker, with its reason, and stays owed."""
+    """The holdings read of an unavailable broker is a failed read of that
+    broker, with its reason: it stays owed and the others sell."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Robinhood", "Public"]')
+    seed_sell(db, "KAPA", '["Robinhood", "Public"]')
     engine, placed = _estate_with_unloadable_public(
         tmp_path / "e", holdings={"R1": [{"symbol": "KAPA", "quantity": 5}]}
     )
@@ -982,7 +924,7 @@ def test_a_sell_owed_at_a_broker_that_failed_to_load_sells_everywhere_else(tmp_p
     assert data["still_owed"] == [
         {"kind": "sell", "id": 1, "ticker": "KAPA", "brokers": ["Public"]}
     ]
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 
@@ -1007,13 +949,10 @@ def _release_note(db, kind, broker):
 
 
 def test_a_buy_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkeypatch):
-    """The tenth audit's probe: automate filtered names through the
-    registry, so once Tradier was removed the buy owed there was reported
-    "not selected this run" every run and never closed. A name the operator
-    can never select is checked every run; `configured` says it cannot be
-    used, and it is released."""
+    """An owed broker the operator can never select again is still checked
+    every run; `configured` says it cannot be used, and it is released."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     _run(tmp_path, db, FakeEngine(preflight_failures={"Tradier": "halted"}), broker=("Public", "Tradier"))
     assert _broker_states(db, "buy") == {"Public": "done", "Tradier": "owed"}
 
@@ -1023,7 +962,7 @@ def test_a_buy_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkeyp
 
     assert second.calls_to("propose_order") == []
     assert data["executed_buy_signals"] == [1]
-    assert _statuses(db, "buy_signals") == {1: "executed"}
+    assert statuses(db, "buy_signals") == {1: "executed"}
     assert _release_note(db, "buy", "Tradier") == ("released", "no longer registered")
     assert "⚠ TSLA buy #1: released Tradier, which is no longer registered" in data["messages"]
     assert not any("not selected" in line for line in data["messages"])
@@ -1031,7 +970,7 @@ def test_a_buy_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkeyp
 
 def test_a_sell_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkeypatch):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Public", "Tradier"]')
+    seed_sell(db, "KAPA", '["Public", "Tradier"]')
     _run(tmp_path, db, FakeEngine(holdings=_holds({"Public": 3, "Tradier": RuntimeError("login failed")})))
     assert _broker_states(db, "sell") == {"Public": "done", "Tradier": "owed"}
 
@@ -1039,17 +978,16 @@ def test_a_sell_owed_at_a_removed_broker_is_released_and_closes(tmp_path, monkey
     _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({"Public": 0})))
 
     assert data["executed_sell_triggers"] == [1]
-    assert _statuses(db, "pending_sell_triggers") == {1: "executed"}
+    assert statuses(db, "pending_sell_triggers") == {1: "executed"}
     assert _release_note(db, "sell", "Tradier") == ("released", "no longer registered")
     assert "⚠ KAPA sell #1: released Tradier, which is no longer registered" in data["messages"]
 
 
 def test_a_trigger_naming_a_removed_broker_reports_it_and_sells_the_rest(tmp_path):
-    """The trigger's broker list was filtered through the registry, so a
-    removed name vanished without a word. It is now reported, never needed,
-    and the trigger closes once the brokers that exist have sold."""
+    """The removed name is reported and never needed, so the trigger closes
+    once the brokers that exist have sold."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Public", "DSPAC"]')
+    seed_sell(db, "KAPA", '["Public", "DSPAC"]')
     engine = FakeEngine(holdings=_holds({"Public": 3}))
     _, data = _run(tmp_path, db, engine)
 
@@ -1060,11 +998,10 @@ def test_a_trigger_naming_a_removed_broker_reports_it_and_sells_the_rest(tmp_pat
 
 
 def test_a_trigger_naming_only_a_removed_broker_says_every_run_what_would_close_it(tmp_path):
-    """The tenth audit's sibling probe. Nothing was ever needed, so nothing
-    placed and nothing can close it here; it was pending silently. Every run
-    now names the removed broker and what would move the trigger."""
+    """Nothing was ever needed, so nothing here can close it: every run names
+    the removed broker and what would move the trigger."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["DSPAC"]')
+    seed_sell(db, "KAPA", '["DSPAC"]')
     for _ in (1, 2):
         engine = FakeEngine(holdings=_holds({}))
         _, data = _run(tmp_path, db, engine)
@@ -1075,7 +1012,7 @@ def test_a_trigger_naming_only_a_removed_broker_says_every_run_what_would_close_
             "⚠ KAPA sell #1: no configured broker to send it to; still pending until a "
             "broker for it is configured or a new stock-back line replaces it"
         ) in data["messages"]
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 _SELL_STUCK = (
@@ -1084,22 +1021,14 @@ _SELL_STUCK = (
 )
 
 
-async def _nothing_configured(brokers):
-    return set()
-
-
 def test_a_sell_whose_only_broker_was_released_unconfigured_says_so_every_run(tmp_path):
-    """The eleventh audit's variant A. Tradier, the trigger's only broker,
-    was owed, then released when it stopped being configured; once it was
-    configured again the trigger stayed pending with no output at all (the
-    line fired only for a source that never needed a broker). Release is
-    final, so configuring Tradier again moves nothing; every run says what
-    would, and `--broker` naming another broker does."""
+    """Release is final, so configuring Tradier again moves nothing; every run
+    says what would, and `--broker` naming another broker does."""
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Tradier"]')
+    seed_sell(db, "KAPA", '["Tradier"]')
     _run(tmp_path, db, FakeEngine(holdings=_holds({"Tradier": RuntimeError("down")})))
 
-    _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({})), configured=_nothing_configured)
+    _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({})), configured=_configured())
     assert "⚠ KAPA sell #1: released Tradier, which is no longer configured" in data["messages"]
     assert _SELL_STUCK in data["messages"]
 
@@ -1107,7 +1036,7 @@ def test_a_sell_whose_only_broker_was_released_unconfigured_says_so_every_run(tm
     _, data = _run(tmp_path, db, engine)
     assert engine.calls_to("propose_order") == []
     assert _SELL_STUCK in data["messages"]
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
     _, data = _run(tmp_path, db, FakeEngine(holdings=_holds({"Public": 2})), broker=("Public",))
     assert data["executed_sell_triggers"] == [1]
@@ -1115,7 +1044,7 @@ def test_a_sell_whose_only_broker_was_released_unconfigured_says_so_every_run(tm
 
 def test_a_sell_whose_only_broker_was_removed_says_so_every_run(tmp_path, monkeypatch):
     db = str(tmp_path / "s.sqlite3")
-    _seed_sell(db, "KAPA", '["Tradier"]')
+    seed_sell(db, "KAPA", '["Tradier"]')
     _run(tmp_path, db, FakeEngine(holdings=_holds({"Tradier": RuntimeError("down")})))
     _remove_from_registry(monkeypatch, "Tradier")
 
@@ -1124,7 +1053,7 @@ def test_a_sell_whose_only_broker_was_removed_says_so_every_run(tmp_path, monkey
         if run == 2:
             assert "⚠ KAPA sell #1: released Tradier, which is no longer registered" in data["messages"]
         assert _SELL_STUCK in data["messages"]
-    assert _statuses(db, "pending_sell_triggers") == {1: "pending"}
+    assert statuses(db, "pending_sell_triggers") == {1: "pending"}
 
 
 def test_a_buy_whose_only_broker_was_released_says_so_until_another_is_selected(tmp_path):
@@ -1135,10 +1064,10 @@ def test_a_buy_whose_only_broker_was_released_says_so_until_another_is_selected(
         "still pending until a run selects a configured broker it has not given up"
     )
     db = str(tmp_path / "s.sqlite3")
-    _seed_buy(db)
+    seed_buys(db, "TSLA")
     _run(tmp_path, db, FakeEngine(preflight_failures={"Tradier": "halted"}), broker=("Tradier",))
 
-    _, data = _run(tmp_path, db, FakeEngine(), broker=("Tradier",), configured=_nothing_configured)
+    _, data = _run(tmp_path, db, FakeEngine(), broker=("Tradier",), configured=_configured())
     assert stuck in data["messages"]
     engine = FakeEngine()
     _, data = _run(tmp_path, db, engine, broker=("Tradier",))

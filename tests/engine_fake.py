@@ -21,7 +21,6 @@ class FakeEngine:
     def __init__(
         self,
         *,
-        store_path: str = ":memory:",
         preflight_failures: dict[str, str] | None = None,
         proposals: list[dict[str, Any] | Exception | None] | None = None,
         executions: list[ExecutionResult | Exception | None] | None = None,

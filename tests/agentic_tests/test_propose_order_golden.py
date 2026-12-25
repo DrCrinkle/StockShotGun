@@ -1,12 +1,7 @@
 """ADR-0006 step-5 golden test for `ExecutionEngine.propose_order` — the one
 propose path every caller (CLI, TUI, operator CLI, MCP server) now shares.
 
-This is the INVERSE of the old `cli_bridge.apply_main_py_gate` characterization
-test (deleted with `cli_bridge` itself, ADR 0006 step 5): that test pinned the
-bridge's divergence from the ideal — one synthetic ``BrokerAccount(broker,
-"primary")`` leg per broker, `dry_run` always `False` regardless of caller
-intent. Now that every caller proposes through `ExecutionEngine.propose_order`,
-this test pins the corrected behavior:
+It pins two things:
 
   1. `targets` on the built `OrderIntent` carries the REAL discovered accounts
      per broker (via `_discover_accounts` -> `list_accounts_at_broker`), not a
@@ -51,9 +46,7 @@ def _fake_spec(name: str, account_ids: list[str]) -> ResolvedBroker:
 @pytest.fixture
 def engine(tmp_path: Path) -> ExecutionEngine:
     core = make_core(tmp_path)
-    # "Public" reports a single account; "Robinhood" reports TWO — proving
-    # propose_order discovers real per-broker accounts instead of minting one
-    # synthetic "primary" leg per broker (the old bridge's behavior).
+    # "Public" has one account and "Robinhood" two, so per-account legs are visible.
     specs = [
         _fake_spec("Public", ["primary"]),
         _fake_spec("Robinhood", ["taxable", "ira"]),

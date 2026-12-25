@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import cli.sweep as sweep_mod
-from cli.common import Brokerage
+from cli.common import Brokerage, _no_sessions
 from cli_runtime import CliRuntimeError, ExitCode
 from engine_fake import FakeEngine
 from execution.engine import UnknownBroker
@@ -75,11 +75,6 @@ def _three_brokers() -> FakeEngine:
     return _engine(Fennel=ARRIVED, Tradier=NO_SESSION, Public=_login_expired())
 
 
-@pytest.fixture
-def brokers():
-    """The three brokers `_args` selects; `_sweep` reads them by default."""
-
-
 def _ctx(mock=False):
     return SimpleNamespace(mock_brokers=mock, output_format="json")
 
@@ -98,10 +93,6 @@ def _args(db_path, **over):
     return SimpleNamespace(**base)
 
 
-async def _no_sessions(brokers):
-    return None
-
-
 def _sweep(args, mock=False, engine=None):
     """Run the handler against `engine` (the three brokers by default); a
     mock run gets the `--mock-brokers` brokerage the command builds."""
@@ -113,7 +104,7 @@ def _sweep(args, mock=False, engine=None):
     )
 
 
-def test_ad_hoc_sweep_envelope_and_classification(tmp_path, brokers):
+def test_ad_hoc_sweep_envelope_and_classification(tmp_path):
     exit_code, data = _sweep(_args(tmp_path / "db.sqlite3"))
 
     assert exit_code == ExitCode.SUCCESS
@@ -149,24 +140,24 @@ def test_ad_hoc_sweep_envelope_and_classification(tmp_path, brokers):
     assert [r["broker"] for r in data["sellable"]] == ["Fennel"]
 
 
-def test_nothing_read_because_a_read_failed_is_a_read_failure(tmp_path, brokers):
+def test_nothing_read_because_a_read_failed_is_a_read_failure(tmp_path):
     exit_code, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Tradier", "Public"]))
     assert exit_code == ExitCode.AUTH_SESSION_FAILURE
     assert {r["status"] for r in data["results"]} == {"skipped", "error"}
 
 
-def test_nothing_read_because_nothing_is_configured_is_credential_missing(tmp_path, brokers):
+def test_nothing_read_because_nothing_is_configured_is_credential_missing(tmp_path):
     exit_code, data = _sweep(_args(tmp_path / "db.sqlite3", broker=["Tradier"]))
     assert exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
     assert {r["status"] for r in data["results"]} == {"skipped"}
 
 
-def test_invalid_ratio_is_rejected(tmp_path, brokers):
+def test_invalid_ratio_is_rejected(tmp_path):
     with pytest.raises(CliRuntimeError):
         _sweep(_args(tmp_path / "db.sqlite3", ratio="abc"))
 
 
-def test_from_trade_sweeps_the_ledger_and_records_what_it_saw(tmp_path, brokers):
+def test_from_trade_sweeps_the_ledger_and_records_what_it_saw(tmp_path):
     db_path = tmp_path / "db.sqlite3"
     trade_id, (position_id,) = seed_trade(
         db_path, "AREB", "1:25", [("Fennel", "A1", 3)], expected_split_date="2026-01-01"
@@ -192,7 +183,7 @@ def test_from_trade_sweeps_the_ledger_and_records_what_it_saw(tmp_path, brokers)
     assert position["observed_qty"] == 1.0
 
 
-def test_from_trade_sweeps_every_position_as_the_ledger_records_it(tmp_path, brokers):
+def test_from_trade_sweeps_every_position_as_the_ledger_records_it(tmp_path):
     # A blind position ("primary": the broker fans out across its accounts
     # itself) reads every account's shares; the old account-keyed lookup never
     # matched it and silently recorded nothing. Different pre-split quantities
@@ -252,7 +243,7 @@ def test_a_broker_the_reader_cannot_read_is_reported_under_its_own_name(tmp_path
     )
 
 
-def test_from_trade_with_no_positions_is_invalid_args(tmp_path, brokers):
+def test_from_trade_with_no_positions_is_invalid_args(tmp_path):
     db_path = tmp_path / "db.sqlite3"
     trade_id, _ = seed_trade(db_path, "AREB", "1:25", [])
     with pytest.raises(CliRuntimeError) as excinfo:
@@ -260,12 +251,12 @@ def test_from_trade_with_no_positions_is_invalid_args(tmp_path, brokers):
     assert excinfo.value.exit_code == ExitCode.INVALID_ARGS
 
 
-def test_from_trade_with_a_ticker_is_rejected(tmp_path, brokers):
-    with pytest.raises(CliRuntimeError):
+def test_from_trade_with_a_ticker_is_rejected(tmp_path):
+    with pytest.raises(CliRuntimeError, match="cannot be combined"):
         _sweep(_args(tmp_path / "db.sqlite3", from_trade=1))
 
 
-def test_from_trade_for_a_missing_trade_is_invalid_args(tmp_path, brokers):
+def test_from_trade_for_a_missing_trade_is_invalid_args(tmp_path):
     with pytest.raises(CliRuntimeError) as excinfo:
         _sweep(
             _args(tmp_path / "db.sqlite3", ticker=None, ratio=None, broker=None, from_trade=99)
@@ -286,13 +277,9 @@ def test_mock_sweep_reads_no_broker(tmp_path, monkeypatch):
 
 
 def test_from_trade_sweeps_the_rest_when_a_position_is_at_a_broker_no_longer_enabled(tmp_path):
-    """The ninth audit's probe, live in the real ledger (DSPAC was removed
-    2026-11-15 with positions still recorded): with no `--broker`, the
-    ledger's broker names were checked against the enabled brokers and one
-    removed broker refused the whole sweep (exit 2). The ledger's names now
-    go to the reader unchecked, so that position is reported on its own, as
-    the router's `run_sweep` reports it, and the rest sweep. Exit policy is
-    unchanged: non-zero only when nothing at all was read."""
+    """The ledger can hold positions at a broker since removed (DSPAC,
+    2026-11-15). That position is reported as an error on its own and the rest
+    sweep."""
     db_path = tmp_path / "db.sqlite3"
     trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("Fennel", "primary", 3), ("DSPAC", "primary", 3)])
     engine = _engine(Fennel=ARRIVED, DSPAC=UnknownBroker("DSPAC"))

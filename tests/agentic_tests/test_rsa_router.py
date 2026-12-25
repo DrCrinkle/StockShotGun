@@ -14,10 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from execution.in_process import InProcessBroker
-from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from execution.engine import ExecutionEngine
 
-from harness import holdings_spec, make_core, rsa_router, seed_trade
+from harness import holdings_spec, rsa_over, seed_trade
 
 
 @pytest.fixture
@@ -37,20 +36,13 @@ def rsa_db(tmp_path: Path) -> tuple[Path, int, list[int]]:
 @pytest.fixture
 def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngine:
     db_path, _, _ = rsa_db
-    core = make_core(tmp_path)
     # FakeA: post-split share arrived (4 shares for 100 * 1/25). FakeB: still
-    # holding pre-split (100 — AMBIGUOUS without date, SHARE_ARRIVED with).
+    # holding its pre-split 100, so awaiting_split.
     specs = [
         holdings_spec("FakeA", {"TSLA": 4.0}),
         holdings_spec("FakeB", {"TSLA": 100.0}),
     ]
-    servers = {s.name: InProcessBroker(s, core=core) for s in specs}
-    return rsa_router(
-        broker_servers=servers,
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    return rsa_over(tmp_path, db_path, *specs)
 
 
 def test_get_rsa_trade_returns_trade_and_positions(
@@ -106,12 +98,10 @@ def test_run_sweep_classifies_awaiting_split_for_unchanged_qty(
     assert fake_b["resolved_status"] == "awaiting_split"
 
 
-def test_run_sweep_resolves_ambiguous_via_processing_window(
-    rsa_db: tuple[Path, int, list[int]], tmp_path: Path
-):
+def test_run_sweep_resolves_ambiguous_via_processing_window(tmp_path: Path):
     """Build a TRUE ambiguous case: pre_split_qty == expected_post_qty (1:1
     split). Observed == pre_split means AMBIGUOUS initially. With the
-    expected_split_date 30 days ago + non-zero window elapsed, the resolver
+    expected_split_date a year ago + non-zero window elapsed, the resolver
     upgrades to SHARE_ARRIVED.
     """
     db_path = tmp_path / "amb.sqlite3"
@@ -123,14 +113,8 @@ def test_run_sweep_resolves_ambiguous_via_processing_window(
         expected_split_date=(date.today() - timedelta(days=365)).isoformat(),
     )
 
-    core = make_core(tmp_path)
     spec = holdings_spec("FakeA", {"AMB": 10.0})
-    r = rsa_router(
-        broker_servers={spec.name: InProcessBroker(spec, core=core)},
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    r = rsa_over(tmp_path, db_path, spec)
     out = asyncio.run(r.run_sweep(trade_id))
     c = out["classifications"][0]
     assert c["initial_status"] == "ambiguous"
@@ -157,13 +141,7 @@ def test_run_sweep_handles_unregistered_broker_gracefully(
     # Add a stranded position for a non-registered broker
     trade_id, _ = seed_trade(db_path, "GME", "1:10", [("GhostBroker", "x", 50)])
 
-    core = make_core(tmp_path)
-    router = rsa_router(
-        broker_servers={},  # NO brokers registered
-        core=core,
-        provider=PermissiveAccountStatusProvider(),
-        store_path=str(db_path),
-    )
+    router = rsa_over(tmp_path, db_path)  # no brokers registered
     out = asyncio.run(router.run_sweep(trade_id))
     assert out["ok"]
     assert out["summary"]["error"] >= 1

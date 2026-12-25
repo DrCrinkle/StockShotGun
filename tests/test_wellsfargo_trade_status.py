@@ -69,7 +69,3 @@ class WellsFargoParsePriceTest(unittest.TestCase):
 
     def test_non_positive_is_none(self):
         self.assertIsNone(_wellsfargo_parse_price("0"))
-
-
-if __name__ == "__main__":
-    unittest.main()

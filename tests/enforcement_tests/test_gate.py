@@ -26,16 +26,15 @@ from harness import make_core
 
 
 class FakeProvider:
-    def __init__(self, settled: float = 10_000.0, day_trades: int = 0, observed: float = 0.0):
+    def __init__(self, settled: float = 10_000.0, observed: float = 0.0):
         self.settled = settled
-        self.day_trades = day_trades
         self.observed = observed
 
     def get_settled_cash(self, broker: str, account_id: str) -> float:
         return self.settled
 
     def get_day_trades_in_window(self, broker: str, account_id: str) -> int:
-        return self.day_trades
+        return 0
 
     def get_observed_qty(self, broker: str, account_id: str, ticker: str) -> float:
         return self.observed

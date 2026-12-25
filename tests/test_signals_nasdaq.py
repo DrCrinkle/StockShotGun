@@ -17,8 +17,7 @@ def load_fixture() -> dict:
 def test_golden_signal_from_fixture():
     """Golden-value regression: pins the exact parse output for the real
     fixture so a swapped date-format bug (e.g. %d/%m/%Y) or a ratio-parsing
-    regression ships red instead of silently passing (None dates are
-    otherwise allowed by test_effective_date_is_iso_or_none)."""
+    regression ships red instead of silently passing."""
     signals = parse_splits_payload(load_fixture())
     assert len(signals) == 18
 
@@ -31,13 +30,6 @@ def test_golden_signal_from_fixture():
 
 
 
-def test_effective_date_is_iso_or_none():
-    signals = parse_splits_payload(load_fixture())
-    for s in signals:
-        if s.effective_date is not None:
-            assert len(s.effective_date) == 10 and s.effective_date[4] == "-"
-
-
 def test_malformed_rows_are_skipped_not_fatal():
     payload = {"data": {"rows": [
         {"symbol": "GOOD", "ratio": "1 : 10", "executionDate": "7/14/2026"},
@@ -45,6 +37,7 @@ def test_malformed_rows_are_skipped_not_fatal():
         {"symbol": "PERCENT", "ratio": "5%", "executionDate": "7/14/2026"},
         {"ratio": "1 : 10", "executionDate": "7/14/2026"},  # no symbol
         {"symbol": " gme ", "ratio": "1 : 10", "executionDate": "7/14/2026"},
+        {"symbol": "ZERO", "ratio": "0 : 10", "executionDate": "7/14/2026"},
     ]}}
     signals = parse_splits_payload(payload)
     assert [s.ticker for s in signals] == ["GOOD", "GME"]
@@ -74,12 +67,3 @@ def test_empty_payload_returns_empty_list():
     assert parse_splits_payload({"data": "err"}) == []
     assert parse_splits_payload({"data": 5}) == []
     assert parse_splits_payload({"data": {"rows": "nope"}}) == []
-
-
-def test_zero_numerator_ratio_excluded():
-    payload = {"data": {"rows": [
-        {"symbol": "ZERO", "ratio": "0 : 10", "executionDate": "7/14/2026"},
-        {"symbol": "REV", "ratio": "1 : 10", "executionDate": "7/15/2026"},
-    ]}}
-    signals = parse_splits_payload(payload)
-    assert [s.ticker for s in signals] == ["REV"]

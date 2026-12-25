@@ -1,8 +1,4 @@
-"""One reading of a position for display, shared by `holdings` and the TUI.
-
-The two used to split Webull's `profile:account` key themselves and disagree
-on value: the CLI fell back to `price * quantity`, the TUI showed N/A.
-"""
+"""One reading of a position for display, shared by `holdings` and the TUI."""
 
 from __future__ import annotations
 

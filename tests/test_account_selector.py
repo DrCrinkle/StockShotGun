@@ -36,6 +36,7 @@ class ParseAccountSelectorsTest(unittest.TestCase):
         with self.assertRaises(AccountSelectorError) as ctx:
             parse_account_selectors(["ACCT1001"])
         self.assertIn("Broker:account_id", str(ctx.exception))
+        self.assertIn("'ACCT1001'", str(ctx.exception))
 
     def test_empty_broker_is_rejected(self):
         with self.assertRaises(AccountSelectorError):
@@ -50,11 +51,6 @@ class ParseAccountSelectorsTest(unittest.TestCase):
         self.assertEqual(
             parse_account_selectors(["Webull:main:U123"]), {"Webull": ["main:U123"]}
         )
-
-    def test_error_names_the_offending_value(self):
-        with self.assertRaises(AccountSelectorError) as ctx:
-            parse_account_selectors(["nonsense"])
-        self.assertIn("nonsense", str(ctx.exception))
 
 
 class AccountFlagParsingTest(unittest.TestCase):
@@ -78,7 +74,3 @@ class AccountFlagParsingTest(unittest.TestCase):
         )
         self.assertEqual(args.broker, ["SoFi"])
         self.assertEqual(args.account, ["SoFi:A1"])
-
-
-if __name__ == "__main__":
-    unittest.main()
