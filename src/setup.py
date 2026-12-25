@@ -39,6 +39,23 @@ def _env_text(value: str) -> str | None:
     return None
 
 
+def _save(name: str, value: str) -> bool:
+    """Write `name` to .env, or leave the file as it was and return False when
+    the value would not read back unchanged or another line would load
+    differently (an unclosed quote elsewhere can swallow a quoted value)."""
+    text = _env_text(value)
+    if text is None:
+        return False
+    settings.ENV_FILE.touch(mode=0o600)
+    original = settings.ENV_FILE.read_bytes()
+    before = dotenv_values(settings.ENV_FILE, interpolate=False)
+    set_key(settings.ENV_FILE, name, text, quote_mode="never")
+    if dotenv_values(settings.ENV_FILE, interpolate=False) == {**before, name: value}:
+        return True
+    settings.ENV_FILE.write_bytes(original)
+    return False
+
+
 def setup(broker_filter=None):
     """Run interactive credential setup.
 
@@ -97,20 +114,18 @@ def setup(broker_filter=None):
     for spec in registry.all_specs():
         for cred in spec.credentials:
             value = os.getenv(cred.env)
-            if not value:
-                continue
-            text = _env_text(value)
-            if text is None:
+            if value and not _save(cred.env, value):
                 unsaved.append(cred.env)
-            else:
-                set_key(settings.ENV_FILE, cred.env, text, quote_mode="never")
     print("Credentials saved to .env")
     for name in unsaved:
-        print(f"⚠️  {name} was not saved: .env cannot hold this value unchanged. "
-              "Any earlier value was kept.")
+        print(f"⚠️  {name} was not saved: .env would not read it back unchanged, or an "
+              "unclosed quote in .env blocks it. The file was left as it was.")
 
     print("\nValidating final configuration...")
-    ready = [s.name for s in registry.all_specs() if not s.missing_credentials()]
+    ready = [
+        s.name for s in registry.all_specs()
+        if not s.missing_credentials() and not any(c.env in unsaved for c in s.credentials)
+    ]
     if ready:
         print(f"✅ Configuration complete! Services ready: {', '.join(ready)}")
     else:

@@ -5,7 +5,7 @@ project: StockShotGun
 effort: E3
 effort_source: classifier
 phase: climbing
-progress: 100/103
+progress: 103/106
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
 updated: 2026-12-25
@@ -206,9 +206,12 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 - [x] ISC-72.2: Automate names every buy whose recap date cannot be read.
 - [x] ISC-73: An agent CLI `--brokers` value naming no broker is refused before any proposal.
 - [x] ISC-74: A sell whose outcome is unknown leaves the run's orders at other brokers still sent.
-- [x] ISC-74.1: Anti: a second order goes to a broker whose earlier outcome is unresolved.
+- [x] ISC-74.1: Anti: a signal's second order goes to a broker where its earlier outcome is unresolved.
+- [x] ISC-74.2: An `automate` order left unsent is named in the output.
+- [x] ISC-74.3: An `automate` run that leaves an order unsent exits non-zero.
 - [x] ISC-75: A credential setup saves reads back from `.env` unchanged.
 - [x] ISC-75.1: Setup names any credential `.env` cannot hold unchanged instead of saving it altered.
+- [x] ISC-75.2: Anti: saving a credential changes what another `.env` line loads.
 - [x] ISC-76: The ledger backfill records each account at the quantity that account bought.
 - [x] ISC-76.1: Anti: rerunning the backfill adds a second open trade for buys already stored at other quantities.
 
@@ -343,8 +346,11 @@ Run from the repository root using the isolated harness below. Each command cove
 | ISC-73 | bash | Empty and comma-only broker lists | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_cli.py -k empty_broker_list` | | | build | 1 |
 | ISC-74 | bash | Unknown first sell, other broker still sells | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_automate_targets.py -k unknown_sell_outcome` | | | build | 1 |
 | ISC-74.1 | bash | Held broker's second order is withdrawn | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_automate_targets.py -k unknown_sell_outcome` | | | build | 1 |
+| ISC-74.2 | bash | Claim lost to another run, alone and beside a skip | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_automate_targets.py -k "overlap_dispatches or lost_claim"` | | | build | 1 |
+| ISC-74.3 | bash | Claim lost to another run, alone and beside a skip | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_automate_targets.py -k "overlap_dispatches or lost_claim"` | | | build | 1 |
 | ISC-75 | bash | Passwords with spaces, hashes, quotes and backslashes | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_setup.py -k reads_back_exactly` | | | build | 1 |
 | ISC-75.1 | bash | Value the file would expand | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_setup.py -k cannot_hold` | | | build | 1 |
+| ISC-75.2 | bash | Unclosed quote elsewhere in the file | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_setup.py -k another_line` | | | build | 1 |
 | ISC-76 | bash | Mixed quantities, repeat buys and a missing quantity | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_backfill_rsa_ledger.py` | | | build | 1 |
 | ISC-76.1 | bash | Rerun over wrong old quantities | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_backfill_rsa_ledger.py -k rerun` | | | build | 1 |
 
@@ -386,10 +392,12 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 | F10-Observability | Router + per-broker MCP invocation logging with structured fields; audit log hash chain verification command | ISC-30, ISC-31, ISC-32, ISC-45 | F0, F2a, F2b | yes |
 | F12-PublicSellFeeGuard | **SHIPPED 2026-12-17.** Regular-session hold on Public sells (`src/market_hours.py`, `publicValidate`, guard in `publicTrade`) and fee read-back from Public's account history for every placed sell | ISC-60, ISC-61, ISC-62 | — | no |
 | F11-TestSuite | `tests/mcp/` + `tests/enforcement/` covering safety gates, anti-criteria, intent-binding, idempotency, reconciliation, circuit breaker | ISC-33, ISC-34, ISC-35, ISC-36 | F0, F4, F5-Safety-Wiring, F6 | no |
-| F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills, unpadded dates, empty broker lists, held sells, saved credentials and backfilled quantities | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-67.3, ISC-71, ISC-71.1, ISC-72, ISC-72.1, ISC-72.2, ISC-73, ISC-74, ISC-74.1, ISC-75, ISC-75.1, ISC-76, ISC-76.1 | F0, F13 | no |
+| F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills, unpadded dates, empty broker lists, held sells, saved credentials and backfilled quantities | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-67.3, ISC-71, ISC-71.1, ISC-72, ISC-72.1, ISC-72.2, ISC-73, ISC-74, ISC-74.1, ISC-74.2, ISC-74.3, ISC-75, ISC-75.1, ISC-75.2, ISC-76, ISC-76.1 | F0, F13 | no |
 | F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
 ## Decisions
+
+- **2026-12-25 · ERR-20261225-182720-ebb5, follow-up from the independent review of those four fixes.** ISC-74.1, ISC-74.2, ISC-74.3, ISC-75.2. The review found no duplicate-order path. Causes and decisions: an unsent order appeared only as a message and could exit 3 beside a skipped broker, so it now has its own `unsent` list and always fails the run; setup checked a value alone, not in the real file, so it now rereads the file and restores it if any other line changed. ISC-74.1 is reworded to what the code always did: holds are per signal, so a different signal can still order at that broker. Each test failed before its fix.
 
 - **2026-12-25 · ERR-20261225-182720-ebb5, backfill rerun.** ISC-76.1. Cause: the ledger refuses only an identical set of positions, so correcting the backfill's quantities made a rerun over an old wrong trade look new and add a second one. Decision: the script names the existing open trade and adds nothing. It does not rewrite stored quantities; those need correcting by hand. The test failed before the fix.
 

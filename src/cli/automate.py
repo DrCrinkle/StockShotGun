@@ -512,7 +512,7 @@ async def _automate(
             order_runs.extend(run for _ in planned)
             close(run)
 
-    unsent: list[Order] = []
+    unsent: list[dict[str, Any]] = []
 
     def claim(outcome: OrderOutcome) -> bool:
         """Hold the order's brokers for it, or leave it unsent: an earlier
@@ -526,11 +526,15 @@ async def _automate(
         if rsa.claim_targets(run.kind, run.source_id, proposal['accounts_by_broker'],
                              proposal['proposal_id'], datetime.now()):
             return True
-        unsent.append(outcome.order)
         run.targets = rsa.source_targets(run.kind, run.source_id)
-        messages(f"⚠ {run.label}: {', '.join(proposal['accounts_by_broker'])} not sent "
-                 f"(quantity {outcome.order.quantity}): stale plan or unresolved dispatch; "
-                 "reconcile before retrying")
+        brokers = list(proposal['accounts_by_broker'])
+        unsent.append(dict(kind=run.kind, id=run.source_id, ticker=run.ticker,
+                           quantity=outcome.order.quantity, brokers=brokers))
+        held = any(run.targets.brokers.get(b) == 'held' for b in brokers)
+        why = ('an earlier order there is unresolved; reconcile before retrying' if held
+               else 'another run changed what is owed after this one planned it')
+        messages(f"⚠ {run.label}: {', '.join(brokers)} not sent "
+                 f"(quantity {outcome.order.quantity}): {why}")
         return False
 
     def record(outcome: OrderOutcome) -> None:
@@ -564,6 +568,7 @@ async def _automate(
         return {
             "automation": True,
             **({'held': holds()} if holds() else {}),
+            **({'unsent': unsent} if unsent else {}),
             **fields,
             "ingestion": ingestion,
             "today_mmdd": today_mmdd,
@@ -598,6 +603,8 @@ async def _automate(
             on_executed=record,
         )
     except CliRuntimeError as error:
+        if unsent:
+            error.details = {**(error.details or {}), 'unsent': unsent}
         refused = error.__cause__
         if (
             not rehearsal
@@ -612,7 +619,10 @@ async def _automate(
     # Skips are counted, not listed in the per-order statuses.
     exit_code, results = render_submission(submission, context, nothing_proposed=None)
 
-    if (holds() or unsent) and exit_code == ExitCode.SUCCESS:
+    if ((holds() or unsent) and exit_code == ExitCode.SUCCESS) or (
+        # An order left unsent is a failure, even when all else was skipped.
+        unsent and exit_code == ExitCode.CONFIG_CREDENTIAL_MISSING
+    ):
         exit_code = ExitCode.PARTIAL_BROKER_FAILURE if results['successful'] else ExitCode.FULL_BROKER_FAILURE
     if not submission.proposed:
         return exit_code, envelope(

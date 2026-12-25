@@ -106,10 +106,16 @@ def test_overlap_dispatches_once(tmp_path, phase, monkeypatch):
         return await original(**kw)
 
     monkeypatch.setattr(first, phase, interleave)
-    try:
-        _run(tmp_path, db, first, broker=('Public',))
-    except CliRuntimeError as exc:
-        assert exc.exit_code == ExitCode.FULL_BROKER_FAILURE
+    code, data = _run(tmp_path, db, first, broker=('Public',))
+    if phase == 'validate_targets':  # the other run placed it before this one could
+        assert code == ExitCode.FULL_BROKER_FAILURE
+        assert data['unsent'] == [
+            {'kind': 'buy', 'id': 1, 'ticker': 'TSLA', 'quantity': 1, 'brokers': ['Public']}
+        ]
+        assert any('another run' in m for m in data['messages'])
+        assert not any('reconcile' in m for m in data['messages'])
+    else:
+        assert code == ExitCode.SUCCESS and 'unsent' not in data
     assert sum(len(e.calls_to('execute_order')) for e in (first, second)) == 1
     assert statuses(db, 'buy_signals') == {1: 'executed'}
 
@@ -1112,3 +1118,21 @@ def test_an_unknown_sell_outcome_holds_its_broker_and_the_other_brokers_still_se
     assert data['held'][0]['brokers'] == ['Robinhood']
     assert any('Robinhood not sent' in m for m in data['messages'])
     assert data['results']['successful'] == 1
+
+
+def test_a_lost_claim_beside_a_skipped_broker_is_a_failure_and_is_printed(
+    tmp_path, monkeypatch, capsys
+):
+    """Nothing placed or failed and one broker skipped would otherwise read as
+    missing configuration (exit 3)."""
+    db = str(tmp_path / 's.db')
+    monkeypatch.setattr(RsaService, 'claim_targets', lambda *a, **k: False)
+    engine = FakeEngine(
+        holdings=_holds({'Public': 1, 'Tradier': 1}), preflight_failures={'Tradier': 'closed'}
+    )
+    code, _ = _run(
+        tmp_path, db, engine, recap=STOCK_BACK.format('Public and Tradier'), output_format='text'
+    )
+    assert code == ExitCode.FULL_BROKER_FAILURE
+    assert not engine.calls_to('execute_order')
+    assert 'Public not sent' in capsys.readouterr().out

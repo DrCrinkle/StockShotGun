@@ -98,3 +98,21 @@ def test_a_password_the_file_cannot_hold_is_reported_not_saved_altered(
     out = capsys.readouterr().out
     assert "CHASE_PASS was not saved" in out
     assert "x${HOME}y" not in out
+    assert not [line for line in out.splitlines() if "Services ready" in line and "Chase" in line]
+
+
+def test_saving_never_changes_what_another_line_loads(monkeypatch, tmp_path, capsys):
+    """An unclosed quote earlier in the file (an older setup could write one)
+    would swallow every line up to the quotes of a newly quoted value."""
+    env_file = tmp_path / ".env"
+    before = "BROKEN='abc\nHEADLESS=true\nCHASE_PASS=old\nCHASE_USER=me\n"
+    env_file.write_text(before)
+    monkeypatch.setattr(settings, "ENV_FILE", env_file)
+    typed = iter(["me", "ab #1"])
+    monkeypatch.setattr("builtins.input", lambda _text="": next(typed))
+
+    setup.setup(["Chase"])
+
+    saved = dotenv_values(env_file)
+    assert (saved["HEADLESS"], saved["CHASE_PASS"], saved["CHASE_USER"]) == ("true", "old", "me")
+    assert "CHASE_PASS was not saved" in capsys.readouterr().out
