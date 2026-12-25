@@ -5,7 +5,7 @@ project: StockShotGun
 effort: E3
 effort_source: classifier
 phase: climbing
-progress: 91/94
+progress: 92/95
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
 updated: 2026-12-25
@@ -202,6 +202,7 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 - [x] ISC-45.3: Fill evidence that cannot be recorded halts trading until an operator reset.
 - [x] ISC-72: A recap date header without leading zeros dates the buys under it.
 - [x] ISC-72.1: Anti: an unreadable recap date header drops the buys under it.
+- [x] ISC-72.2: Automate names every buy whose recap date cannot be read.
 
 ## Test Strategy
 
@@ -329,6 +330,7 @@ Run from the repository root using the isolated harness below. Each command cove
 | ISC-45.3 | bash | Malformed fill halts | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_tastytrade_order.py -k unrecordable_fill` | | | build | 1 |
 | ISC-72 | bash | Unpadded date header | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_recap_ingest.py -k date_header` | | | build | 1 |
 | ISC-72.1 | bash | Unreadable date header | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_recap_ingest.py -k date_header` | | | build | 1 |
+| ISC-72.2 | bash | Unreadable date is reported | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_cli_automate_golden.py -k unreadable_date` | | | build | 1 |
 
 ## Harness
 
@@ -368,19 +370,20 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 | F10-Observability | Router + per-broker MCP invocation logging with structured fields; audit log hash chain verification command | ISC-30, ISC-31, ISC-32, ISC-45 | F0, F2a, F2b | yes |
 | F12-PublicSellFeeGuard | **SHIPPED 2026-12-17.** Regular-session hold on Public sells (`src/market_hours.py`, `publicValidate`, guard in `publicTrade`) and fee read-back from Public's account history for every placed sell | ISC-60, ISC-61, ISC-62 | — | no |
 | F11-TestSuite | `tests/mcp/` + `tests/enforcement/` covering safety gates, anti-criteria, intent-binding, idempotency, reconciliation, circuit breaker | ISC-33, ISC-34, ISC-35, ISC-36 | F0, F4, F5-Safety-Wiring, F6 | no |
-| F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills and unpadded dates | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-71, ISC-71.1, ISC-72, ISC-72.1 | F0, F13 | no |
+| F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills and unpadded dates | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-71, ISC-71.1, ISC-72, ISC-72.1, ISC-72.2 | F0, F13 | no |
 | F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
 ## Decisions
 
-- **2026-12-25 · ERR-20261225-151643-224b, low-risk slop cuts.** Removes duplicate tests, unused code, stale comments and pasted logic that the 2026-12-24 audit found and a second agent failed to defend. No behaviour or criterion changes. Every deleted test has a named surviving test. Left alone: findings that reopen a recorded decision or change a published MCP tool description, and all medium- and high-risk findings.
+- **2026-12-25 · ERR-20261225-151643-224b, low-risk slop cuts.** Removes duplicate tests, unused code, stale comments and pasted logic that the 2026-12-24 audit found and a second agent failed to defend. No behaviour or criterion changes. The audit named a surviving test for each deleted one; line and branch coverage of `src/` is compared before and after. Left alone: findings that reopen a recorded decision or change a published MCP tool description, and all medium- and high-risk findings.
 
 - **2026-12-25 · ERR-20261225-151643-224b, five live-order bugs from the slop audit (F14).** ISC-71, ISC-71.1, ISC-42.1, ISC-67.2, ISC-45.2, ISC-45.3, ISC-72, ISC-72.1. Each test failed before its fix. Causes and decisions:
   - Robinhood holdings: robin_stocks turns a failed GET into an empty result, which was cached for five minutes. Holdings reads now use the shared session directly and raise; an empty account list is also an error. One unreadable instrument fails the whole Robinhood read, because it could be the ticker being swept.
   - Freeze: checked again when a leg executes. The token is consumed, the refusal is audited and the reserved budget is released, as for an open breaker.
   - TUI: a refusal drops only the refused order and requeues the rest; nothing is resubmitted without another click. Known limit: orders proposed before the refusal hold their daily budget until those proposals expire (300 s), so an immediate resubmit can hit the cap.
   - Fill evidence: a fill that cannot be recorded no longer fails the placed leg. It halts trading, as a Filled reply without details already did.
-  - Recap: an unpadded date is stored padded. A date that cannot be read keeps its buys listed but never due.
+  - Recap: an unpadded date is stored padded. A date that cannot be read keeps its buys listed but never due, and `automate` names them (ISC-72.2).
+  - Limit of ISC-45.3: if the audit log itself cannot be written, no halt can be stored. The leg still reads as placed and says so, its budget stays reserved, and the next proposal fails on the same log.
 
 - **2026-12-22 · verification for ERR-20261222-035401-06bc.** Of 28 open at `6bc12fd`, 25 now have local evidence. The suite passed 1,188 tests with one dependency warning, including 178 MCP tests under network isolation and mypy on 188 files. The CLI rehearsal retained 10 TSLA across 13 mock destinations, the TUI drew and exited without submitting, and the initialized router returned all enabled names. The README demo uses two mock destinations at $25 each. The independent review's cash reservation, overlapping lot, late cash and missing fill cases were reproduced and corrected. The gate measures submitted commitments, not eventual execution proceeds.
 - **Remaining evidence:** ISC-38 needs the exact clean-checkout timing that the permission check refused. ISC-44 needs authoritative settled-cash semantics beyond the installed SDK's cash, pending cash, withdrawal and available-funds fields. ISC-45 needs complete delayed-fill coverage, not just immediate fills and confirmed operator reports. No live access was used. No command run here proves live settlement, ongoing drawdown monitoring or a broker fill feed.

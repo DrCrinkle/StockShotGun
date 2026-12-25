@@ -57,7 +57,7 @@ from cli.common import (
 )
 from execution.engine import UnknownAccountError
 from orders.submission import Emit, Order, OrderOutcome, OrderRefused
-from rsa_domain.dates import in_year
+from rsa_domain.dates import in_year, is_mmdd
 
 # Whether a broker is sent one leg per account: the engine's answer
 # (`ExecutionEngine.account_scoped`), the same flag that made the legs, so
@@ -395,9 +395,15 @@ async def _automate(
         except ValueError as exc:
             raise CliRuntimeError('Expected a unique --order-limit buy:XYZ=5 or sell:XYZ=5', ExitCode.INVALID_ARGS) from exc
     today_mmdd = today_date.strftime("%m/%d")
-    _, ingestion = rsa.ingest_recap(recap_text, now)
+    recap, ingestion = rsa.ingest_recap(recap_text, now)
     available = registry.enabled_names()
     messages = MessageSink(context)
+    for buy in recap.upcoming:
+        if buy.date_mmdd and not is_mmdd(buy.date_mmdd):
+            messages(
+                f"⚠ BUY {buy.ticker}: the recap date {buy.date_mmdd!r} cannot be read, so it will "
+                "never be bought; correct the date in the recap (MM/DD) and run it again"
+            )
     rehearsal = is_rehearsal(context)
 
     # (kind, id, ticker, brokers this run selects for it)

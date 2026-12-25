@@ -30,6 +30,15 @@ def parse_mmdd(text: str) -> tuple[int, int]:
     return month, day
 
 
+def is_mmdd(text: str) -> bool:
+    """True when `parse_mmdd` can read it."""
+    try:
+        parse_mmdd(text)
+    except ValueError:
+        return False
+    return True
+
+
 def to_mmdd(day: date) -> str:
     """A date as the year-less MM/DD that `buy_signals.target_date` stores."""
     return day.strftime("%m/%d")

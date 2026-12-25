@@ -409,6 +409,18 @@ ENZN - OTC - 1:100 merger
 """
 
 
+def test_automate_says_when_a_buy_has_an_unreadable_date(tmp_path, db):
+    recap = tmp_path / "recap.txt"
+    recap.write_text("-UPCOMING BUYS-\n-9/31-\nZOOZ - 1:20\n", encoding="utf-8")
+    engine = FakeEngine()
+
+    exit_code, data = _automate(str(recap), db, engine)
+
+    assert exit_code == ExitCode.SUCCESS
+    assert engine.calls_to("propose_order") == []
+    assert any("BUY ZOOZ: the recap date '9/31' cannot be read" in line for line in data["messages"])
+
+
 def test_automate_stores_every_recap_tier(tmp_path, db):
     recap = tmp_path / "recap.txt"
     recap.write_text(WATCHLIST_RECAP, encoding="utf-8")
