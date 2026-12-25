@@ -91,7 +91,7 @@ The budget is per **engine leg**. Live admission now rejects missing or nonposit
 | Absent | Selected, configured, source still pending | Broker `owed`. A narrower selection does not forget previous debts. A failed login is not absence of configuration. |
 | `owed` | Broker removed or no longer configured | `released`; a failed scoped account no longer listed can also be released. Neither is a placement. |
 | `owed` | Preflight/discovery/read fails | Remain owed. No dispatch claim on an order that never reaches execution. |
-| `owed` | Immediately before live execution | `BEGIN IMMEDIATE`: recheck pending source, every proposed broker owed and account not placed/released; change all proposed brokers to `held` with proposal reference or none. Commit before network I/O. A stale plan fails without dispatch. |
+| `owed` | Immediately before live execution | `BEGIN IMMEDIATE`: recheck pending source, every proposed broker owed and account not placed/released; change all proposed brokers to `held` with proposal reference or none. Commit before network I/O. A stale plan is left unsent, its proposal withdrawn and the run exits non-zero; the run's other orders continue. |
 | `held` | Owning proposal definitely rejected or failed | Return to `owed`; scoped definite failures become `failed`. A retry selects only still-failed accounts when available. |
 | `held` | Successful scoped leg | Account `placed`. Broker returns to `owed` until all expected accounts have placed; then `done`. Several quantity groups can complete one broker. |
 | `held` | Blind placement reported | Broker `done`; no per-account success inference is possible from a single boolean. |

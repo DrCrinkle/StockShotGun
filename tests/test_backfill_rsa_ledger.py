@@ -143,6 +143,21 @@ def test_a_rerun_is_refused_as_a_duplicate_not_written_twice(tmp_path: Path):
     assert len(RsaService(store).status().trades) == 1
 
 
+def test_a_rerun_over_wrong_old_quantities_names_the_trade_and_adds_none(tmp_path: Path):
+    """The script once stored every account at the first leg's quantity. A
+    rerun computes other quantities for the same buys: still one trade."""
+    legs = [("Fennel", "F-1", 1.0), ("Fennel", "F-2", 2.0), ("Robinhood", "R-1", 5.0)]
+    old = _audit_of(tmp_path, *(_leg(b, a, "KAPA", qty=1.0) for b, a, _ in legs))
+    assert _run(tmp_path, dry_run=False, audit=old)[0] == 1
+
+    audit = _audit_of(tmp_path, *(_leg(b, a, "KAPA", qty=q) for b, a, q in legs))
+    written, lines, store = _run(tmp_path, dry_run=False, audit=audit)
+
+    assert written == 0
+    (trade,) = RsaService(store).status().trades
+    assert any(f"trade #{trade.id}" in line and "other quantities" in line for line in lines)
+
+
 def test_main_parses_its_arguments(tmp_path: Path):
     assert backfill_script.main(
         ["--audit", str(_audit(tmp_path)), "--db-path", str(tmp_path / "s.sqlite3"),

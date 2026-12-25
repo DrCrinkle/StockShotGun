@@ -5,7 +5,7 @@ project: StockShotGun
 effort: E3
 effort_source: classifier
 phase: climbing
-progress: 99/102
+progress: 100/103
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
 updated: 2026-12-25
@@ -210,6 +210,7 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 - [x] ISC-75: A credential setup saves reads back from `.env` unchanged.
 - [x] ISC-75.1: Setup names any credential `.env` cannot hold unchanged instead of saving it altered.
 - [x] ISC-76: The ledger backfill records each account at the quantity that account bought.
+- [x] ISC-76.1: Anti: rerunning the backfill adds a second open trade for buys already stored at other quantities.
 
 ## Test Strategy
 
@@ -345,6 +346,7 @@ Run from the repository root using the isolated harness below. Each command cove
 | ISC-75 | bash | Passwords with spaces, hashes, quotes and backslashes | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_setup.py -k reads_back_exactly` | | | build | 1 |
 | ISC-75.1 | bash | Value the file would expand | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_setup.py -k cannot_hold` | | | build | 1 |
 | ISC-76 | bash | Mixed quantities, repeat buys and a missing quantity | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_backfill_rsa_ledger.py` | | | build | 1 |
+| ISC-76.1 | bash | Rerun over wrong old quantities | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_backfill_rsa_ledger.py -k rerun` | | | build | 1 |
 
 ## Harness
 
@@ -384,10 +386,12 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 | F10-Observability | Router + per-broker MCP invocation logging with structured fields; audit log hash chain verification command | ISC-30, ISC-31, ISC-32, ISC-45 | F0, F2a, F2b | yes |
 | F12-PublicSellFeeGuard | **SHIPPED 2026-12-17.** Regular-session hold on Public sells (`src/market_hours.py`, `publicValidate`, guard in `publicTrade`) and fee read-back from Public's account history for every placed sell | ISC-60, ISC-61, ISC-62 | — | no |
 | F11-TestSuite | `tests/mcp/` + `tests/enforcement/` covering safety gates, anti-criteria, intent-binding, idempotency, reconciliation, circuit breaker | ISC-33, ISC-34, ISC-35, ISC-36 | F0, F4, F5-Safety-Wiring, F6 | no |
-| F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills, unpadded dates, empty broker lists, held sells, saved credentials and backfilled quantities | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-67.3, ISC-71, ISC-71.1, ISC-72, ISC-72.1, ISC-72.2, ISC-73, ISC-74, ISC-74.1, ISC-75, ISC-75.1, ISC-76 | F0, F13 | no |
+| F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills, unpadded dates, empty broker lists, held sells, saved credentials and backfilled quantities | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-67.3, ISC-71, ISC-71.1, ISC-72, ISC-72.1, ISC-72.2, ISC-73, ISC-74, ISC-74.1, ISC-75, ISC-75.1, ISC-76, ISC-76.1 | F0, F13 | no |
 | F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
 ## Decisions
+
+- **2026-12-25 · ERR-20261225-182720-ebb5, backfill rerun.** ISC-76.1. Cause: the ledger refuses only an identical set of positions, so correcting the backfill's quantities made a rerun over an old wrong trade look new and add a second one. Decision: the script names the existing open trade and adds nothing. It does not rewrite stored quantities; those need correcting by hand. The test failed before the fix.
 
 - **2026-12-25 · ERR-20261225-182720-ebb5, the audit's last four fix-first bugs (F14).** ISC-73, ISC-74, ISC-74.1, ISC-75, ISC-75.1, ISC-76. Each test failed before its fix. Causes and decisions:
   - Agent CLI: an empty `--brokers` parsed to an empty list, which fell through to "every broker". Only leaving the flag out means all.

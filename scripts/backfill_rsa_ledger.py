@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any
 
 import settings
+from brokers.accounts import is_blind
+from rsa_domain.ratio import canonical_ratio
 from rsa_domain.service import RsaService, TradeRefused
 from rsa_domain.sweep import HoldingsReader
 
@@ -128,6 +130,30 @@ def plan_trades(
     return planned
 
 
+def _stored_with_other_quantities(rsa: RsaService, planned: PlannedTrade) -> int | None:
+    """The open trade that already holds exactly these accounts for this split
+    at other quantities. This script once stored every account at the first
+    leg's quantity, so a rerun must not add those buys a second time.
+    `record_trade` itself refuses an identical set."""
+    blind = {str(leg["broker"]) for leg in planned.legs if is_blind(leg["account_id"])}
+
+    def account(broker: str, account_id: str | None) -> tuple[str, str]:
+        return broker, "" if broker in blind else account_id or ""
+
+    wanted = {account(str(leg["broker"]), leg["account_id"]): leg["qty"] for leg in planned.legs}
+    for trade in rsa.status().trades:
+        if (
+            trade.ticker != planned.ticker
+            or not trade.is_open
+            or canonical_ratio(trade.split_ratio) != canonical_ratio(planned.ratio)
+        ):
+            continue
+        stored = {(account(p.broker, p.account_id), p.pre_split_qty) for p in trade.positions}
+        if {key for key, _ in stored} == set(wanted) and stored != set(wanted.items()):
+            return trade.id
+    return None
+
+
 async def backfill(
     *,
     audit_path: Path,
@@ -175,6 +201,11 @@ async def backfill(
     written = 0
     for p in writable:
         assert p.ratio is not None
+        stored = _stored_with_other_quantities(rsa, p)
+        if stored is not None:
+            emit(f"  ✗ {p.ticker}: open trade #{stored} already holds these accounts at other "
+                 "quantities; nothing added, its quantities need correcting by hand")
+            continue
         execution = {
             "ticker": p.ticker,
             "dry_run": False,

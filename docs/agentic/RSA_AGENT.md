@@ -134,7 +134,7 @@ The router uses `RsaService` and `RsaStore` in `src/rsa_domain/service.py` and `
 | Table | What persists |
 |---|---|
 | `rsa_trades` | Trade ID, ticker, split terms, optional signal link, creation time and notes. Creation time is not the buy fill date. |
-| `rsa_positions` | One row per trade, broker and account after expansion. `pre_split_qty` is the order quantity, not the broker's total or a verified fill. |
+| `rsa_positions` | One row per trade, broker and account after expansion. `pre_split_qty` is the leg's own `qty` when the execution carries one, else the order quantity; it is not the broker's total or a verified fill. |
 | `rsa_execution_legs` | Original dispatch identity: `(broker, account_id, execution_key)` links the leg's `idempotency_key` to the trade **before** any account expansion. |
 | `sweep_state` | Latest accepted status and quantities, first and last check times, and any recorded `sold_at`. |
 | `sweep_history` | One append per accepted persisted observation, including its time and details. |
