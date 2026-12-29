@@ -1,0 +1,2306 @@
+{
+ "took": 311,
+ "timed_out": false,
+ "_shards": {
+  "total": 50,
+  "successful": 50,
+  "skipped": 0,
+  "failed": 0
+ },
+ "hits": {
+  "total": {
+   "value": 288,
+   "relation": "eq"
+  },
+  "max_score": 22.789501,
+  "hits": [
+   {
+    "_index": "edgar_file",
+    "_id": "0001984014-26-000011:form6k_0929.txt",
+    "_score": 22.789501,
+    "_source": {
+     "ciks": [
+      "0001984014"
+     ],
+     "period_ending": "2026-09-29",
+     "file_num": [
+      "001-42186"
+     ],
+     "display_names": [
+      "Harrison Global Holdings Inc.  (CIK 0001984014)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "NY"
+     ],
+     "sics": [
+      "7819"
+     ],
+     "form": "6-K",
+     "adsh": "0001984014-26-000011",
+     "film_num": [
+      "261420334"
+     ],
+     "biz_locations": [
+      "Tokyo, NY"
+     ],
+     "file_type": "6-K",
+     "ma_i_individual": null,
+     "file_description": "BOARD RESOLUTION",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-104687:ea030676301ex99-1.htm",
+    "_score": 20.523916,
+    "_source": {
+     "ciks": [
+      "0001944712"
+     ],
+     "period_ending": "2026-06-30",
+     "file_num": [
+      "001-42553"
+     ],
+     "display_names": [
+      "Baiya International Group Inc.  (BIYA)  (CIK 0001944712)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "NY"
+     ],
+     "sics": [
+      "7361"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-104687",
+     "film_num": [
+      "261424226"
+     ],
+     "biz_locations": [
+      "New York, NY"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "UNAUDITED CONDENSED FINANCIAL STATEMENTS AS OF JUNE 30, 2026 AND FOR THE SIX MONTHS ENDED JUNE 30, 2026 AND 2025",
+     "inc_states": [],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001753926-26-001886:g085975_ex99-1.htm",
+    "_score": 20.050278,
+    "_source": {
+     "ciks": [
+      "0001969863"
+     ],
+     "period_ending": "2026-10-02",
+     "file_num": [
+      "001-41927"
+     ],
+     "display_names": [
+      "SU Group Holdings Ltd  (SUGP)  (CIK 0001969863)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-02",
+     "biz_states": [],
+     "sics": [
+      "7381"
+     ],
+     "form": "6-K",
+     "adsh": "0001753926-26-001886",
+     "film_num": [
+      "261433603"
+     ],
+     "biz_locations": [
+      "Kowloon"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EXHIBIT 99.1",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-105247:ea030024301ex99-1.htm",
+    "_score": 19.499905,
+    "_source": {
+     "ciks": [
+      "0001958713"
+     ],
+     "period_ending": "2026-06-30",
+     "file_num": [
+      "333-268865"
+     ],
+     "display_names": [
+      "NFT Ltd  (MI)  (CIK 0001958713)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-30",
+     "biz_states": [
+      "K3"
+     ],
+     "sics": [
+      "6199"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-105247",
+     "film_num": [
+      "261427345"
+     ],
+     "biz_locations": [
+      "Hong Kong, K3"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "UNAUDITED CONDENSED CONSOLIDATED FINANCIAL STATEMENTS AND NOTES OF NFT LIMITED FOR THE SIX MONTHS ENDED JUNE 30, 2026 AND 2025",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-045028:ex99-1.htm",
+    "_score": 19.486244,
+    "_source": {
+     "ciks": [
+      "0001982012"
+     ],
+     "period_ending": "2026-09-30",
+     "file_num": [
+      "001-42734"
+     ],
+     "display_names": [
+      "Ten-League International Holdings Ltd  (TLIH)  (CIK 0001982012)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-30",
+     "biz_states": [
+      "U0"
+     ],
+     "sics": [
+      "5080"
+     ],
+     "form": "6-K",
+     "adsh": "0001493152-26-045028",
+     "film_num": [
+      "261425543"
+     ],
+     "biz_locations": [
+      "Singapore, U0"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EX-99.1",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-106065:ea030731901ex99-2.htm",
+    "_score": 18.211285,
+    "_source": {
+     "ciks": [
+      "0001951229"
+     ],
+     "period_ending": "2026-10-02",
+     "file_num": [
+      "001-42210"
+     ],
+     "display_names": [
+      "Reitar Logtech Holdings Ltd  (RITRF)  (CIK 0001951229)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-02",
+     "biz_states": [
+      "K3"
+     ],
+     "sics": [
+      "6510"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-106065",
+     "film_num": [
+      "261433375"
+     ],
+     "biz_locations": [
+      "Hong Kong, K3"
+     ],
+     "file_type": "EX-99.2",
+     "ma_i_individual": null,
+     "file_description": "FORM OF PROXY CARD FOR THE EXTRAORDINARY GENERAL MEETING",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-104346:ea030653901ex99-2.htm",
+    "_score": 17.623207,
+    "_source": {
+     "ciks": [
+      "0001413855"
+     ],
+     "period_ending": "2026-06-30",
+     "file_num": [
+      "001-33768"
+     ],
+     "display_names": [
+      "AIFU Inc.  (AIFU)  (CIK 0001413855)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [],
+     "sics": [
+      "6411"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-104346",
+     "film_num": [
+      "261419367"
+     ],
+     "biz_locations": [
+      "Shenzhen"
+     ],
+     "file_type": "EX-99.2",
+     "ma_i_individual": null,
+     "file_description": "UNAUDITED CONDENSED CONSOLIDATED FINANCIAL STATEMENTS FOR THE SIX MONTHS ENDED JUNE 30, 2026 AND RELATED NOTES",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-045028:ex99-2.htm",
+    "_score": 17.260118,
+    "_source": {
+     "ciks": [
+      "0001982012"
+     ],
+     "period_ending": "2026-09-30",
+     "file_num": [
+      "001-42734"
+     ],
+     "display_names": [
+      "Ten-League International Holdings Ltd  (TLIH)  (CIK 0001982012)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-30",
+     "biz_states": [
+      "U0"
+     ],
+     "sics": [
+      "5080"
+     ],
+     "form": "6-K",
+     "adsh": "0001493152-26-045028",
+     "film_num": [
+      "261425543"
+     ],
+     "biz_locations": [
+      "Singapore, U0"
+     ],
+     "file_type": "EX-99.2",
+     "ma_i_individual": null,
+     "file_description": "EX-99.2",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-104741:ea0306568-pre14a_triller.htm",
+    "_score": 16.951595,
+    "_source": {
+     "ciks": [
+      "0001769624"
+     ],
+     "period_ending": "2026-10-30",
+     "file_num": [
+      "001-38909"
+     ],
+     "display_names": [
+      "Triller Group Inc.  (ILLR, ILLRW)  (CIK 0001769624)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "PRE 14A"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "CA"
+     ],
+     "sics": [
+      "6282"
+     ],
+     "form": "PRE 14A",
+     "adsh": "0001213900-26-104741",
+     "film_num": [
+      "261424647"
+     ],
+     "biz_locations": [
+      "Los Angeles, CA"
+     ],
+     "file_type": "PRE 14A",
+     "ma_i_individual": null,
+     "file_description": "PRELIMINARY PROXY STATEMENT",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-105822:ea030729401ex99-1.htm",
+    "_score": 16.913778,
+    "_source": {
+     "ciks": [
+      "0001958399"
+     ],
+     "period_ending": "2026-10-01",
+     "file_num": [
+      "001-42505"
+     ],
+     "display_names": [
+      "Huachen AI Parking Management Technology Holding Co., Ltd  (HCAI)  (CIK 0001958399)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-01",
+     "biz_states": [],
+     "sics": [
+      "3990"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-105822",
+     "film_num": [
+      "261431825"
+     ],
+     "biz_locations": [
+      "Jiaxing"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "NOTICE OF MEETING OF SHAREHOLDERS AND PROXY STATEMENT",
+     "inc_states": [],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001185185-26-004392:ehgoex99-1.htm",
+    "_score": 16.051176,
+    "_source": {
+     "ciks": [
+      "0001879754"
+     ],
+     "period_ending": "2026-09-29",
+     "file_num": [
+      "001-42154"
+     ],
+     "display_names": [
+      "EShallGo Inc.  (EHGO)  (CIK 0001879754)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "F4"
+     ],
+     "sics": [
+      "7359"
+     ],
+     "form": "6-K",
+     "adsh": "0001185185-26-004392",
+     "film_num": [
+      "261419219"
+     ],
+     "biz_locations": [
+      "Shanghai, F4"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EXHIBIT 99.1",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-105355:ea030648901ex99-1.htm",
+    "_score": 15.931787,
+    "_source": {
+     "ciks": [
+      "0001888014"
+     ],
+     "period_ending": "2026-06-30",
+     "file_num": [
+      "001-41324"
+     ],
+     "display_names": [
+      "AKANDA CORP.  (AKAN)  (CIK 0001888014)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-30",
+     "biz_states": [
+      "X0"
+     ],
+     "sics": [
+      "2833"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-105355",
+     "film_num": [
+      "261428167"
+     ],
+     "biz_locations": [
+      "New Romney, X0"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "INTERIM CONDENSED CONSOLIDATED FINANCIAL STATEMENTS AS OF JUNE 30, 2026",
+     "inc_states": [
+      "A6"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001178913-26-004606:zk2636159.htm",
+    "_score": 14.853366,
+    "_source": {
+     "ciks": [
+      "0002022416"
+     ],
+     "period_ending": "2026-09-25",
+     "file_num": [
+      "001-42253"
+     ],
+     "display_names": [
+      "Silexion Therapeutics Corp  (SLXN, SLXNW)  (CIK 0002022416)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "PRE 14A"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "L3"
+     ],
+     "sics": [
+      "2836"
+     ],
+     "form": "PRE 14A",
+     "adsh": "0001178913-26-004606",
+     "film_num": [
+      "261410526"
+     ],
+     "biz_locations": [
+      "Ramat Gan, L3"
+     ],
+     "file_type": "PRE 14A",
+     "ma_i_individual": null,
+     "file_description": "PRE 14A",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-105914:ea030742501ex99-1.htm",
+    "_score": 14.541124,
+    "_source": {
+     "ciks": [
+      "0001781446"
+     ],
+     "period_ending": "2026-10-01",
+     "file_num": [
+      "001-42124"
+     ],
+     "display_names": [
+      "Gauzy Ltd.  (GAUZ)  (CIK 0001781446)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-01",
+     "biz_states": [],
+     "sics": [
+      "3690"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-105914",
+     "film_num": [
+      "261432566"
+     ],
+     "biz_locations": [
+      "Tel-aviv Yafo"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "PRESS RELEASE, DATED SEPTEMBER 8, 2026",
+     "inc_states": [
+      "L3"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-103674:ea030650001ex99-1.htm",
+    "_score": 13.939857,
+    "_source": {
+     "ciks": [
+      "0001939965"
+     ],
+     "period_ending": "2026-06-30",
+     "file_num": [
+      "001-41606"
+     ],
+     "display_names": [
+      "Brera Holdings PLC  (SLMT)  (CIK 0001939965)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-28",
+     "biz_states": [
+      "L2"
+     ],
+     "sics": [
+      "6199"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-103674",
+     "film_num": [
+      "261411824"
+     ],
+     "biz_locations": [
+      "Dublin 4, L2"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "UNAUDITED INTERIM CONSOLIDATED FINANCIAL STATEMENTS AS OF JUNE 30, 2026 AND FOR THE SIX MONTHS ENDED JUNE 30, 2026 AND 2025",
+     "inc_states": [
+      "L2"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001628280-26-063750:enhanced-pre14cx9282026.htm",
+    "_score": 13.920123,
+    "_source": {
+     "ciks": [
+      "0001956439"
+     ],
+     "period_ending": "2026-09-28",
+     "file_num": [
+      "001-42769"
+     ],
+     "display_names": [
+      "Enhanced Group Inc.  (ENHA)  (CIK 0001956439)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "PRE 14C"
+     ],
+     "file_date": "2026-09-28",
+     "biz_states": [
+      "NY"
+     ],
+     "sics": [
+      "7990"
+     ],
+     "form": "PRE 14C",
+     "adsh": "0001628280-26-063750",
+     "film_num": [
+      "261419751"
+     ],
+     "biz_locations": [
+      "New York, NY"
+     ],
+     "file_type": "PRE 14C",
+     "ma_i_individual": null,
+     "file_description": "PRE 14C",
+     "inc_states": [
+      "TX"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-103529:ea0305215-03.htm",
+    "_score": 13.878569,
+    "_source": {
+     "ciks": [
+      "0001859199"
+     ],
+     "period_ending": "2026-11-05",
+     "file_num": [
+      "001-41839"
+     ],
+     "display_names": [
+      "reAlpha Tech Corp.  (AIRE)  (CIK 0001859199)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "DEF 14A"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "OH"
+     ],
+     "sics": [
+      "6500"
+     ],
+     "form": "DEF 14A",
+     "adsh": "0001213900-26-103529",
+     "film_num": [
+      "261410770"
+     ],
+     "biz_locations": [
+      "Dublin, OH"
+     ],
+     "file_type": "DEF 14A",
+     "ma_i_individual": null,
+     "file_description": "PROXY STATEMENT",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044382:formpre14a.htm",
+    "_score": 13.874627,
+    "_source": {
+     "ciks": [
+      "0001777319"
+     ],
+     "period_ending": "2026-09-25",
+     "file_num": [
+      "001-41227"
+     ],
+     "display_names": [
+      "CISO Global, Inc.  (CISO)  (CIK 0001777319)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "PRE 14A"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "AZ"
+     ],
+     "sics": [
+      "8742"
+     ],
+     "form": "PRE 14A",
+     "adsh": "0001493152-26-044382",
+     "film_num": [
+      "261411241"
+     ],
+     "biz_locations": [
+      "Scottsdale, AZ"
+     ],
+     "file_type": "PRE 14A",
+     "ma_i_individual": null,
+     "file_description": "PRE 14A",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001140361-26-038286:ny20082992x1_pre14a.htm",
+    "_score": 13.8550205,
+    "_source": {
+     "ciks": [
+      "0002006986"
+     ],
+     "period_ending": "2026-10-01",
+     "file_num": [
+      "001-42199"
+     ],
+     "display_names": [
+      "Adagio Medical Holdings, Inc.  (ADGM)  (CIK 0002006986)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "PRE 14A"
+     ],
+     "file_date": "2026-10-01",
+     "biz_states": [
+      "CA"
+     ],
+     "sics": [
+      "3841"
+     ],
+     "form": "PRE 14A",
+     "adsh": "0001140361-26-038286",
+     "film_num": [
+      "261432194"
+     ],
+     "biz_locations": [
+      "Laguna Hills, CA"
+     ],
+     "file_type": "PRE 14A",
+     "ma_i_individual": null,
+     "file_description": "PRE 14A",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044248:ex3-1.htm",
+    "_score": 13.740407,
+    "_source": {
+     "ciks": [
+      "0001896212"
+     ],
+     "period_ending": "2026-09-24",
+     "file_num": [
+      "001-41245"
+     ],
+     "display_names": [
+      "CDT Equity Inc.  (CDT, CDTTW)  (CIK 0001896212)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "FL"
+     ],
+     "sics": [
+      "2834"
+     ],
+     "form": "8-K",
+     "adsh": "0001493152-26-044248",
+     "film_num": [
+      "261406312"
+     ],
+     "biz_locations": [
+      "Naples, FL"
+     ],
+     "file_type": "EX-3.1",
+     "ma_i_individual": null,
+     "file_description": "EX-3.1",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "7.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-045438:form6-k.htm",
+    "_score": 13.694837,
+    "_source": {
+     "ciks": [
+      "0002024258"
+     ],
+     "period_ending": "2026-09-30",
+     "file_num": [
+      "001-42952"
+     ],
+     "display_names": [
+      "PHAOS TECHNOLOGY HOLDINGS (CAYMAN) Ltd  (POAS)  (CIK 0002024258)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-02",
+     "biz_states": [],
+     "sics": [
+      "3823"
+     ],
+     "form": "6-K",
+     "adsh": "0001493152-26-045438",
+     "film_num": [
+      "261433445"
+     ],
+     "biz_locations": [
+      "Singapore"
+     ],
+     "file_type": "6-K",
+     "ma_i_individual": null,
+     "file_description": "6-K",
+     "inc_states": [
+      "U0"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044801:ex99-1.htm",
+    "_score": 13.691191,
+    "_source": {
+     "ciks": [
+      "0001849380"
+     ],
+     "period_ending": "2026-09-26",
+     "file_num": [
+      "001-40386"
+     ],
+     "display_names": [
+      "OneMedNet Corp  (ONMD, ONMDW)  (CIK 0001849380)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "X0"
+     ],
+     "sics": [
+      "8731"
+     ],
+     "form": "8-K",
+     "adsh": "0001493152-26-044801",
+     "film_num": [
+      "261419255"
+     ],
+     "biz_locations": [
+      "Surrey, X0"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EX-99.1",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044248:ex99-1.htm",
+    "_score": 13.668609,
+    "_source": {
+     "ciks": [
+      "0001896212"
+     ],
+     "period_ending": "2026-09-24",
+     "file_num": [
+      "001-41245"
+     ],
+     "display_names": [
+      "CDT Equity Inc.  (CDT, CDTTW)  (CIK 0001896212)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "FL"
+     ],
+     "sics": [
+      "2834"
+     ],
+     "form": "8-K",
+     "adsh": "0001493152-26-044248",
+     "film_num": [
+      "261406312"
+     ],
+     "biz_locations": [
+      "Naples, FL"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EX-99.1",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "7.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-104038:ea0305623-03.htm",
+    "_score": 13.659498,
+    "_source": {
+     "ciks": [
+      "0001838987"
+     ],
+     "period_ending": "2026-11-02",
+     "file_num": [
+      "001-40117"
+     ],
+     "display_names": [
+      "SunPower Inc.  (SPWR, SPWRW)  (CIK 0001838987)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "DEF 14A"
+     ],
+     "file_date": "2026-09-28",
+     "biz_states": [
+      "UT"
+     ],
+     "sics": [
+      "1700"
+     ],
+     "form": "DEF 14A",
+     "adsh": "0001213900-26-104038",
+     "film_num": [
+      "261417291"
+     ],
+     "biz_locations": [
+      "Orem, UT"
+     ],
+     "file_type": "DEF 14A",
+     "ma_i_individual": null,
+     "file_description": "PROXY STATEMENT",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001823878-26-000060:myps-09242026xex991.htm",
+    "_score": 13.651387,
+    "_source": {
+     "ciks": [
+      "0001823878"
+     ],
+     "period_ending": "2026-09-24",
+     "file_num": [
+      "001-39652"
+     ],
+     "display_names": [
+      "PLAYSTUDIOS, Inc.  (MYPS)  (CIK 0001823878)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "NV"
+     ],
+     "sics": [
+      "7372"
+     ],
+     "form": "8-K",
+     "adsh": "0001823878-26-000060",
+     "film_num": [
+      "261405962"
+     ],
+     "biz_locations": [
+      "Las Vegas, NV"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EX-99.1",
+     "inc_states": [],
+     "items": [
+      "8.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001477932-26-005899:upxi_pre14a.htm",
+    "_score": 13.650925,
+    "_source": {
+     "ciks": [
+      "0001775194"
+     ],
+     "period_ending": "2026-11-24",
+     "file_num": [
+      "001-40535"
+     ],
+     "display_names": [
+      "UPEXI, INC.  (UPXI)  (CIK 0001775194)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "PRE 14A"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "FL"
+     ],
+     "sics": [
+      "6199"
+     ],
+     "form": "PRE 14A",
+     "adsh": "0001477932-26-005899",
+     "film_num": [
+      "261424348"
+     ],
+     "biz_locations": [
+      "Tampa, FL"
+     ],
+     "file_type": "PRE 14A",
+     "ma_i_individual": null,
+     "file_description": "PRE 14A",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001794783-26-000065:slqt-20260930.htm",
+    "_score": 13.647084,
+    "_source": {
+     "ciks": [
+      "0001794783"
+     ],
+     "period_ending": "2026-11-10",
+     "file_num": [
+      "001-39295"
+     ],
+     "display_names": [
+      "SelectQuote, Inc.  (SLQT)  (CIK 0001794783)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "DEF 14A"
+     ],
+     "file_date": "2026-09-30",
+     "biz_states": [
+      "KS"
+     ],
+     "sics": [
+      "6411"
+     ],
+     "form": "DEF 14A",
+     "adsh": "0001794783-26-000065",
+     "film_num": [
+      "261427930"
+     ],
+     "biz_locations": [
+      "Overland Park, KS"
+     ],
+     "file_type": "DEF 14A",
+     "ma_i_individual": null,
+     "file_description": "DEF 14A",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001214659-26-011966:ex99_1.htm",
+    "_score": 13.606943,
+    "_source": {
+     "ciks": [
+      "0001104038"
+     ],
+     "period_ending": "2026-09-22",
+     "file_num": [
+      "001-39332"
+     ],
+     "display_names": [
+      "VerifyMe, Inc.  (VRME)  (CIK 0001104038)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "FL"
+     ],
+     "sics": [
+      "6199"
+     ],
+     "form": "8-K",
+     "adsh": "0001214659-26-011966",
+     "film_num": [
+      "261406464"
+     ],
+     "biz_locations": [
+      "Lake Mary, FL"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EXHIBIT 99.1",
+     "inc_states": [
+      "NV"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "7.01",
+      "8.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001213900-26-106065:ea030731901ex99-1.htm",
+    "_score": 13.59474,
+    "_source": {
+     "ciks": [
+      "0001951229"
+     ],
+     "period_ending": "2026-10-02",
+     "file_num": [
+      "001-42210"
+     ],
+     "display_names": [
+      "Reitar Logtech Holdings Ltd  (RITRF)  (CIK 0001951229)"
+     ],
+     "xsl": null,
+     "sequence": "2",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-02",
+     "biz_states": [
+      "K3"
+     ],
+     "sics": [
+      "6510"
+     ],
+     "form": "6-K",
+     "adsh": "0001213900-26-106065",
+     "film_num": [
+      "261433375"
+     ],
+     "biz_locations": [
+      "Hong Kong, K3"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "NOTICE OF THE EXTRAORDINARY GENERAL MEETING AND PROXY STATEMENT FOR THE EXTRAORDINARY GENERAL MEETING",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044801:form8-k.htm",
+    "_score": 13.566192,
+    "_source": {
+     "ciks": [
+      "0001849380"
+     ],
+     "period_ending": "2026-09-26",
+     "file_num": [
+      "001-40386"
+     ],
+     "display_names": [
+      "OneMedNet Corp  (ONMD, ONMDW)  (CIK 0001849380)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "X0"
+     ],
+     "sics": [
+      "8731"
+     ],
+     "form": "8-K",
+     "adsh": "0001493152-26-044801",
+     "film_num": [
+      "261419255"
+     ],
+     "biz_locations": [
+      "Surrey, X0"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": "8-K",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044794:form6-k.htm",
+    "_score": 13.53875,
+    "_source": {
+     "ciks": [
+      "0001971115"
+     ],
+     "period_ending": "2026-09-29",
+     "file_num": [
+      "001-41950"
+     ],
+     "display_names": [
+      "Ryde Group Ltd  (RYDE)  (CIK 0001971115)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "U0"
+     ],
+     "sics": [
+      "7389"
+     ],
+     "form": "6-K",
+     "adsh": "0001493152-26-044794",
+     "film_num": [
+      "261419207"
+     ],
+     "biz_locations": [
+      "Singapore, U0"
+     ],
+     "file_type": "6-K",
+     "ma_i_individual": null,
+     "file_description": "6-K",
+     "inc_states": [
+      "E9"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001829126-26-010624:vivakorinc_ex99-1.htm",
+    "_score": 13.52912,
+    "_source": {
+     "ciks": [
+      "0001450704"
+     ],
+     "period_ending": "2026-09-24",
+     "file_num": [
+      "001-41286"
+     ],
+     "display_names": [
+      "Vivakor, Inc.  (VIVK)  (CIK 0001450704)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-30",
+     "biz_states": [
+      "TX"
+     ],
+     "sics": [
+      "4953"
+     ],
+     "form": "8-K",
+     "adsh": "0001829126-26-010624",
+     "film_num": [
+      "261427808"
+     ],
+     "biz_locations": [
+      "Dallas, TX"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EXHIBIT 99.1",
+     "inc_states": [
+      "NV"
+     ],
+     "items": [
+      "1.01",
+      "5.02",
+      "7.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044891:formdef14a.htm",
+    "_score": 13.525312,
+    "_source": {
+     "ciks": [
+      "0001826011"
+     ],
+     "period_ending": "2026-09-29",
+     "file_num": [
+      "001-39826"
+     ],
+     "display_names": [
+      "Banzai International, Inc.  (PARA, PARAW)  (CIK 0001826011)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "DEF 14A"
+     ],
+     "file_date": "2026-09-29",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [
+      "7372"
+     ],
+     "form": "DEF 14A",
+     "adsh": "0001493152-26-044891",
+     "film_num": [
+      "261424650"
+     ],
+     "biz_locations": [
+      "Bainbridge Island, WA"
+     ],
+     "file_type": "DEF 14A",
+     "ma_i_individual": null,
+     "file_description": "DEF 14A",
+     "inc_states": [
+      "DE"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001823878-26-000063:myps-20260930.htm",
+    "_score": 13.518487,
+    "_source": {
+     "ciks": [
+      "0001823878"
+     ],
+     "period_ending": "2026-09-30",
+     "file_num": [
+      "001-39652"
+     ],
+     "display_names": [
+      "PLAYSTUDIOS, Inc.  (MYPS)  (CIK 0001823878)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-10-01",
+     "biz_states": [
+      "NV"
+     ],
+     "sics": [
+      "7372"
+     ],
+     "form": "8-K",
+     "adsh": "0001823878-26-000063",
+     "film_num": [
+      "261431582"
+     ],
+     "biz_locations": [
+      "Las Vegas, NV"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": "8-K",
+     "inc_states": [],
+     "items": [
+      "3.03",
+      "5.03",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001214659-26-011966:w9232628k.htm",
+    "_score": 13.5030365,
+    "_source": {
+     "ciks": [
+      "0001104038"
+     ],
+     "period_ending": "2026-09-22",
+     "file_num": [
+      "001-39332"
+     ],
+     "display_names": [
+      "VerifyMe, Inc.  (VRME)  (CIK 0001104038)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "FL"
+     ],
+     "sics": [
+      "6199"
+     ],
+     "form": "8-K",
+     "adsh": "0001214659-26-011966",
+     "film_num": [
+      "261406464"
+     ],
+     "biz_locations": [
+      "Lake Mary, FL"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": null,
+     "inc_states": [
+      "NV"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "7.01",
+      "8.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001193125-26-409747:guts-20260930.htm",
+    "_score": 13.486446,
+    "_source": {
+     "ciks": [
+      "0001572616"
+     ],
+     "period_ending": "2026-09-30",
+     "file_num": [
+      "001-41942"
+     ],
+     "display_names": [
+      "FRACTYL HEALTH, INC.  (GUTS)  (CIK 0001572616)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-10-01",
+     "biz_states": [
+      "MA"
+     ],
+     "sics": [
+      "3841"
+     ],
+     "form": "8-K",
+     "adsh": "0001193125-26-409747",
+     "film_num": [
+      "261428885"
+     ],
+     "biz_locations": [
+      "Burlington, MA"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": "8-K",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "5.03",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044451:form8-k.htm",
+    "_score": 13.482327,
+    "_source": {
+     "ciks": [
+      "0001582554"
+     ],
+     "period_ending": "2026-09-25",
+     "file_num": [
+      "001-38022"
+     ],
+     "display_names": [
+      "Matinas BioPharma Holdings, Inc.  (MTNB)  (CIK 0001582554)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-28",
+     "biz_states": [
+      "NJ"
+     ],
+     "sics": [
+      "2834"
+     ],
+     "form": "8-K",
+     "adsh": "0001493152-26-044451",
+     "film_num": [
+      "261412007"
+     ],
+     "biz_locations": [
+      "Bedminster, NJ"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": "8-K",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-045438:ex99-1.htm",
+    "_score": 13.463182,
+    "_source": {
+     "ciks": [
+      "0002024258"
+     ],
+     "period_ending": "2026-09-30",
+     "file_num": [
+      "001-42952"
+     ],
+     "display_names": [
+      "PHAOS TECHNOLOGY HOLDINGS (CAYMAN) Ltd  (POAS)  (CIK 0002024258)"
+     ],
+     "xsl": null,
+     "sequence": "3",
+     "root_forms": [
+      "6-K"
+     ],
+     "file_date": "2026-10-02",
+     "biz_states": [],
+     "sics": [
+      "3823"
+     ],
+     "form": "6-K",
+     "adsh": "0001493152-26-045438",
+     "film_num": [
+      "261433445"
+     ],
+     "biz_locations": [
+      "Singapore"
+     ],
+     "file_type": "EX-99.1",
+     "ma_i_individual": null,
+     "file_description": "EX-99.1",
+     "inc_states": [
+      "U0"
+     ],
+     "items": []
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001493152-26-044248:form8-k.htm",
+    "_score": 13.4616785,
+    "_source": {
+     "ciks": [
+      "0001896212"
+     ],
+     "period_ending": "2026-09-24",
+     "file_num": [
+      "001-41245"
+     ],
+     "display_names": [
+      "CDT Equity Inc.  (CDT, CDTTW)  (CIK 0001896212)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-09-25",
+     "biz_states": [
+      "FL"
+     ],
+     "sics": [
+      "2834"
+     ],
+     "form": "8-K",
+     "adsh": "0001493152-26-044248",
+     "film_num": [
+      "261406312"
+     ],
+     "biz_locations": [
+      "Naples, FL"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": "8-K",
+     "inc_states": [
+      "DE"
+     ],
+     "items": [
+      "3.03",
+      "5.03",
+      "7.01",
+      "9.01"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001628280-26-064274:apadu-20260928.htm",
+    "_score": 13.444276,
+    "_source": {
+     "ciks": [
+      "0001956439"
+     ],
+     "period_ending": "2026-09-28",
+     "file_num": [
+      "001-42769"
+     ],
+     "display_names": [
+      "Enhanced Group Inc.  (ENHA)  (CIK 0001956439)"
+     ],
+     "xsl": null,
+     "sequence": 1,
+     "root_forms": [
+      "8-K"
+     ],
+     "file_date": "2026-10-01",
+     "biz_states": [
+      "NY"
+     ],
+     "sics": [
+      "7990"
+     ],
+     "form": "8-K",
+     "adsh": "0001628280-26-064274",
+     "film_num": [
+      "261431690"
+     ],
+     "biz_locations": [
+      "New York, NY"
+     ],
+     "file_type": "8-K",
+     "ma_i_individual": null,
+     "file_description": "8-K",
+     "inc_states": [
+      "TX"
+     ],
+     "items": [
+      "5.07"
+     ]
+    }
+   }
+  ]
+ },
+ "aggregations": {
+  "entity_filter": {
+   "doc_count_error_upper_bound": 0,
+   "sum_other_doc_count": 183,
+   "buckets": [
+    {
+     "key": "Celularity Inc  (CELU)  (CIK 0001752828)",
+     "doc_count": 6
+    },
+    {
+     "key": "Enlivex Ltd.  (ENLV)  (CIK 0001596812)",
+     "doc_count": 6
+    },
+    {
+     "key": "Onar Holding Corp  (ONAR)  (CIK 0001682265)",
+     "doc_count": 5
+    },
+    {
+     "key": "Sadot Group Inc.  (SDOT)  (CIK 0001701756)",
+     "doc_count": 5
+    },
+    {
+     "key": "Silexion Therapeutics Corp  (SLXN, SLXNW)  (CIK 0002022416)",
+     "doc_count": 5
+    },
+    {
+     "key": "VCI Global Ltd  (VCIG)  (CIK 0001930510)",
+     "doc_count": 5
+    },
+    {
+     "key": "VerifyMe, Inc.  (VRME)  (CIK 0001104038)",
+     "doc_count": 5
+    },
+    {
+     "key": "Huachen AI Parking Management Technology Holding Co., Ltd  (HCAI)  (CIK 0001958399)",
+     "doc_count": 4
+    },
+    {
+     "key": "Lantern Pharma Inc.  (LTRN)  (CIK 0001763950)",
+     "doc_count": 4
+    },
+    {
+     "key": "PHAOS TECHNOLOGY HOLDINGS (CAYMAN) Ltd  (POAS)  (CIK 0002024258)",
+     "doc_count": 4
+    },
+    {
+     "key": "PLAYSTUDIOS, Inc.  (MYPS)  (CIK 0001823878)",
+     "doc_count": 4
+    },
+    {
+     "key": "SHF Holdings, Inc.  (SHFS, SHFSW)  (CIK 0001854963)",
+     "doc_count": 4
+    },
+    {
+     "key": "SU Group Holdings Ltd  (SUGP)  (CIK 0001969863)",
+     "doc_count": 4
+    },
+    {
+     "key": "BEASLEY BROADCAST GROUP INC  (BBGI)  (CIK 0001099160)",
+     "doc_count": 3
+    },
+    {
+     "key": "CDT Equity Inc.  (CDT, CDTTW)  (CIK 0001896212)",
+     "doc_count": 3
+    },
+    {
+     "key": "CollPlant Biotechnologies Ltd  (CLGN)  (CIK 0001631487)",
+     "doc_count": 3
+    },
+    {
+     "key": "LIFECORE BIOMEDICAL, INC. \\DE\\  (LFCR)  (CIK 0001005286)",
+     "doc_count": 3
+    },
+    {
+     "key": "Neo-Concept International Group Holdings Ltd  (NCI)  (CIK 0001916331)",
+     "doc_count": 3
+    },
+    {
+     "key": "NeuroSense Therapeutics Ltd.  (NRSN, NRSNW)  (CIK 0001875091)",
+     "doc_count": 3
+    },
+    {
+     "key": "Our Bond, Inc.  (OBAI)  (CIK 0001756064)",
+     "doc_count": 3
+    },
+    {
+     "key": "Proem Acquisition Corp. I  (PAAC, PAACU, PAACW)  (CIK 0002087446)",
+     "doc_count": 3
+    },
+    {
+     "key": "Quality Industrial Corp.  (QIND)  (CIK 0001393781)",
+     "doc_count": 3
+    },
+    {
+     "key": "SOUNDTHINKING, INC.  (SSTI)  (CIK 0001351636)",
+     "doc_count": 3
+    },
+    {
+     "key": "AIFU Inc.  (AIFU)  (CIK 0001413855)",
+     "doc_count": 2
+    },
+    {
+     "key": "AKANDA CORP.  (AKAN)  (CIK 0001888014)",
+     "doc_count": 2
+    },
+    {
+     "key": "AZIO AI HOLDINGS, INC.  (AZIO)  (CIK 0001563568)",
+     "doc_count": 2
+    },
+    {
+     "key": "Arbe Robotics Ltd.  (ARBE, ARBEW)  (CIK 0001861841)",
+     "doc_count": 2
+    },
+    {
+     "key": "Baird Medical Investment Holdings Ltd  (BDMD, BDMDW)  (CIK 0001982444)",
+     "doc_count": 2
+    },
+    {
+     "key": "Baiya International Group Inc.  (BIYA)  (CIK 0001944712)",
+     "doc_count": 2
+    },
+    {
+     "key": "Bluerock Acquisition Corp. II  (BRRK, BRRKU)  (CIK 0002098410)",
+     "doc_count": 2
+    }
+   ]
+  },
+  "sic_filter": {
+   "doc_count_error_upper_bound": 0,
+   "sum_other_doc_count": 88,
+   "buckets": [
+    {
+     "key": "2834",
+     "doc_count": 41
+    },
+    {
+     "key": "6199",
+     "doc_count": 20
+    },
+    {
+     "key": "7372",
+     "doc_count": 13
+    },
+    {
+     "key": "2836",
+     "doc_count": 12
+    },
+    {
+     "key": "3841",
+     "doc_count": 12
+    },
+    {
+     "key": "6770",
+     "doc_count": 11
+    },
+    {
+     "key": "3690",
+     "doc_count": 6
+    },
+    {
+     "key": "7310",
+     "doc_count": 6
+    },
+    {
+     "key": "3590",
+     "doc_count": 5
+    },
+    {
+     "key": "3842",
+     "doc_count": 5
+    },
+    {
+     "key": "3990",
+     "doc_count": 5
+    },
+    {
+     "key": "5810",
+     "doc_count": 5
+    },
+    {
+     "key": "8744",
+     "doc_count": 5
+    },
+    {
+     "key": "2833",
+     "doc_count": 4
+    },
+    {
+     "key": "3823",
+     "doc_count": 4
+    },
+    {
+     "key": "4899",
+     "doc_count": 4
+    },
+    {
+     "key": "7381",
+     "doc_count": 4
+    },
+    {
+     "key": "1400",
+     "doc_count": 3
+    },
+    {
+     "key": "2000",
+     "doc_count": 3
+    },
+    {
+     "key": "2300",
+     "doc_count": 3
+    },
+    {
+     "key": "3711",
+     "doc_count": 3
+    },
+    {
+     "key": "3845",
+     "doc_count": 3
+    },
+    {
+     "key": "4832",
+     "doc_count": 3
+    },
+    {
+     "key": "5900",
+     "doc_count": 3
+    },
+    {
+     "key": "6411",
+     "doc_count": 3
+    },
+    {
+     "key": "7373",
+     "doc_count": 3
+    },
+    {
+     "key": "8731",
+     "doc_count": 3
+    },
+    {
+     "key": "1000",
+     "doc_count": 2
+    },
+    {
+     "key": "1040",
+     "doc_count": 2
+    },
+    {
+     "key": "2750",
+     "doc_count": 2
+    }
+   ]
+  },
+  "biz_states_filter": {
+   "doc_count_error_upper_bound": 0,
+   "sum_other_doc_count": 9,
+   "buckets": [
+    {
+     "key": "FL",
+     "doc_count": 38
+    },
+    {
+     "key": "CA",
+     "doc_count": 28
+    },
+    {
+     "key": "TX",
+     "doc_count": 21
+    },
+    {
+     "key": "L3",
+     "doc_count": 15
+    },
+    {
+     "key": "NY",
+     "doc_count": 15
+    },
+    {
+     "key": "NJ",
+     "doc_count": 14
+    },
+    {
+     "key": "MA",
+     "doc_count": 11
+    },
+    {
+     "key": "F4",
+     "doc_count": 8
+    },
+    {
+     "key": "K3",
+     "doc_count": 7
+    },
+    {
+     "key": "PA",
+     "doc_count": 6
+    },
+    {
+     "key": "IL",
+     "doc_count": 5
+    },
+    {
+     "key": "AZ",
+     "doc_count": 4
+    },
+    {
+     "key": "CO",
+     "doc_count": 4
+    },
+    {
+     "key": "MN",
+     "doc_count": 4
+    },
+    {
+     "key": "NV",
+     "doc_count": 4
+    },
+    {
+     "key": "U0",
+     "doc_count": 4
+    },
+    {
+     "key": "X0",
+     "doc_count": 4
+    },
+    {
+     "key": "DE",
+     "doc_count": 3
+    },
+    {
+     "key": "MD",
+     "doc_count": 3
+    },
+    {
+     "key": "OH",
+     "doc_count": 3
+    },
+    {
+     "key": "E9",
+     "doc_count": 2
+    },
+    {
+     "key": "NC",
+     "doc_count": 2
+    },
+    {
+     "key": "U3",
+     "doc_count": 2
+    },
+    {
+     "key": "VA",
+     "doc_count": 2
+    },
+    {
+     "key": "Y9",
+     "doc_count": 2
+    },
+    {
+     "key": "IN",
+     "doc_count": 1
+    },
+    {
+     "key": "J3",
+     "doc_count": 1
+    },
+    {
+     "key": "KS",
+     "doc_count": 1
+    },
+    {
+     "key": "L2",
+     "doc_count": 1
+    },
+    {
+     "key": "MI",
+     "doc_count": 1
+    }
+   ]
+  },
+  "form_filter": {
+   "doc_count_error_upper_bound": 0,
+   "sum_other_doc_count": 0,
+   "buckets": [
+    {
+     "key": "8-K",
+     "doc_count": 144
+    },
+    {
+     "key": "6-K",
+     "doc_count": 104
+    },
+    {
+     "key": "DEF 14A",
+     "doc_count": 23
+    },
+    {
+     "key": "PRE 14A",
+     "doc_count": 11
+    },
+    {
+     "key": "DEF 14C",
+     "doc_count": 3
+    },
+    {
+     "key": "PRE 14C",
+     "doc_count": 3
+    }
+   ]
+  }
+ },
+ "query": {
+  "_source": {
+   "exclude": [
+    "doc_text"
+   ]
+  },
+  "query": {
+   "bool": {
+    "must": [],
+    "must_not": [],
+    "should": [
+     {
+      "match_phrase": {
+       "doc_text": "reverse stock split"
+      }
+     },
+     {
+      "match_phrase": {
+       "doc_text": "reverse share split"
+      }
+     },
+     {
+      "match_phrase": {
+       "doc_text": "share consolidation"
+      }
+     }
+    ],
+    "filter": [
+     {
+      "terms": {
+       "root_forms": [
+        "8-K",
+        "6-K",
+        "PRE 14A",
+        "DEF 14A",
+        "PRE 14C",
+        "DEF 14C"
+       ]
+      }
+     },
+     {
+      "range": {
+       "file_date": {
+        "gte": "2026-09-25",
+        "lte": "2026-10-02"
+       }
+      }
+     }
+    ],
+    "minimum_should_match": 1
+   }
+  },
+  "from": 0,
+  "size": 100,
+  "aggregations": {
+   "form_filter": {
+    "terms": {
+     "field": "root_forms",
+     "size": 30
+    }
+   },
+   "entity_filter": {
+    "terms": {
+     "field": "display_names.raw",
+     "size": 30
+    }
+   },
+   "sic_filter": {
+    "terms": {
+     "field": "sics",
+     "size": 30
+    }
+   },
+   "biz_states_filter": {
+    "terms": {
+     "field": "biz_states",
+     "size": 30
+    }
+   }
+  }
+ }
+}

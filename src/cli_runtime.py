@@ -15,7 +15,6 @@ class ExitCode(IntEnum):
     PARTIAL_BROKER_FAILURE = 5
     FULL_BROKER_FAILURE = 6
     NON_INTERACTIVE_INPUT_REQUIRED = 7
-    SWEEP_NO_SHARES_FOUND = 8
     INTERNAL_ERROR = 10
 
 
@@ -51,7 +50,6 @@ def build_response_envelope(
     command: str | None,
     request_id: str,
     data: dict[str, Any] | None = None,
-    warnings: list[str] | None = None,
     errors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
@@ -60,7 +58,7 @@ def build_response_envelope(
         "request_id": request_id,
         "timestamp": datetime.now(UTC).isoformat(),
         "data": data or {},
-        "warnings": warnings or [],
+        "warnings": [],
         "errors": errors or [],
     }
 

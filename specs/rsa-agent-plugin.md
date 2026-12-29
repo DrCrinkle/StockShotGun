@@ -29,7 +29,7 @@ Consequences:
 
 ### Non-goals
 
-- No EDGAR client, filing parser, issuer-type classifier, or round-up heuristic in `src/`.
+- No filing parser, issuer-type classifier, or round-up heuristic in `src/`. (Amended by ADR 0008: an EDGAR *discovery* client that lists filings is allowed; interpreting them is not.)
 - No change to `src/signals/nasdaq.py`, `src/brokers/`, or the enforcement gates.
 - No Phase-2 auto-execute. Every buy and sell stays human-gated per `specs/rsa-agent-operator-plan.md`.
 - No new persistence. The existing SQLite tables are unchanged.

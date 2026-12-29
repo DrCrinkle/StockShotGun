@@ -3,29 +3,41 @@
 See ``docs/adr/0004-broker-registry-single-source.md``.
 
 This module is **pure data + a lazy resolver**. Importing it imports *zero*
-broker SDKs: trade/holdings/validate/session-getter references are stored as
-``"module:symbol"`` strings and resolved on demand via :func:`importlib`.
+broker SDKs: every function a spec names (trade, holdings, validate, session
+getter, authenticate, health, setup) is stored as a ``"module:symbol"`` string
+and resolved on demand via :func:`importlib`.
 
 Two properties fall out of that:
 
 * A single-broker process (the agentic generic entrypoint
-  ``python -m agentic.broker <name>``) can resolve only its own broker instead
-  of importing all thirteen — the per-broker isolation ADR 0003 promised.
-* It sidesteps the ``base.py`` <-> broker-module circular import that the old
-  five-registry duplication existed to dodge: the registry never imports the
-  broker modules at module load, so it can live alongside ``BrokerConfig``
-  without a cycle.
+  ``python -m agentic.broker <name>``) resolves only its own broker instead
+  of importing all thirteen.
+* ``base.py`` and the session manager can import the registry without an
+  import cycle through the broker modules.
 
-Every other broker enumeration in the codebase (``BrokerConfig``, the session
-manager, the TUI broker map, the agentic router's spec loader) derives from
-:data:`BROKERS` here.
+Every other broker enumeration in the codebase (the session manager, the
+rate limiter, setup, the CLI/TUI, the agentic router's spec loader) derives
+from :data:`BROKERS` here. A broker's trade/holdings/validate functions are
+called through the ``resolve_*`` wrappers, which add the session and the rate
+limit (see ``_broker_call``).
 """
 
 from __future__ import annotations
 
+import functools
 import importlib
+import os
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
+
+
+@dataclass(frozen=True)
+class Credential:
+    """One environment variable a broker reads, and what to call it when asking."""
+
+    env: str
+    label: str
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -38,200 +50,315 @@ class BrokerSpec:
     """
 
     name: str
-    session_key: str
-    env_vars: tuple[str, ...]
+    credentials: tuple[Credential, ...]
     trade: str  # e.g. "brokers.robinhood:robinTrade"
     holdings: str  # e.g. "brokers.robinhood:robinGetHoldings"
     session_getter: str  # e.g. "brokers.robinhood:get_robinhood_session"
+    rate_limit: float  # requests per second, shared by every call to this broker
     validate: Optional[str] = None  # None when the broker has no validate fn
-    requires_mfa: bool = False
-    supports_fractional: bool = False
-    # True only for brokers whose TRADE FN can place on one specific account
-    # per leg AND whose session payload exposes real per-account ids for
-    # fan-out. The execution layer maps this flag to the
-    # session_manager_accounts discovery closure (one leg per account_id);
-    # everyone else fans out a single "primary" leg. Pair this with
-    # `account_scoped_trade=True` (below) — a trade fn that is still
-    # account-blind (`TradeFn(side, qty, ticker, price)`, no account
-    # parameter) must NOT be paired with `multi_account=True`: per-account
-    # legs on an account-blind fn multiply orders (N accounts -> N legs x
-    # internal fan-out = N^2 live orders; final-review C1). Fennel is the
-    # first (and, today, only) broker with both flags True — see its entry
-    # below. Kept as a flag so this module imports no execution internals.
-    multi_account: bool = False
-    # True only when the resolved TRADE FN accepts an `account_id: str`
-    # keyword arg and, when given one, places exactly ONE order for that
-    # account (no internal fan-out over other accounts). The execution
-    # layer (`execution/in_process.py:place_at_broker`) passes
-    # `account_id=<leg's account>` to the trade fn ONLY when this flag is
-    # True — every other (blind) trade fn is still called
-    # `trade_fn(side, qty, ticker, price)` with no account kwarg, so
-    # flipping this on for a broker whose trade fn doesn't accept the kwarg
-    # is a hard TypeError at dispatch time, not a silent double-buy. A real
-    # (non-"primary") account-id leg on a spec with this flag False fails
-    # loudly instead of dispatching blind
-    # (`reason="account_scoped_dispatch_unsupported"`). Fennel completed
-    # this migration (ADR 0006 completion, P1 fix) — its trade fn now takes
-    # an optional `account_id` kwarg and places a single order per call when
-    # given one. Every other broker's trade fn remains account-blind, so
-    # this stays False for all of them until they migrate the same way.
-    account_scoped_trade: bool = False
+    # True when the broker module spends a rate-limit slot on every request it
+    # sends (one call can send several, e.g. an order per account), so the
+    # registry wrapper must not spend another one per call.
+    paces_own_requests: bool = False
+    # Env-var sets that each satisfy the credential check on their own, in place
+    # of the required credentials (Webull's multi-login WEBULL_PROFILES).
+    credential_alternatives: tuple[tuple[str, ...], ...] = ()
+    # Brokers that need an interactive or out-of-band step (a real browser
+    # login, a token minted by a separate command) before they can trade.
+    # `async (session, progress=None) -> (ok: bool, message: str)`.
+    authenticate: Optional[str] = None
+    # Readiness beyond credentials, for `health`:
+    # `async (mock: bool) -> (ready, details: dict, summary_lines: list[str])`.
+    health: Optional[str] = None
+    # A guided credential flow `setup` runs in place of prompting for each
+    # credential: `() -> bool` (True once the credentials are in os.environ).
+    setup: Optional[str] = None
+    # A broker whose SDK writes to its own output stream rather than
+    # sys.stdout: `(stream) -> restore`, where `restore()` puts the SDK's
+    # previous stream back. The TUI routes it into its response panel.
+    redirect_output: Optional[str] = None
+    # Adapter capabilities, not account permissions. None means unknown (or
+    # conditional on the login flow), not a documented lack of support.
+    requires_mfa: bool | None = None
+    supports_fractional: bool | None = None
+    # One flag for the one fact (ADR 0007): this broker places per account.
+    # True means three things at once, which is why they are not separate
+    # flags: the trade fn accepts an `account_id: str` keyword and, given one,
+    # places exactly ONE order for that account (no internal fan-out); the
+    # session payload publishes real `account_ids`; and so the engine sends one
+    # leg per discovered account, passing each leg its account. False is an
+    # account-blind broker: one blind leg, which its trade fn places across
+    # every account itself. Split, the two halves made two hazards: per-account
+    # legs into a fanning trade fn place N^2 live orders, and blind legs into a
+    # scoped broker leave no account to record a placement under.
+    # A real (non-blind) account leg on a blind broker fails loudly
+    # (`reason="account_scoped_dispatch_unsupported"`); setting this for a
+    # trade fn without the kwarg is a TypeError at dispatch, and
+    # `test_registry_specs_are_account_scoped_exactly_when_the_trade_fn_takes_an_account`
+    # holds every registry spec to its trade fn's signature.
+    account_scoped: bool = False
+    # An operator switch to take a broker out of every default fan-out while
+    # keeping its code and credentials; no broker is switched off today.
     enabled: bool = True
     notes: str = ""
+    # Opt in only when the adapter raises on every unknown post-submit outcome.
+    definitive_refusal: bool = False
+    auth_method: str = "unknown"
+    supports_pre_market: bool | None = None
+    # Fresh cash, five-day trade count and symbol quantity for a named account.
+    account_snapshot: str | None = None
+    fill_lookup: str | None = None
+
+    @property
+    def session_key(self) -> str:
+        """Where the session manager keeps this broker's session."""
+        return self.name.lower()
+
+    @property
+    def env_vars(self) -> tuple[str, ...]:
+        """The required credential env vars."""
+        return tuple(c.env for c in self.credentials if c.required)
+
+    def missing_credentials(self) -> list[str]:
+        """Required env vars that are unset; empty when an alternative set is complete."""
+        if any(all(os.getenv(v) for v in alt) for alt in self.credential_alternatives):
+            return []
+        return [v for v in self.env_vars if not os.getenv(v)]
 
 
-# Canonical broker order — matches the historical order across the old
-# registries (BrokerConfig.BROKERS, ALL_BROKER_SUBPACKAGES). Insertion order is
-# preserved by dict, so this list defines the order the router fans out in.
+# Canonical broker order. Dict insertion order carries it, so this tuple is the
+# order the router fans out in.
 _SPECS: tuple[BrokerSpec, ...] = (
     BrokerSpec(
         name="Robinhood",
-        session_key="robinhood",
-        env_vars=("ROBINHOOD_USER", "ROBINHOOD_PASS", "ROBINHOOD_MFA"),
+        credentials=(
+            Credential("ROBINHOOD_USER", "Username"),
+            Credential("ROBINHOOD_PASS", "Password"),
+            Credential("ROBINHOOD_MFA", "MFA"),
+        ),
         trade="brokers.robinhood:robinTrade",
         holdings="brokers.robinhood:robinGetHoldings",
         validate="brokers.robinhood:robinValidate",
         session_getter="brokers.robinhood:get_robinhood_session",
+        redirect_output="brokers.robinhood:redirect_output",
+        rate_limit=5,  # conservative
+        auth_method="username_password",
         requires_mfa=True,
-        notes="Username/password + MFA",
+        # `robinTrade` takes `account_id`, places exactly one order for it and
+        # refuses an id absent from the login; `get_robinhood_session` publishes
+        # real `account_ids` (a bare bool fails `session_manager_accounts`'
+        # isinstance(dict) guard and degrades to the blind placeholder).
+        account_scoped=True,
+        notes="Username/password + MFA; account-scoped dispatch (ADR 0007)",
     ),
     BrokerSpec(
         name="Tradier",
-        session_key="tradier",
-        env_vars=("TRADIER_ACCESS_TOKEN",),
+        credentials=(
+            Credential("TRADIER_ACCESS_TOKEN", "Access Token"),
+        ),
         trade="brokers.tradier:tradierTrade",
         holdings="brokers.tradier:tradierGetHoldings",
         validate="brokers.tradier:tradierValidate",
         session_getter="brokers.tradier:get_tradier_session",
+        rate_limit=2,  # 120 per minute
+        auth_method="api_token",
+        requires_mfa=False,
         notes="API-token auth",
     ),
     BrokerSpec(
         name="TastyTrade",
-        session_key="tastytrade",
-        env_vars=("TASTY_CLIENT_ID", "TASTY_CLIENT_SECRET", "TASTY_REFRESH_TOKEN"),
+        credentials=(
+            Credential("TASTY_CLIENT_ID", "OAuth Client ID", required=False),
+            Credential("TASTY_CLIENT_SECRET", "OAuth Client Secret"),
+            Credential("TASTY_REFRESH_TOKEN", "OAuth Refresh Token"),
+        ),
         trade="brokers.tastytrade:tastyTrade",
+        account_scoped=True,
+        account_snapshot="brokers.tastytrade:tastyAccountSnapshot",
+        fill_lookup="brokers.tastytrade:tastyFillLookup",
         holdings="brokers.tastytrade:tastyGetHoldings",
         validate="brokers.tastytrade:tastyValidate",
+        setup="brokers.tastytrade_setup:setup_tastytrade",
         session_getter="brokers.tastytrade:get_tastytrade_session",
-        notes="Username/password",
+        rate_limit=10,
+        auth_method="oauth2",
+        requires_mfa=False,  # The adapter uses a refresh token.
+        supports_fractional=True,
+        notes="OAuth 2.0 refresh token",
     ),
     BrokerSpec(
         name="Public",
-        session_key="public",
-        env_vars=("PUBLIC_API_SECRET",),
+        credentials=(
+            Credential("PUBLIC_API_SECRET", "API Secret Key"),
+        ),
         trade="brokers.public:publicTrade",
+        validate="brokers.public:publicValidate",
         holdings="brokers.public:publicGetHoldings",
         session_getter="brokers.public:get_public_session",
-        notes="API-token auth",
+        rate_limit=20,
+        auth_method="api_secret",
+        requires_mfa=False,
+        notes="API secret exchanged for an access token; sells restricted to regular hours",
     ),
     BrokerSpec(
         name="Firstrade",
-        session_key="firstrade",
-        env_vars=("FIRSTRADE_USER", "FIRSTRADE_PASS", "FIRSTRADE_MFA"),
+        credentials=(
+            Credential("FIRSTRADE_USER", "Username"),
+            Credential("FIRSTRADE_PASS", "Password"),
+            Credential("FIRSTRADE_MFA", "MFA Secret"),
+        ),
         trade="brokers.firstrade:firstradeTrade",
         holdings="brokers.firstrade:firstradeGetHoldings",
         validate="brokers.firstrade:firstradeValidate",
         session_getter="brokers.firstrade:get_firstrade_session",
+        rate_limit=5,  # conservative
+        auth_method="username_password",
         requires_mfa=True,
         notes="Username/password + MFA",
     ),
     BrokerSpec(
         name="Fennel",
-        session_key="fennel",
-        env_vars=("FENNEL_ACCESS_TOKEN",),
+        credentials=(
+            Credential("FENNEL_ACCESS_TOKEN", "Personal Access Token (from Fennel Dashboard)"),
+        ),
         trade="brokers.fennel:fennelTrade",
         holdings="brokers.fennel:fennelGetHoldings",
         session_getter="brokers.fennel:get_fennel_session",
-        # ADR 0006 completion (P1 fix): `fennelTrade` now accepts an
-        # optional `account_id` kwarg (`brokers/fennel.py`) and, when given
-        # one, places exactly ONE order for that account instead of looping
-        # over every session account_id. That closes the enforcement-
-        # accounting gap where `propose_order` gated ONE "primary" leg while
-        # the broker call placed N live orders (N = account count) — every
-        # safety number (estimate, per-order/daily limits, audit) was
-        # understated by N. `multi_account=True` now drives real per-account
-        # leg discovery (`make_session_accounts_fn`) and
-        # `account_scoped_trade=True` tells `place_at_broker` to dispatch
-        # each leg with its own `account_id` — one gated leg per live order,
-        # 1:1. (Previously pinned `multi_account=False` + internal fan-out
-        # as a stopgap; that shape is retired — see
-        # `test_multi_account_discovery.py`'s superseded golden.)
-        multi_account=True,
-        account_scoped_trade=True,
+        rate_limit=10,
+        auth_method="personal_access_token",
+        requires_mfa=False,
+        # `fennelTrade` takes an optional `account_id` and, when given one,
+        # places exactly ONE order for that account, so each leg is one gated,
+        # audited live order.
+        account_scoped=True,
         notes="Personal access token",
     ),
     BrokerSpec(
         name="Schwab",
-        session_key="schwab",
-        env_vars=(
-            "SCHWAB_API_KEY",
-            "SCHWAB_API_SECRET",
-            "SCHWAB_CALLBACK_URL",
-            "SCHWAB_TOKEN_PATH",
+        credentials=(
+            Credential("SCHWAB_API_KEY", "API Key"),
+            Credential("SCHWAB_API_SECRET", "API Secret"),
+            Credential("SCHWAB_CALLBACK_URL", "Callback URL"),
+            Credential("SCHWAB_TOKEN_PATH", "Token Path"),
         ),
         trade="brokers.schwab:schwabTrade",
         holdings="brokers.schwab:schwabGetHoldings",
         validate="brokers.schwab:schwabValidate",
         session_getter="brokers.schwab:get_schwab_session",
+        rate_limit=5,  # conservative
+        auth_method="oauth2",
         notes="OAuth 2.0; token cached in tokens/",
     ),
     BrokerSpec(
         name="BBAE",
-        session_key="bbae",
-        env_vars=("BBAE_USER", "BBAE_PASS"),
+        credentials=(
+            Credential("BBAE_USER", "Username"),
+            Credential("BBAE_PASS", "Password"),
+        ),
         trade="brokers.bbae:bbaeTrade",
         holdings="brokers.bbae:bbaeGetHoldings",
         validate="brokers.bbae:bbaeValidate",
         session_getter="brokers.bbae:get_bbae_session",
-        notes="May require CAPTCHA/OTP",
-    ),
-    BrokerSpec(
-        name="DSPAC",
-        session_key="dspac",
-        env_vars=("DSPAC_USER", "DSPAC_PASS"),
-        trade="brokers.dspac:dspacTrade",
-        holdings="brokers.dspac:dspacGetHoldings",
-        validate="brokers.dspac:dspacValidate",
-        session_getter="brokers.dspac:get_dspac_session",
+        rate_limit=5,  # conservative
+        auth_method="username_password",
         notes="May require CAPTCHA/OTP",
     ),
     BrokerSpec(
         name="SoFi",
-        session_key="sofi",
-        env_vars=("SOFI_USER", "SOFI_PASS"),
+        credentials=(
+            Credential("SOFI_USER", "Username"),
+            Credential("SOFI_PASS", "Password"),
+            Credential("SOFI_TOTP", "TOTP Secret (press ENTER to skip)", required=False),
+        ),
         trade="brokers.sofi:sofiTrade",
         holdings="brokers.sofi:sofiGetHoldings",
         validate="brokers.sofi:sofiValidate",
         session_getter="brokers.sofi:get_sofi_session",
-        notes="Username/password",
+        rate_limit=5,  # conservative
+        authenticate="brokers.sofi:sofiAuthenticate",
+        auth_method="browser_login",
+        notes="Username/password; optional TOTP",
     ),
     BrokerSpec(
         name="Webull",
-        session_key="webull",
-        env_vars=("WEBULL_ACCESS_TOKEN", "WEBULL_REFRESH_TOKEN", "WEBULL_UUID"),
+        credentials=(
+            Credential("WEBULL_APP_KEY", "App Key (from OpenAPI Management)"),
+            Credential("WEBULL_APP_SECRET", "App Secret (from OpenAPI Management)"),
+            Credential("WEBULL_PROFILES", "Profiles JSON (multi-login; overrides the single key pair): [{\"name\":\"main\",\"app_key\":\"...\",\"app_secret\":\"...\"}]", required=False),
+            Credential("WEBULL_API_REGION", "Region (default us)", required=False),
+            Credential("WEBULL_TRADING_SESSION", "Trading session CORE/ALL/NIGHT (default ALL; non-CORE needs a limit order)", required=False),
+            Credential("WEBULL_API_ACCOUNT_IDS", "Account ID(s), comma-separated (all accounts if omitted)", required=False),
+        ),
         trade="brokers.webull:webullTrade",
         holdings="brokers.webull:webullGetHoldings",
         validate="brokers.webull:webullValidate",
         session_getter="brokers.webull:get_webull_session",
-        notes="Pre-obtained credentials via Chrome extension",
+        rate_limit=1,  # official OpenAPI order limit is 1/s
+        paces_own_requests=True,  # webull._request, per signed request
+        credential_alternatives=(("WEBULL_PROFILES",),),
+        authenticate="brokers.webull:webullAuthenticate",
+        health="brokers.webull:webullHealth",
+        auth_method="signed_key_and_trade_token",
+        requires_mfa=True,  # SMS when minting the trade token.
+        supports_pre_market=True,
+        notes="Verified trade token required; extended hours need a limit order and session ALL",
     ),
     BrokerSpec(
         name="WellsFargo",
-        session_key="wellsfargo",
-        env_vars=("WELLSFARGO_USER", "WELLSFARGO_PASS"),
+        credentials=(
+            Credential("WELLSFARGO_USER", "Username"),
+            Credential("WELLSFARGO_PASS", "Password"),
+        ),
         trade="brokers.wellsfargo:wellsfargoTrade",
         holdings="brokers.wellsfargo:wellsfargoGetHoldings",
         session_getter="brokers.wellsfargo:get_wellsfargo_session",
+        rate_limit=5,  # conservative
+        authenticate="brokers.wellsfargo:wellsfargoAuthenticate",
+        auth_method="browser_login",
         notes="Browser automation via Zendriver",
     ),
     BrokerSpec(
         name="Chase",
-        session_key="chase",
-        env_vars=("CHASE_USER", "CHASE_PASS"),
+        credentials=(
+            Credential("CHASE_USER", "Username"),
+            Credential("CHASE_PASS", "Password"),
+        ),
         trade="brokers.chase:chaseTrade",
         holdings="brokers.chase:chaseGetHoldings",
         session_getter="brokers.chase:get_chase_session",
+        rate_limit=5,  # conservative (browser automation)
+        authenticate="brokers.chase:chaseAuthenticate",
+        auth_method="browser_login",
         notes="Browser automation",
+    ),
+    BrokerSpec(
+        name="Fidelity",
+        definitive_refusal=True,
+        credentials=(
+            Credential("FIDELITY_USER", "Username (for logins: headless push and fidelity-login)", required=False),
+            Credential("FIDELITY_PASS", "Password (for logins: headless push and fidelity-login)", required=False),
+        ),
+        trade="brokers.fidelity:fidelityTrade",
+        holdings="brokers.fidelity:fidelityGetHoldings",
+        validate="brokers.fidelity:fidelityValidate",
+        session_getter="brokers.fidelity:get_fidelity_session",
+        rate_limit=2,  # conservative: undocumented web endpoints
+        authenticate="brokers.fidelity:fidelityAuthenticate",
+        health="brokers.fidelity:fidelityHealth",
+        auth_method="browser_login",
+        requires_mfa=True,  # login only, not per-order
+        supports_fractional=True,  # metadata only; RSA buys 1 whole share
+        # Deliberately False: Fidelity is a genuine multi-account broker at the
+        # order layer (`placeOrder` carries a per-request `acctNum`), but the
+        # holdings read takes every account in ONE body and `fidelityTrade` has
+        # no `account_id` kwarg. It stays account-blind until it takes one and
+        # places a single order per call (`specs/fidelity-broker-integration.md`).
+        account_scoped=False,
+        notes=(
+            "HTTP-first via curl_cffi; browser only for login and token re-harvest. "
+            "account_scoped deliberately False in v1 — "
+            "see specs/fidelity-broker-integration.md"
+        ),
     ),
 )
 
@@ -245,6 +372,18 @@ BROKERS: dict[str, BrokerSpec] = {spec.name: spec for spec in _SPECS}
 def get(name: str) -> Optional[BrokerSpec]:
     """Return the spec for ``name`` (display name), or ``None`` if unknown."""
     return BROKERS.get(name)
+
+
+def capabilities(broker: BrokerSpec | str) -> dict[str, Any]:
+    """Static, public metadata is available even when a broker failed to load."""
+    spec = get(broker) if isinstance(broker, str) else broker
+    return {
+        "auth_method": spec.auth_method if spec else "unknown",
+        "requires_mfa": spec.requires_mfa if spec else None,
+        "supports_fractional": spec.supports_fractional if spec else None,
+        "supports_pre_market": spec.supports_pre_market if spec else None,
+        "notes": spec.notes if spec else "",
+    }
 
 
 def all_specs() -> list[BrokerSpec]:
@@ -301,20 +440,75 @@ def _spec_or_raise(name: str) -> BrokerSpec:
     return spec
 
 
+_call_cache: dict[tuple[str, str, str], Callable[..., Any]] = {}
+
+
+def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..., Any]:
+    """A broker operation as callers see it: the broker's session, one
+    rate-limit slot (unless the broker paces each request itself), then the
+    call.
+
+    Broker functions take their session as the first argument. Every
+    trade/holdings/validate call goes through here, whichever surface makes
+    it, so the limit is paid exactly once and a broker that is not configured
+    is skipped in one place (returning `skipped`) rather than in each
+    function. A broker whose login failed raises `BrokerLoginFailed` from
+    here, so the caller records an error, never a skip.
+    """
+    key = (spec.name, ref, repr(skipped))
+    cached = _call_cache.get(key)
+    if cached is not None:
+        return cached
+    fn = _resolve(ref)
+
+    @functools.wraps(fn)
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        from brokers.base import rate_limiter
+        from brokers.session_manager import session_manager
+
+        session = await session_manager.get_session(spec.name)
+        if session is None:
+            print(f"No {spec.name} credentials supplied, skipping")
+            return skipped
+        if not spec.paces_own_requests:
+            await rate_limiter.wait_if_needed(spec.name, spec.rate_limit)
+        return await fn(session, *args, **kwargs)
+
+    _call_cache[key] = wrapped
+    return wrapped
+
+
+
+def resolve_fill_lookup(name: str) -> Callable[..., Any] | None:
+    spec = get(name)
+    if spec is None or not spec.fill_lookup:
+        return None
+    return _broker_call(spec, spec.fill_lookup)
+
+
+def resolve_account_snapshot(name: str) -> Callable[..., Any] | None:
+    spec = get(name)
+    if spec is None or not spec.account_snapshot:
+        return None
+    return _broker_call(spec, spec.account_snapshot)
+
+
 def resolve_trade(name: str) -> TradeFn:
     """Resolve a broker's ``Trade`` function."""
-    return _resolve(_spec_or_raise(name).trade)
+    spec = _spec_or_raise(name)
+    return _broker_call(spec, spec.trade)
 
 
 def resolve_holdings(name: str) -> HoldingsFn:
     """Resolve a broker's ``GetHoldings`` function."""
-    return _resolve(_spec_or_raise(name).holdings)
+    spec = _spec_or_raise(name)
+    return _broker_call(spec, spec.holdings)
 
 
 def resolve_validate(name: str) -> Optional[ValidateFn]:
     """Resolve a broker's ``Validate`` function, or ``None`` if it has none."""
-    ref = _spec_or_raise(name).validate
-    return _resolve(ref) if ref else None
+    spec = _spec_or_raise(name)
+    return _broker_call(spec, spec.validate, skipped=(None, "")) if spec.validate else None
 
 
 def resolve_session_getter(name: str) -> Callable[..., Awaitable[Any]]:
@@ -322,46 +516,27 @@ def resolve_session_getter(name: str) -> Callable[..., Awaitable[Any]]:
     return _resolve(_spec_or_raise(name).session_getter)
 
 
-def get_broker_function(
-    broker_name: str, function_type: str
-) -> Optional[Callable[..., Any]]:
-    """Resolve a broker's ``"trade"`` / ``"holdings"`` / ``"validate"`` function
-    if the broker is enabled, else ``None``.
-
-    Registry-backed replacement for the old ``tui.broker_functions``
-    ``get_broker_function``. Returns ``None`` for an unknown or disabled broker,
-    or for a ``"validate"`` request on a broker that has no validate function.
-    """
-    spec = BROKERS.get(broker_name)
-    if spec is None or not spec.enabled:
-        return None
-    if function_type == "trade":
-        return _resolve(spec.trade)
-    if function_type == "holdings":
-        return _resolve(spec.holdings)
-    if function_type == "validate":
-        return _resolve(spec.validate) if spec.validate else None
-    return None
+def resolve_authenticate(name: str) -> Optional[Callable[..., Awaitable[tuple[bool, str]]]]:
+    """Resolve a broker's interactive-auth hook, or ``None`` if it needs none."""
+    ref = _spec_or_raise(name).authenticate
+    return _resolve(ref) if ref else None
 
 
-def broker_functions_map(
-    enabled_only: bool = True,
-) -> dict[str, dict[str, Callable[..., Any]]]:
-    """Build the ``{name: {"trade", "holdings", "validate"?}}`` map the CLI and
-    TUI consume (the shape the deleted ``tui.broker_functions.BROKER_CONFIG``
-    provided). The ``"validate"`` key is present only for brokers that have a
-    validate function. Resolving the refs imports those broker modules, so call
-    this from code that is going to dispatch to brokers anyway — not at the top
-    of a single-broker process.
-    """
-    specs = enabled_specs() if enabled_only else all_specs()
-    out: dict[str, dict[str, Callable[..., Any]]] = {}
-    for spec in specs:
-        entry: dict[str, Callable[..., Any]] = {
-            "trade": _resolve(spec.trade),
-            "holdings": _resolve(spec.holdings),
-        }
-        if spec.validate:
-            entry["validate"] = _resolve(spec.validate)
-        out[spec.name] = entry
-    return out
+def resolve_health(name: str) -> Optional[Callable[..., Awaitable[Any]]]:
+    """Resolve a broker's readiness probe, or ``None`` if credentials suffice."""
+    ref = _spec_or_raise(name).health
+    return _resolve(ref) if ref else None
+
+
+def resolve_setup(name: str) -> Optional[Callable[[], bool]]:
+    """Resolve a broker's guided credential flow, or ``None`` when setup just
+    prompts for each credential."""
+    ref = _spec_or_raise(name).setup
+    return _resolve(ref) if ref else None
+
+
+def resolve_redirect_output(name: str) -> Optional[Callable[[Any], Callable[[], None]]]:
+    """Resolve a broker's SDK-output redirect, or ``None`` when its SDK
+    prints to sys.stdout like everything else."""
+    ref = _spec_or_raise(name).redirect_output
+    return _resolve(ref) if ref else None

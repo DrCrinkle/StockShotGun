@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from enforcement.errors import AuditChainBroken
+from enforcement.errors import AuditChainBroken, GateError
 
 GENESIS_HASH = "0" * 64
+
+# Outcomes that prove no order was sent, so the leg's reservation is released.
+_NOT_SENT_REASONS = ('broker_reported_failure', 'broker_login_failed', 'circuit_open', 'frozen_ticker')
 
 
 @dataclass
@@ -45,7 +51,61 @@ class AuditLog:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._locked = False
+
+    @contextmanager
+    def serialized(self) -> Iterator[None]:
+        """Serialize admission and log writers across independent processes on this host."""
+        with self._lock:
+            if self._locked:
+                yield
+                return
+            with self.path.open('a', encoding='utf-8') as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                self._locked = True
+                try:
+                    yield
+                finally:
+                    self._locked = False
+
+    def records(self) -> Iterator[dict[str, Any]]:
+        with self.path.open(encoding='utf-8') as stream:
+            for line in stream:
+                if line.strip():
+                    yield json.loads(line)
+
+    def pending_orders(self) -> dict[str, dict[str, Any]]:
+        """Replay tracked placements under serialized(); old boolean receipts have no lookup key."""
+        pending: dict[str, dict[str, Any]] = {}
+        for event in self.records():
+            if event['dry_run']:
+                continue
+            extra = event['extra']
+            if event['kind'] == 'execute' and event['result'] == 'ok' and extra.get('broker_order_id'):
+                pending[extra['idempotency_key']] = event
+            elif event['kind'] == 'fill_complete':
+                pending.pop(extra['idempotency_key'], None)
+        return pending
+
+    def risk_state(self) -> tuple[str | None, dict[str, int]]:
+        """Shared restart-safe state from the existing audit trail. Call under serialized()."""
+        halt = None
+        streaks: dict[str, int] = {}
+        for event in self.records():
+            if event['kind'] == 'operator_reset':
+                halt = None
+                streaks.clear()
+            if event.get('dry_run'):
+                continue
+            if event['kind'] == 'execute' and event.get('broker'):
+                broker = event['broker']
+                if event['result'] == 'error':
+                    streaks[broker] = streaks.get(broker, 0) + 1
+                elif event['result'] == 'ok':
+                    streaks[broker] = 0
+            halt = halt or event.get('extra', {}).get('halt')
+        return halt, streaks
 
     def _read_tail_hash(self) -> str:
         if not self.path.exists():
@@ -64,7 +124,7 @@ class AuditLog:
         return last
 
     def append(self, entry: AuditEntry) -> AuditEntry:
-        with self._lock:
+        with self.serialized():
             entry.ts = datetime.now(UTC).isoformat()
             entry.prev_hash = self._read_tail_hash()
             entry.this_hash = ""
@@ -106,12 +166,46 @@ class AuditLog:
         if not ok:
             raise AuditChainBroken(f"audit log tamper detected: {msg}")
 
-    def sum_executed_usd_today(self) -> float:
-        """Sum `extra.usd_amount` for execute entries with dry_run=False on the
-        current UTC date. Used by the per-day limit gate.
-        """
-        if not self.path.exists():
+    def reserved_cash(self, pending: dict[str, float], observed_since: float | None = None) -> float:
+        """Outstanding offers and unconfirmed buys are absent from a settled balance."""
+        if not pending:
             return 0.0
+        tracked: dict[str, str] = {}
+        for event in self.records():
+            if event.get('dry_run'):
+                continue
+            if event['kind'] == 'fill_complete':
+                token = tracked.pop(event['extra']['idempotency_key'], None)
+            elif event['kind'] == 'execute':
+                token = event.get('token')
+                if event['result'] == 'ok' and token:
+                    # A halt reset is not proof an unidentifiable order stopped working.
+                    if event['extra'].get('broker_order_id'):
+                        tracked[event['extra']['idempotency_key']] = token
+                        continue
+                    if event['extra'].get('halt') == 'missing_fill_details':
+                        continue
+                if event['result'] != 'ok' and event.get('reason') not in _NOT_SENT_REASONS:
+                    continue
+            else:
+                continue
+            if not token or token not in pending:
+                continue
+            if (observed_since is not None and event.get('reason') not in _NOT_SENT_REASONS
+                    and datetime.fromisoformat(event['ts']).timestamp() >= observed_since):
+                raise GateError('Account snapshot is stale after another placement; refresh before proposing')
+            pending.pop(token)
+        return sum(pending.values())
+
+    def sum_executed_usd_today(self, pending: dict[str, float] | None = None) -> float:
+        """Today's live executions plus any outstanding commitments, counted exactly once.
+
+        A confirmed outcome replaces the reservation even across a UTC day change.
+        Missing replies and ambiguous failures stay reserved pending reconciliation.
+        """
+        outstanding = dict(pending or {})
+        if not self.path.exists():
+            return sum(outstanding.values())
         today = datetime.now(UTC).date().isoformat()
         total = 0.0
         with self.path.open("r", encoding="utf-8") as f:
@@ -127,6 +221,8 @@ class AuditLog:
                     continue
                 if rec.get("dry_run"):
                     continue
+                if rec.get('result') == 'ok' or rec.get('reason') in _NOT_SENT_REASONS:
+                    outstanding.pop(rec.get('token'), None)
                 if rec.get("result") != "ok":
                     continue
                 if not str(rec.get("ts", "")).startswith(today):
@@ -134,4 +230,4 @@ class AuditLog:
                 amt = rec.get("extra", {}).get("usd_amount")
                 if isinstance(amt, (int, float)):
                     total += float(amt)
-        return total
+        return total + sum(outstanding.values())

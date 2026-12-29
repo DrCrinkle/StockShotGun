@@ -2,8 +2,7 @@
 
 Resolves ONE broker from the registry and runs its MCP server over stdio.
 Because the registry is lazy, this imports only the named broker's module — true
-per-broker process isolation. This supersedes ADR 0003's per-broker
-``python -m agentic.brokers.<name>`` module paths (see ADR 0004).
+per-broker process isolation.
 
 Broker name matching is case-insensitive for convenience (``fennel`` resolves
 ``Fennel``).
@@ -13,16 +12,13 @@ from __future__ import annotations
 
 import sys
 
-from agentic._base import build_broker_mcp_spec, run_stdio
+from execution.in_process import resolve_broker
+from agentic._base import run_stdio
 from brokers import registry
 
 
 def _resolve_spec(name: str) -> "registry.BrokerSpec | None":
-    spec = registry.get(name)
-    if spec is not None:
-        return spec
-    match = next((n for n in registry.all_names() if n.lower() == name.lower()), None)
-    return registry.get(match) if match else None
+    return next((s for s in registry.all_specs() if s.name.lower() == name.lower()), None)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"known brokers: {known}", file=sys.stderr)
         return 2
 
-    run_stdio(build_broker_mcp_spec(spec))
+    run_stdio(resolve_broker(spec))
     return 0
 
 

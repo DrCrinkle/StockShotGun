@@ -1,0 +1,87 @@
+"""Nasdaq corporate-actions splits calendar source adapter.
+
+Pure source layer: fetch + parse only. Storage lives in
+`AutomationRecapStore.upsert_calendar_signals`; orchestration in
+`RsaService.scan_signals`.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import httpx
+
+from rsa_domain.model import CalendarSignal
+from rsa_domain.ratio import parse_ratio
+
+NASDAQ_SPLITS_URL = "https://api.nasdaq.com/api/calendar/splits"
+
+# Nasdaq's API returns empty/hangs without browser-like headers.
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+    ),
+    "Accept": "application/json",
+}
+
+SOURCE_NAME = "nasdaq_calendar"
+
+
+def _parse_date(raw_date: Any) -> str | None:
+    if not isinstance(raw_date, str) or not raw_date.strip():
+        return None
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw_date.strip(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_splits_payload(payload: dict[str, Any] | None) -> list[CalendarSignal]:
+    """Extract reverse splits from a Nasdaq splits-calendar payload.
+
+    Malformed rows are skipped, never fatal — the calendar is upstream
+    data we don't control.
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return []
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        return []
+    signals: list[CalendarSignal] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ticker = row.get("symbol")
+        if not isinstance(ticker, str) or not ticker.strip():
+            continue
+        # Percentage rows ("5%") are stock dividends, not splits.
+        try:
+            ratio = parse_ratio(row.get("ratio"))
+        except ValueError:
+            continue
+        if not ratio.is_reverse:
+            continue
+        signals.append(
+            CalendarSignal(
+                ticker=ticker.strip().upper(),
+                ratio=str(ratio),
+                effective_date=_parse_date(row.get("executionDate")),
+                company=str(row.get("name") or ""),
+                raw=row,
+            )
+        )
+    return signals
+
+
+async def fetch_splits_calendar() -> dict[str, Any]:
+    """Fetch the raw splits-calendar payload for today (Nasdaq's default).
+    Network errors propagate to the caller."""
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.get(NASDAQ_SPLITS_URL, headers=_HEADERS)
+        response.raise_for_status()
+        return response.json()

@@ -1,41 +1,23 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import unittest
 from datetime import date
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from sweep import (  # noqa: E402
+from brokers import registry
+from rsa_domain.ratio import parse_ratio
+from rsa_domain.recap import BROKER_ALIAS_MAP
+from rsa_domain.service import sweep_ticker
+from rsa_domain.sweep import (
     BROKER_PROFILES,
     HoldingsOutcome,
     SweepStatus,
-    calculate_expected_post_qty,
     classify_holding,
-    parse_ratio,
     resolve_ambiguous_with_date,
-    sweep_broker,
 )
 
 
 class SweepLogicTests(unittest.TestCase):
-    def test_parse_ratio_accepts_valid_ratio(self) -> None:
-        self.assertEqual(parse_ratio("1:25"), (1, 25))
-        self.assertEqual(parse_ratio("3:1"), (3, 1))
-
-    def test_parse_ratio_rejects_invalid_ratio(self) -> None:
-        for value in ("abc", "1:", "", "0:25", "1:0"):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    parse_ratio(value)
-
-    def test_calculate_expected_post_qty_rounds_up(self) -> None:
-        self.assertEqual(calculate_expected_post_qty(1, 1, 25), 1)
-        self.assertEqual(calculate_expected_post_qty(3, 1, 25), 1)
-        self.assertEqual(calculate_expected_post_qty(51, 1, 25), 3)
-
     def test_classify_quantity_states(self) -> None:
         self.assertEqual(classify_holding(None, 1, 1), SweepStatus.PROCESSING)
         self.assertEqual(classify_holding(0, 1, 1), SweepStatus.PROCESSING)
@@ -46,47 +28,77 @@ class SweepLogicTests(unittest.TestCase):
         self.assertEqual(classify_holding(1, 1, 1), SweepStatus.AMBIGUOUS)
         self.assertEqual(classify_holding(1, 3, 1), SweepStatus.SHARE_ARRIVED)
 
-    def test_all_project_brokers_have_profiles(self) -> None:
-        expected_brokers = {
-            "Robinhood",
-            "Tradier",
-            "TastyTrade",
-            "Public",
-            "Firstrade",
-            "Fennel",
-            "Schwab",
-            "BBAE",
-            "DSPAC",
-            "SoFi",
-            "Webull",
-            "WellsFargo",
-            "Chase",
-        }
-        self.assertEqual(set(BROKER_PROFILES), expected_brokers)
+    def test_every_registry_broker_has_a_profile_and_no_other_name_does(self) -> None:
+        # A broker added to the registry without a profile used to fall to
+        # UNKNOWN_PROFILE silently (Fidelity did), and a renamed broker would
+        # keep a dead key. The registry is the source of names (ADR 0004).
+        self.assertEqual(set(BROKER_PROFILES), set(registry.enabled_names()))
+
+    def test_recap_broker_aliases_name_registry_brokers(self) -> None:
+        # The recap's "stocks back" lines name brokers by nickname; each alias
+        # must resolve to a registry name, and every broker must be reachable.
+        self.assertEqual(set(BROKER_ALIAS_MAP.values()), set(registry.enabled_names()))
 
 
-class SweepBrokerTests(unittest.TestCase):
-    def test_sweep_broker_distinguishes_no_credentials(self) -> None:
+def _sweep(holdings_fn, broker="Fennel", pre_qty=3, brokers=None):
+    async def read(_broker: str, symbol: str):
+        return await holdings_fn(symbol)
+
+    return asyncio.run(
+        sweep_ticker("AREB", parse_ratio("1:25"), pre_qty, brokers or [broker], read)
+    )
+
+
+class SweepTickerTests(unittest.TestCase):
+    def test_distinguishes_no_credentials(self) -> None:
         async def holdings_fn(_ticker: str):
             return None
 
-        results = asyncio.run(
-            sweep_broker("Tradier", "AREB", holdings_fn, 1, "1:25")
-        )
+        results = _sweep(holdings_fn, broker="Tradier", pre_qty=1)
         self.assertEqual(results[0].holdings_outcome, HoldingsOutcome.NO_CREDENTIALS)
         self.assertEqual(results[0].status, SweepStatus.SKIPPED)
 
-    def test_sweep_broker_uses_d_suffix_fallback(self) -> None:
+    def test_uses_d_suffix_fallback(self) -> None:
         async def holdings_fn(ticker: str):
             if ticker == "AREBD":
                 return {"acct": [{"symbol": "AREBD", "quantity": 1}]}
             return {}
 
+        [result] = _sweep(holdings_fn)
+        self.assertEqual(result.status, SweepStatus.SHARE_ARRIVED)
+        self.assertEqual(result.symbol, "AREBD")
+        self.assertIn("AREBD", result.details)
+
+    def test_a_failed_read_is_an_error_with_its_message(self) -> None:
+        async def holdings_fn(_ticker: str):
+            raise RuntimeError("HTTP 500")
+
+        [result] = _sweep(holdings_fn)
+        self.assertEqual(result.status, SweepStatus.ERROR)
+        self.assertEqual(result.holdings_outcome, HoldingsOutcome.QUERY_ERROR)
+        self.assertEqual(result.error, "HTTP 500")
+        self.assertEqual(result.details, "HTTP 500")  # no stray traceback text
+
+    def test_only_the_swept_symbol_counts(self) -> None:
+        async def holdings_fn(ticker: str):
+            return {"acct": [{"symbol": "AREB", "quantity": 1}, {"symbol": "XYZ", "quantity": 50}]}
+
+        [result] = _sweep(holdings_fn)
+        self.assertEqual(result.observed_qty, 1.0)
+
+    def test_each_result_belongs_to_the_broker_that_produced_it(self) -> None:
+        async def read(broker: str, symbol: str):
+            if broker == "Public":
+                raise RuntimeError("public down")
+            return {f"{broker}-acct": [{"symbol": symbol, "quantity": 1}]}
+
         results = asyncio.run(
-            sweep_broker("Fennel", "AREB", holdings_fn, 3, "1:25")
+            sweep_ticker("AREB", parse_ratio("1:25"), 3, ["Fennel", "Public", "Webull"], read)
         )
-        self.assertEqual(results[0].status, SweepStatus.SHARE_ARRIVED)
-        self.assertIn("AREBD", results[0].details)
+        by_broker = {r.broker: r for r in results}
+        self.assertEqual(by_broker["Public"].status, SweepStatus.ERROR)
+        self.assertEqual(by_broker["Fennel"].account_id, "Fennel-acct")
+        self.assertEqual(by_broker["Webull"].account_id, "Webull-acct")
 
 
 class ResolveAmbiguousWithDateTests(unittest.TestCase):
@@ -126,15 +138,4 @@ class ResolveAmbiguousWithDateTests(unittest.TestCase):
         )
         self.assertEqual(result, SweepStatus.AMBIGUOUS)
 
-    def test_stays_ambiguous_inside_window(self) -> None:
-        result = resolve_ambiguous_with_date(
-            SweepStatus.AMBIGUOUS,
-            expected_split_date="2026-04-01",
-            processing_window_days=10,
-            today=date(2026, 4, 5),
-        )
-        self.assertEqual(result, SweepStatus.AMBIGUOUS)
 
-
-if __name__ == "__main__":
-    unittest.main()

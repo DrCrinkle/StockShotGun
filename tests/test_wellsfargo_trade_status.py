@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers.wellsfargo import (  # noqa: E402
+from brokers.wellsfargo import (
     _wellsfargo_parse_price,
     _wellsfargo_trade_succeeded,
 )
@@ -73,7 +69,3 @@ class WellsFargoParsePriceTest(unittest.TestCase):
 
     def test_non_positive_is_none(self):
         self.assertIsNone(_wellsfargo_parse_price("0"))
-
-
-if __name__ == "__main__":
-    unittest.main()

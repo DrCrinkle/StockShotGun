@@ -1,6 +1,6 @@
 """Subprocess broker MCP client — talks to a per-broker MCP child process over stdio.
 
-`SubprocessBrokerProxy` exposes the same async interface as `BrokerMCPServer`
+`SubprocessBrokerProxy` exposes the same async interface as `InProcessBroker`
 (`health_check`, `get_holdings_at_broker`, `list_accounts_at_broker`,
 `place_at_broker`) but routes each call as an MCP `call_tool` over a stdio
 subprocess. Each broker's MCP runs as `python -m agentic.broker <BrokerName>`
@@ -25,7 +25,9 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
-from agentic._base import PlaceResult
+from brokers import registry
+from brokers.accounts import BLIND_ACCOUNT_ID
+from execution.ports import PlaceResult
 
 
 @dataclass
@@ -33,16 +35,13 @@ class SubprocessBrokerProxy:
     """Async proxy to a per-broker MCP subprocess.
 
     Construct with the broker's display name (e.g. "Fennel"). The child is
-    spawned as `python -m <module> <name>` (default module `agentic.broker`,
-    the generic per-broker entrypoint). Call `connect()` before invoking any
-    tool method. The proxy maintains one persistent ClientSession over the
-    spawned child's stdio for the proxy's lifetime — calls are multiplexed
-    over the same session.
+    spawned as `python -m agentic.broker <name>`, the generic per-broker
+    entrypoint. Call `connect()` before invoking any tool method. The proxy
+    maintains one persistent ClientSession over the spawned child's stdio for
+    the proxy's lifetime — calls are multiplexed over the same session.
     """
 
     name: str
-    module: str = "agentic.broker"
-    python_executable: str = sys.executable
     extra_env: dict[str, str] | None = None
     _stack: AsyncExitStack | None = None
     _session: Any = None  # mcp.ClientSession
@@ -55,8 +54,8 @@ class SubprocessBrokerProxy:
         if self.extra_env:
             env.update(self.extra_env)
         params = StdioServerParameters(
-            command=self.python_executable,
-            args=["-m", self.module, self.name],
+            command=sys.executable,
+            args=["-m", "agentic.broker", self.name],
             env=env,
         )
         stack = AsyncExitStack()
@@ -83,6 +82,12 @@ class SubprocessBrokerProxy:
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         await self.close()
+
+    @property
+    def account_scoped(self) -> bool:
+        # The child serves this registry broker, so the registry's flag is its.
+        spec = registry.get(self.name)
+        return bool(spec and spec.account_scoped)
 
     def _require_session(self) -> Any:
         if self._session is None:
@@ -113,7 +118,7 @@ class SubprocessBrokerProxy:
     async def list_accounts_at_broker(self) -> list[str]:
         result = await self._call("list_accounts_at_broker", {})
         accounts = result.get("account_ids", [])
-        return list(accounts) if accounts else ["primary"]
+        return list(accounts) if accounts else [BLIND_ACCOUNT_ID]
 
     async def place_at_broker(
         self,
@@ -145,8 +150,6 @@ class SubprocessBrokerProxy:
             dry_run=bool(payload.get("dry_run", dry_run)),
             reason=payload.get("reason"),
             detail=payload.get("detail"),
-            fill_qty=payload.get("fill_qty"),
-            fill_price=payload.get("fill_price"),
         )
 
 

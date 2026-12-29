@@ -1,6 +1,6 @@
-"""CLI command handlers extracted from main.py.
+"""CLI command handlers.
 
-main.py remains the dispatcher; each handler module here owns one command path.
-Dependency flow is strictly one-directional: main -> cli.* -> cli.common, never
-the reverse, so there are no circular imports.
+main.py is the dispatcher; each handler module here owns one command path.
+Handlers import from cli.common and orders.submission, never from main or from
+another handler, so there are no circular imports.
 """

@@ -1,0 +1,137 @@
+"""Pre-flight broker validation on the ExecutionEngine.
+
+What `validate_targets` does with each broker (ADR 0006):
+
+  - a broker with no validate fn passes through (validated)
+  - validate fn returning (True, _)  -> validated
+  - validate fn returning (None, _)  -> validated (no creds; trade fn handles)
+  - validate fn returning (False, r) -> skipped with reason r
+  - validate fn raising              -> skipped with the exception message
+  - validate fn timing out           -> skipped ("Validation timed out")
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from execution.engine import ExecutionEngine, PermissiveAccountStatusProvider
+from harness import make_core
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> ExecutionEngine:
+    core = make_core(tmp_path)
+    return ExecutionEngine(
+        broker_servers={},
+        core=core,
+        provider=PermissiveAccountStatusProvider(),
+    )
+
+
+def _validate(engine: ExecutionEngine, brokers: list[str], **kwargs):
+    return asyncio.run(
+        engine.validate_targets(
+            selected_brokers=brokers, action="buy", quantity=1, ticker="TSLA", price=None, **kwargs
+        )
+    )
+
+
+def test_no_validate_fn_passes_through(engine: ExecutionEngine):
+    engine.validators = {}
+    validated, skipped = _validate(engine, ["Alpha", "Beta"])
+    assert set(validated) == {"Alpha", "Beta"}
+    assert skipped == []
+
+
+def test_true_and_none_pass_false_is_skipped(engine: ExecutionEngine):
+    async def ok(*a):
+        return (True, "")
+
+    async def no_creds(*a):
+        return (None, "")
+
+    async def reject(*a):
+        return (False, "Insufficient shares (0 available)")
+
+    engine.validators = {"Good": ok, "NoCreds": no_creds, "Bad": reject}
+
+    validated, skipped = _validate(engine, ["Good", "NoCreds", "Bad"])
+    assert set(validated) == {"Good", "NoCreds"}
+    assert skipped == [("Bad", "Insufficient shares (0 available)")]
+
+
+def test_timeout_is_skipped(engine: ExecutionEngine):
+    async def slow(*a):
+        await asyncio.sleep(1.0)
+        return (True, "")
+
+    engine.validators = {"Slow": slow}
+
+    validated, skipped = _validate(engine, ["Slow"], timeout=0.05)
+    assert validated == []
+    assert skipped == [("Slow", "Validation timed out")]
+
+
+def test_validations_run_concurrently(engine: ExecutionEngine):
+    # Each validator only returns once BOTH have started. Run one after the
+    # other, the first would wait out the timeout and be skipped.
+    async def run_both():
+        both_started = asyncio.Barrier(2)
+
+        async def fn(*a):
+            await both_started.wait()
+            return (True, "")
+
+        engine.validators = {"A": fn, "B": fn}
+        return await engine.validate_targets(
+            selected_brokers=["A", "B"],
+            action="buy",
+            quantity=1,
+            ticker="TSLA",
+            price=None,
+            timeout=2.0,
+        )
+
+    validated, skipped = asyncio.run(run_both())
+    assert validated == ["A", "B"]
+    assert skipped == []
+
+
+def test_engine_resolves_each_brokers_validate_fn_itself(tmp_path: Path):
+    """The registry-built engine carries one validator per broker spec that has one."""
+    from brokers import registry
+
+    core = make_core(tmp_path)
+    engine = ExecutionEngine.from_all_brokers(core=core)
+
+    expected = {s.name for s in registry.enabled_specs() if s.validate}
+    assert set(engine.validators) == expected
+    assert expected, "the registry should declare at least one validate fn"
+
+
+def test_every_refusal_reason_is_normalized_by_the_engine(engine: ExecutionEngine):
+    # Brokers return or raise their raw message; the engine alone makes it
+    # one line of at most PREFLIGHT_REASON_LIMIT characters.
+    from execution.engine import PREFLIGHT_REASON_LIMIT
+
+    long_line = "x" * (PREFLIGHT_REASON_LIMIT + 50)
+
+    async def returns_raw(*a):
+        return (False, f"\n  {long_line}\nsecond line")
+
+    async def returns_blank(*a):
+        return (False, "")
+
+    async def raises_raw(*a):
+        raise RuntimeError(f"{long_line}\nsecond line")
+
+    engine.validators = {"Ret": returns_raw, "Blank": returns_blank, "Raise": raises_raw}
+    _, skipped = _validate(engine, ["Ret", "Blank", "Raise"])
+    assert skipped == [
+        ("Ret", long_line[:PREFLIGHT_REASON_LIMIT]),
+        ("Blank", "validation failed"),
+        ("Raise", long_line[:PREFLIGHT_REASON_LIMIT]),
+    ]

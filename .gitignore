@@ -15,3 +15,5 @@ __pycache__/
 /agent-context.json
 /src/stockshotgun.egg-info/
 did.bin
+.env.bak.*
+/.omo/

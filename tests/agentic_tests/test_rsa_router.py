@@ -1,0 +1,149 @@
+"""F3 finish — router-side RSA tools (get_rsa_trade + run_sweep).
+
+Tests use a real `RsaStore` against a temp sqlite plus fake broker servers
+whose holdings return a deterministic per-broker quantity. The classification
+path through `sweep.classify_holding` + `resolve_ambiguous_with_date` is
+exercised end-to-end via the router.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from execution.engine import ExecutionEngine
+
+from harness import holdings_spec, rsa_over, seed_trade
+
+
+@pytest.fixture
+def rsa_db(tmp_path: Path) -> tuple[Path, int, list[int]]:
+    """Seed an RsaStore with a TSLA 1:25 trade across 2 brokers, 100 shares each."""
+    db_path = tmp_path / "automation.sqlite3"
+    trade_id, position_ids = seed_trade(
+        db_path,
+        "TSLA",
+        "1:25",
+        [("FakeA", "acc1", 100), ("FakeB", "acc1", 100)],
+        expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
+    )
+    return db_path, trade_id, position_ids
+
+
+@pytest.fixture
+def router(rsa_db: tuple[Path, int, list[int]], tmp_path: Path) -> ExecutionEngine:
+    db_path, _, _ = rsa_db
+    # FakeA: post-split share arrived (4 shares for 100 * 1/25). FakeB: still
+    # holding its pre-split 100, so awaiting_split.
+    specs = [
+        holdings_spec("FakeA", {"TSLA": 4.0}),
+        holdings_spec("FakeB", {"TSLA": 100.0}),
+    ]
+    return rsa_over(tmp_path, db_path, *specs)
+
+
+def test_get_rsa_trade_returns_trade_and_positions(
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
+):
+    _, trade_id, _ = rsa_db
+    out = asyncio.run(router.get_rsa_trade(trade_id))
+    assert out["ok"]
+    assert out["ticker"] == "TSLA"
+    assert out["split_ratio"] == "1:25"
+    assert len(out["positions"]) == 2
+    brokers = sorted(p["broker"] for p in out["positions"])
+    assert brokers == ["FakeA", "FakeB"]
+    for p in out["positions"]:
+        assert p["pre_split_qty"] == 100
+
+
+def test_get_rsa_trade_unknown_id_returns_not_found(router: ExecutionEngine):
+    out = asyncio.run(router.get_rsa_trade(99999))
+    assert out["ok"] is False
+    assert out["reason"] == "trade_not_found"
+
+
+def test_run_sweep_classifies_share_arrived_for_post_split_qty(
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
+):
+    """FakeA holds 4 shares post-1:25-split of 100 → share_arrived."""
+    _, trade_id, _ = rsa_db
+    out = asyncio.run(router.run_sweep(trade_id))
+    assert out["ok"]
+    fake_a = next(c for c in out["classifications"] if c["broker"] == "FakeA")
+    assert fake_a["expected_post_qty"] == 4
+    assert fake_a["observed_qty"] == 4.0
+    assert fake_a["resolved_status"] == "share_arrived"
+
+
+def test_run_sweep_classifies_awaiting_split_for_unchanged_qty(
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
+):
+    """FakeB still holds 100 shares (== pre_split_qty, != expected_post_qty=4).
+    Per `classify_holding`, observed==pre and pre!=expected means the split has
+    not processed yet → AWAITING_SPLIT. resolve_ambiguous_with_date only
+    rewrites AMBIGUOUS (where observed==pre==expected), so AWAITING_SPLIT is
+    preserved end-to-end.
+    """
+    _, trade_id, _ = rsa_db
+    out = asyncio.run(router.run_sweep(trade_id))
+    fake_b = next(c for c in out["classifications"] if c["broker"] == "FakeB")
+    assert fake_b["pre_split_qty"] == 100
+    assert fake_b["expected_post_qty"] == 4
+    assert fake_b["observed_qty"] == 100.0
+    assert fake_b["initial_status"] == "awaiting_split"
+    assert fake_b["resolved_status"] == "awaiting_split"
+
+
+def test_run_sweep_resolves_ambiguous_via_processing_window(tmp_path: Path):
+    """Build a TRUE ambiguous case: pre_split_qty == expected_post_qty (1:1
+    split). Observed == pre_split means AMBIGUOUS initially. With the
+    expected_split_date a year ago + non-zero window elapsed, the resolver
+    upgrades to SHARE_ARRIVED.
+    """
+    db_path = tmp_path / "amb.sqlite3"
+    trade_id, _ = seed_trade(
+        db_path,
+        "AMB",
+        "1:1",
+        [("FakeA", "acc1", 10)],
+        expected_split_date=(date.today() - timedelta(days=365)).isoformat(),
+    )
+
+    spec = holdings_spec("FakeA", {"AMB": 10.0})
+    r = rsa_over(tmp_path, db_path, spec)
+    out = asyncio.run(r.run_sweep(trade_id))
+    c = out["classifications"][0]
+    assert c["initial_status"] == "ambiguous"
+    assert c["resolved_status"] == "share_arrived"
+
+
+def test_run_sweep_lists_would_sell_legs(
+    router: ExecutionEngine, rsa_db: tuple[Path, int, list[int]]
+):
+    _, trade_id, _ = rsa_db
+    out = asyncio.run(router.run_sweep(trade_id))
+    would_sell = out["would_sell"]
+    # At least FakeA should be in would_sell (post-split qty observed)
+    assert any(c["broker"] == "FakeA" for c in would_sell)
+    assert all(c["resolved_status"] == "share_arrived" for c in would_sell)
+
+
+def test_run_sweep_handles_unregistered_broker_gracefully(
+    rsa_db: tuple[Path, int, list[int]], tmp_path: Path
+):
+    """A position in the RSA trade for a broker not registered with the router
+    must surface as an error in classifications, not blow up the sweep."""
+    db_path, _, _ = rsa_db
+    # Add a stranded position for a non-registered broker
+    trade_id, _ = seed_trade(db_path, "GME", "1:10", [("GhostBroker", "x", 50)])
+
+    router = rsa_over(tmp_path, db_path)  # no brokers registered
+    out = asyncio.run(router.run_sweep(trade_id))
+    assert out["ok"]
+    assert out["summary"]["error"] >= 1
+    ghost = next(c for c in out["classifications"] if c["broker"] == "GhostBroker")
+    assert ghost["error"] == "broker_not_registered"

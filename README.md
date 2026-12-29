@@ -18,38 +18,64 @@ Thirteen brokers, all enabled. `src/brokers/registry.py` is the source of truth.
 * **Fennel**: personal access token
 * **Schwab**: API key and secret (OAuth; token cached in `tokens/`)
 * **BBAE Pro**: email and password
-* **dSPAC**: email and password
 * **SoFi**: username, password, optional TOTP secret
-* **Webull**: pre-obtained browser credentials (`WEBULL_PROFILES` JSON)
+* **Webull**: official OpenAPI signed key (`WEBULL_APP_KEY` / `WEBULL_APP_SECRET`) plus a verified trade token (`./stockshotgun webull-token`)
 * **Wells Fargo**: username and password (browser automation)
 * **Chase**: username and password (browser automation)
+* **Fidelity**: one-time interactive sign-in (`./stockshotgun fidelity-login`), then the saved session is reused headlessly
 
 ## Getting Started
-First you will need to set up authentication
-```
-git clone <this-repo> && cd StockShotGun
-uv sync
-./stockshotgun setup
-```
-The set up will ask for your API keys or credentials and add them to a ```.env``` file
+To try the router and rehearse an order without signing in, start with the
+[Agentic mode demo](#agentic-mode). For broker access, run `uv sync --locked`
+from the checkout, then `./stockshotgun setup`. The setup wizard stores broker
+credentials in `.env`.
+
+The SEC EDGAR split scan (`scan_split_filings`, `find_split_filings`) also needs `SEC_USER_AGENT` in `.env`: the SEC refuses generic User-Agents, so give a name and a contact address, e.g. `SEC_USER_AGENT="StockShotGun you@example.com"`.
 
 ## Usage
-To buy a ticker at market
+Rehearse `buy` or `sell` with mock brokers. The optional number after the
+symbol sets a limit price. Omitting it keeps the market-order syntax for
+rehearsal; live orders require a price bound.
+
+```bash
+.venv/bin/python stockshotgun --mock-brokers --dry-run buy 10 TSLA
+.venv/bin/python stockshotgun --mock-brokers --dry-run sell 1 TSLA 25
 ```
-./stockshotgun buy 1 TSLA
-```
-To sell a ticker at market
-```
-./stockshotgun sell 1 TSLA
-```
-To make a limit order, add a price after the ticker
-```
-./stockshotgun buy 1 TSLA 650.45
-```
-Run with no arguments for the interactive TUI. The `./stockshotgun` shim puts
-`src/` on `sys.path`; `python3 src/main.py <args>` is equivalent.
+
+Run `./stockshotgun` without arguments for the interactive TUI. It can submit
+live orders; press `q` from the broker list to quit without submitting.
 
 ## Agentic mode
+
+### Rehearse a $50 TSLA buy without a broker login
+
+From a clean checkout with `uv`, Python 3.14, Bash 4.1+ and `jq`, run this block.
+It starts the router, lists brokers over MCP stdio, then closes the server.
+The CLI simulates one share at a $25 limit at each of two mock brokers.
+
+```bash
+uv sync --locked && env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" bash -eu <<'DEMO'
+export PYTHON_DOTENV_DISABLED=1 PYTHONDONTWRITEBYTECODE=1
+state=$(mktemp -d)
+export HOME="$state" SSG_STATE_DIR="$state" SSG_DB_PATH="$state/demo.sqlite3" SSG_MCP_LOG_DIR="$state"
+coproc ROUTER { PYTHONPATH=src exec .venv/bin/python -m agentic.router; }
+server=$ROUTER_PID
+send() { printf '%s\n' "$1" >&"${ROUTER[1]}"; }
+receive() { IFS= read -r -t 15 reply <&"${ROUTER[0]}"; jq -er "$1" <<<"$reply"; }
+send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"demo","version":"1"}}}'
+receive 'select(.id == 1) | .result.serverInfo.name'
+send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_brokers","arguments":{}}}'
+receive 'select(.id == 2 and .result.isError == false) | .result.structuredContent.brokers[].broker'
+fd=${ROUTER[1]}; exec {fd}>&-; wait "$server"
+.venv/bin/python stockshotgun --mock-brokers --dry-run --output json buy 1 TSLA 25 --broker Robinhood --broker Fennel
+DEMO
+```
+
+Look for `ssg-router`, the broker names and a JSON result with `mock: true`,
+`dry_run: true` and `successful: 2`. These are simulated results, not fills.
+
+### How it works
 
 StockShotGun also exposes itself as an MCP server, so any MCP-aware agent
 (Claude, a local DA, an external orchestrator) can drive the full multi-broker
@@ -58,45 +84,37 @@ Robinhood's first-party offering, StockShotGun gives the agent one call that
 fans out across all 13 integrated brokers — the coordination problem this
 project was built to solve.
 
-**Architecture** — one MCP server process per broker (thirteen possible, all from
-a single generic entrypoint) + one router MCP fronting them + one shared
-`enforcement` library every order path imports. The router
-is the agent's surface; per-broker MCPs isolate credentials + crash blast
-radius; enforcement runs the safety gates (dollar limits, freeze list, per-leg
-confirmation tokens with intent-binding hashes, idempotency, audit log).
-See [ADR 0003](docs/adr/0003-mcp-fanout-architecture.md) for the decision
+**Architecture** — one `ExecutionEngine` (`src/execution/engine.py`) that the CLI, the
+TUI and the router MCP all sit on, plus one shared `enforcement` library every
+order path goes through. The router MCP (`python -m agentic.router`) is the
+agent's surface and runs every enabled broker in-process; enforcement runs the
+safety gates (dollar limits, freeze list, circuit breaker, per-leg confirmation
+tokens with intent-binding hashes, idempotency, audit log). A generic per-broker
+MCP entrypoint (`python -m agentic.broker <Name>`) serves a single broker over
+stdio for credential isolation; the default router does not use it.
+See [ADR 0003](docs/adr/0003-mcp-fanout-architecture.md) and
+[ADR 0006](docs/adr/0006-execution-engine-as-core.md) for the decision
 rationale and [docs/agentic/RSA_AGENT.md](docs/agentic/RSA_AGENT.md) for the
 RSA agent workflow.
 
-### 30-second demo
+The mock CLI simulates broker responses, not live eligibility or enforcement.
+Live orders route through the enforcement gate before dispatch.
+On the agent surfaces, live orders require the explicit two-step propose →
+execute flow — there is no single-call live order primitive, by design.
 
-```bash
-# 1. Clone + install
-git clone <this-repo> && cd StockShotGun && uv sync
+### Live admission and recovery
 
-# 2. Configure credentials (interactive)
-./stockshotgun setup
+**Integration does not imply trading eligibility.** Live orders require a finite positive limit. One engine leg must represent one named account. Only TastyTrade currently supports live orders. Robinhood and Fennel support named dispatch but lack verified fill lookup, so live buys **and sells** are excluded. The other ten brokers cannot bound live fan-out. Holdings and rehearsals remain available. Buys also require an eligible cash account. A missing account snapshot or day-trade count is not zero.
 
-# 3. List brokers + their health
-PYTHONPATH=src uv run python -m agentic.cli --json list-brokers
+TastyTrade defines [`cash-balance` as settled cash](https://developer.tastytrade.com/docs/concepts/positions-and-balances/). Buys require zero pending cash. Withdrawal availability and available trading funds can reduce the usable amount, never raise it. Outstanding commitments are reserved against it. The provider reads positions and status when planning. Reconciliation compares them to the selected ledger. The manual CLI buy exception `--force-reconcile REASON` requires a terminal, one explicitly named account and a measured discrepancy. It is audited, never available to automatic flows. Use a short non-sensitive review label. Automation takes a separate `--order-limit SIDE:TICKER=PRICE` per side and symbol.
 
-# 4. Dry-run a fan-out preview (no SDK calls, no live orders)
-PYTHONPATH=src uv run python -m agentic.cli --json dry-run buy 1 TSLA \
-  --brokers Fennel --price 5.0
+`SSG_PROPOSAL_TTL_S` defaults to 300 seconds. `SSG_RECONCILIATION_EPSILON` defaults to zero. `SSG_CIRCUIT_THRESHOLD` defaults to three consecutive errors at one broker. The global stop persists in the shared audit history. Optional `SSG_MAX_FILL_DEVIATION_PCT` and `SSG_MAX_DRAWDOWN_PCT` are percentages greater than zero through 100. A recorded fill missing a configured reference halts trading. This is not a continuous account monitor.
 
-# 5. Two-step live order (propose → review → execute)
-PYTHONPATH=src uv run python -m agentic.cli --json propose buy 1 TSLA \
-  --brokers Fennel --price 5.0 --live
-# → returns {"proposal_id": "abc123…", "estimated_usd": 5.0, ...}
-PYTHONPATH=src uv run python -m agentic.cli --json execute abc123… --live
+The local operator commands under `PYTHONPATH=src .venv/bin/python -m agentic.cli` are `record-fill`, `reset-halt` and `reset-loop`. Check each command's `--help` for required evidence. These require an interactive review, never an MCP invocation. Record only broker-confirmed fills using the accepted leg's idempotency key and the broker fill ID. Approval, acceptance, and a holdings change are not fill receipts.
 
-# 6. Walk the tamper-evident audit log
-PYTHONPATH=src uv run python -m agentic.cli --json audit-verify
-```
+TastyTrade fills returned at placement are linked immediately. Before another eligible live plan the engine checks outstanding order IDs, including after a restart. To refresh without proposing, run `PYTHONPATH=src .venv/bin/python -m agentic.cli --json sync-fills`. This reads broker orders and updates the local audit log, never places or cancels. It reports orders checked, fills recorded and orders pending. Retry a failed sync, **not the order**. No background polling occurs when idle. Older receipts without an order ID still need manual reconciliation. A new placement missing a valid ID halts trading; even after a halt reset its buy reservation remains held indefinitely. An inconsistent cancellation or changed order can block further live plans until the broker supplies verifiable evidence. Configured quote or equity checks halt when the broker fill lacks those references.
 
-Every order routes through the enforcement gate before any broker SDK runs.
-Live orders require the explicit two-step propose → execute flow — there is
-no single-call live order primitive, by design.
+Verification uses `scripts/verify.sh` on Linux with `bubblewrap` for the network-isolated MCP tests. See [state transitions](docs/state-machines.md) for operator holds and recovery.
 
 ### Starting the router MCP for agent consumption
 
@@ -104,13 +122,13 @@ no single-call live order primitive, by design.
 # Stdio MCP server — connect from Claude Desktop, MCP Inspector, etc.
 PYTHONPATH=src uv run python -m agentic.router
 
-# Per-broker MCP servers (one process per broker, for full credential
-# isolation when running over the network). One generic entrypoint serves any
-# broker in the registry — ADR 0004 superseded ADR 0003's per-broker modules.
+# A single-broker MCP server (one process, for credential isolation). One
+# generic entrypoint serves any broker in the registry — ADR 0004 superseded
+# ADR 0003's per-broker modules.
 PYTHONPATH=src uv run python -m agentic.broker Fennel
 ```
 
-The router exposes 13 agent-facing tools:
+The router exposes 16 agent-facing tools:
 
 | Tool | Purpose |
 |------|---------|
@@ -118,15 +136,21 @@ The router exposes 13 agent-facing tools:
 | `get_holdings` | Fan-out holdings query (credential-shaped fields stripped) |
 | `propose_order` | Mint a fan-out proposal — runs full safety pipeline |
 | `execute_order` | Execute a previously minted proposal with per-leg tokens |
-| `place_order` | Convenience: propose + dry-execute in one call |
+| `place_order` | Convenience: propose + dry-execute in one call (a live order needs a `proposal_id`) |
 | `get_rsa_trade` | Read an RSA trade's positions + sweep state |
-| `run_sweep` | Classify positions against current broker holdings |
-| `sell_arrived` | Propose sells for every ARRIVED leg in an RSA trade |
+| `run_sweep` | Classify positions against current broker holdings (`dry_run=False` records each observation) |
+| `sell_arrived` | Propose sells for every ARRIVED leg in an RSA trade; positions it cannot sell safely come back under `not_proposed` |
 | `record_rsa_trade` | Register an agent-placed buy into the sweep lifecycle |
-| `recap_ingest` | Parse a chat recap into buy / research / TBA pipelines |
-| `scan_signals` | Poll the Nasdaq splits calendar for reverse-split signals |
+| `recap_ingest` | Parse a chat recap into buy / sell-trigger / research / TBA pipelines |
+| `scan_signals` | Poll the Nasdaq splits calendar and FINRA's OTC Daily List for reverse-split signals |
+| `scan_split_filings` | Stage SEC EDGAR filings that mention a reverse split as leads |
+| `find_split_filings` | Live lookup of one issuer's reverse-split filings |
+| `dismiss_edgar_lead` | Dismiss an EDGAR lead with a reason |
 | `promote_signal` | Promote a calendar signal into the buy queue |
 | `dismiss_signal` | Dismiss a calendar signal with a reason |
+
+The RSA and signal tools live in `src/agentic/router/rsa_tools.py` over `RsaService`
+(`src/rsa_domain/service.py`).
 
 ## Special Thanks
 * [NelsonDane](https://github.com/NelsonDane/)

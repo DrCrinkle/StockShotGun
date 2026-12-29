@@ -6,13 +6,11 @@ import asyncio
 import logging
 import traceback
 import uuid
-from brokers.browser_utils import create_browser, stop_browser, get_page_url, wait_for_ready_state, poll_for_condition
-from brokers.base import broker_event
+from brokers.browser_utils import BrowserBrokerClient, create_browser, headless_from_env, stop_browser, get_page_url, get_page_title, wait_for_ready_state, poll_for_condition
+from brokers.base import broker_event, format_qty
 
-# Chase API base
 _SVC = "https://secure.chase.com/svc/wr/dwm/secure/gateway/investments"
 
-# Holdings endpoints
 POSITIONS_URL = f"{_SVC}/servicing/inquiry-maintenance/digital-investment-positions/v2/positions"
 ACCOUNT_OPTIONS_URL = "https://secure.chase.com/svc/rr/accounts/secure/v2/portfolio/account/options/list2"
 
@@ -50,59 +48,64 @@ def _chase_status_is_terminal(status_code) -> bool:
     """True when polling can stop (order filled or hard-cancelled)."""
     return status_code in _CHASE_TERMINAL_STATUSES
 
-# Trade UI entry point (still used to establish authenticated fetch context)
-TRADE_ENTRY_URL = "https://secure.chase.com/web/auth/dashboard#/dashboard/oi-trade/equity/entry"
+
+def _amount(pos: dict, field: str) -> float | None:
+    """A `{field: {"baseValueAmount": n}}` dollar amount, rounded to cents;
+    None when it is absent or unreadable."""
+    try:
+        return round(float(pos[field]["baseValueAmount"]), 2)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def parse_position(pos: dict) -> dict | None:
+    """One positions-API row as a holdings position; None for a row naming
+    no security or holding no shares.
+
+    The quantity is what the sweep reads, so a row whose quantity cannot be
+    read raises: dropping it would read a held position as none held. The
+    dollar fields are display only and read as None when unreadable."""
+    sec_detail = pos.get("securityIdDetail") or {}
+    symbol = sec_detail.get("symbolSecurityIdentifier") or sec_detail.get(
+        "snapQuoteOptionSymbolCode", ""
+    )
+    if not symbol:
+        return None
+    try:
+        quantity = float(pos["tradedUnitQuantity"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise RuntimeError(
+            f"Chase position {symbol}: unreadable quantity "
+            f"{pos.get('tradedUnitQuantity')!r}"
+        ) from e
+    if quantity <= 0:
+        return None
+    cost_basis = _amount(pos, "tradedCost")
+    return {
+        "symbol": symbol,
+        "quantity": quantity,
+        "price": _amount(pos, "marketPrice"),
+        "cost_basis": cost_basis or None,
+        "current_value": _amount(pos, "marketValue"),
+        "unrealized_gl": _amount(pos, "unrealizedGainLoss"),
+    }
+
+
+TRADE_ENTRY_URL ="https://secure.chase.com/web/auth/dashboard#/dashboard/oi-trade/equity/entry"
 logger = logging.getLogger(__name__)
 
 
-class ChaseClient:
-    """Chase Invest client with browser automation."""
+class ChaseLoginIncomplete(Exception):
+    """The Chase login never reached a signed-in page."""
 
-    def __init__(self, username: str, password: str, headless: bool = True):
-        """Initialize Chase client with credentials.
 
-        Args:
-            username: Chase username
-            password: Chase password
-            headless: Run browser in headless mode
-        """
-        self._username = username
-        self._password = password
-        self._headless = headless
-
-        # State management
-        self._browser = None
-        self._page = None
-        self._accounts = None
-        self._is_authenticated = False
-        self._trade_lock = asyncio.Lock()
-
-    async def __aenter__(self):
-        """Async context manager entry. Browser created lazily on first operation."""
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """Async context manager exit. Cleanup browser if exists."""
-        if self._browser:
-            await stop_browser(self._browser, log=logger)
-            self._browser = None
-            self._page = None
-            self._is_authenticated = False
-
-    async def _ensure_authenticated(self):
-        """Ensure browser is authenticated. Lazy authentication - only creates browser when needed."""
-        if not self._is_authenticated or not self._browser:
-            await self._authenticate()
+class ChaseClient(BrowserBrokerClient):
+    """Chase Invest: browser login, then Chase's own JSON API through the page."""
 
     async def _authenticate(self):
-        """Authenticate with Chase using browser automation."""
         try:
-            # Start browser
-            self._browser = await create_browser(
-                headless=self._headless, user_agent=None
-            )
+            self._browser = await create_browser(headless=self._headless)
 
-            # Navigate directly to Chase login page
             self._page = await self._browser.get(
                 "https://secure.chase.com/web/auth/?fromOrigin=https://secure.chase.com"
             )
@@ -219,14 +222,11 @@ class ChaseClient:
                 use_js_login = True
 
             if not use_js_login:
-                if not username_input:
-                    raise Exception("Could not find username input on login page")
                 await username_input.click()
                 await username_input.clear_input()
                 await username_input.send_keys(self._username)
                 await asyncio.sleep(0.5)
 
-            # Enter password
             if not use_js_login:
                 password_input = None
                 password_selectors = [
@@ -252,7 +252,6 @@ class ChaseClient:
                 await password_input.send_keys(self._password)
                 await asyncio.sleep(0.5)
 
-            # Click sign in button
             if not use_js_login:
                 signin_button = None
                 signin_selectors = [
@@ -303,7 +302,6 @@ class ChaseClient:
                 )
                 await asyncio.sleep(5)
 
-            # Check for 2FA or security verification
             current_url = await get_page_url(self._page)
             page_text = await self._page.evaluate("document.body?.innerText || ''")
 
@@ -312,7 +310,6 @@ class ChaseClient:
                 f"Post-login page preview: {page_text[:300]}...", logger=logger
             )
 
-            # Check for 2FA - look at both URL and page content
             url_lower = current_url.lower()
             text_lower = page_text.lower()
             needs_verification = (
@@ -329,7 +326,6 @@ class ChaseClient:
             )
 
             if needs_verification:
-                # Auto-select "Send a notification to my phone" and click Next
                 clicked_notify = await self._page.evaluate("""
                     (() => {
                         // Strategy 1: Click the radio input directly
@@ -376,7 +372,6 @@ class ChaseClient:
                     )
                     await asyncio.sleep(2)
 
-                    # Click the "Next" button to confirm
                     clicked_next = await self._page.evaluate("""
                         (() => {
                             const btns = Array.from(document.querySelectorAll('button'));
@@ -395,13 +390,11 @@ class ChaseClient:
 
                     await asyncio.sleep(3)
 
-                    # Log page state after clicking Next for debugging
                     post_next_text = await self._page.evaluate("document.body?.innerText || ''")
                     post_next_url = await get_page_url(self._page)
                     logger.debug("Post-Next URL: %s", post_next_url)
                     logger.debug("Post-Next page text: %s", post_next_text[:500])
 
-                    # Check if notification was actually sent (step 2 page)
                     step2_lower = post_next_text.lower()
                     if "we sent" in step2_lower or "check your" in step2_lower or "approve" in step2_lower:
                         broker_event("Push notification sent, waiting for approval...", logger=logger)
@@ -430,34 +423,38 @@ class ChaseClient:
                 # for the dashboard/overview page or absence of verification page text.
                 async def _check_verification_done():
                     url = (await get_page_url(self._page)).lower()
-                    # If URL has moved to dashboard/overview, we're done
                     if "dashboard" in url or "overview" in url:
                         return True
-                    # If URL no longer has auth/verification markers, we're done
                     if "recognizeuser" not in url and "authenticate" not in url and "verification" not in url:
                         return True
-                    # Still on verification page — check page text for step 2 completion
                     text = (await self._page.evaluate("document.body?.innerText || ''") or "").lower()
-                    # Step 2 text means still waiting
                     if "we sent" in text or "check your" in text or "push notification" in text:
                         return False
-                    # Step 1 text means still stuck
                     if "send a notification" in text or "how should we" in text:
                         return False
                     # No verification text found — likely moved past it
                     return True
 
-                if await poll_for_condition(_check_verification_done, timeout=120, interval=2):
-                    broker_event("✓ Verification completed successfully", logger=logger)
+                if not await poll_for_condition(_check_verification_done, timeout=120, interval=2):
+                    if clicked_notify:
+                        why = "approve the Chase push on your phone while the login waits"
+                    else:
+                        why = (
+                            "no push was sent: the page's contact-method chooser "
+                            "has no 'Send a notification' option this code can pick"
+                        )
+                    raise ChaseLoginIncomplete(
+                        "Chase device verification was not completed within 2 minutes "
+                        f"(Chase does not recognize this browser; {why})"
+                    )
+                broker_event("✓ Verification completed successfully", logger=logger)
 
-            # Wait for post-login processing page to complete
             async def _check_processing_done():
                 url = (await get_page_url(self._page)).lower()
                 return "processstatus" not in url
 
             await poll_for_condition(_check_processing_done, timeout=60, interval=2)
 
-            # Navigate to dashboard overview (shows investment account summaries)
             broker_event("Navigating to Chase dashboard...", logger=logger)
             await self._page.get(
                 "https://secure.chase.com/web/auth/dashboard#/dashboard/overview"
@@ -467,12 +464,18 @@ class ChaseClient:
                 text = await self._page.evaluate("document.body?.innerText || ''")
                 return text and len(text.strip()) > 200
 
-            await poll_for_condition(_check_dashboard_loaded, timeout=15, interval=1)
+            dashboard_loaded = await poll_for_condition(
+                _check_dashboard_loaded, timeout=30, interval=1
+            )
 
-            # Verify login success
             current_url = await get_page_url(self._page)
 
-            # Check if we're logged in
+            if not dashboard_loaded:
+                title = await get_page_title(self._page)
+                raise ChaseLoginIncomplete(
+                    f"Chase login did not reach the dashboard (page title {title!r})"
+                )
+
             if "logon" in current_url.lower() or "signin" in current_url.lower():
                 broker_event(
                     "✗ Chase login failed - still on login page",
@@ -508,12 +511,12 @@ class ChaseClient:
         properly await async IIFEs (returns {} instead of the resolved value).
         We fire the fetch, store the result on window, then read it back.
 
-        Returns the parsed JSON response, or None on failure.
+        Returns the parsed JSON, ``{"error": ...}`` when the request failed, or
+        None when no answer arrived in 10 seconds.
         """
         body_js = json.dumps(body) if body else "undefined"
         stash_key = f"__chaseApi_{uuid.uuid4().hex[:8]}"
 
-        # Fire the fetch and stash result on window
         fire_js = f"""
             (function() {{
                 window['{stash_key}'] = null;
@@ -547,7 +550,6 @@ class ChaseClient:
 
         await self._page.evaluate(fire_js)
 
-        # Poll for the result
         async def _check_result():
             result = await self._page.evaluate(f"window['{stash_key}']")
             return result is not None
@@ -558,75 +560,65 @@ class ChaseClient:
 
         result = await self._page.evaluate(f"window['{stash_key}']")
 
-        # Clean up
         await self._page.evaluate(f"delete window['{stash_key}']")
 
         return result
 
     async def _get_account_ids(self):
-        """Get all investment account IDs using the correct POST API."""
+        """All investment account ids; raises when the account list cannot be read.
+
+        An unreadable list is an error, not an empty one: a 401 here means the
+        session is not signed in, which "no accounts" would hide.
+        """
         self._accounts = None
 
-        try:
-            broker_event("Fetching account IDs via API...", logger=logger)
+        broker_event("Fetching account IDs via API...", logger=logger)
 
-            # Navigate to investments page to establish proper context for API calls
-            await self._page.get(
-                "https://secure.chase.com/web/auth/dashboard#/dashboard/investments"
+        # Navigate to investments page to establish proper context for API calls
+        await self._page.get(
+            "https://secure.chase.com/web/auth/dashboard#/dashboard/investments"
+        )
+        await asyncio.sleep(3)
+
+        api_response = await self._call_chase_api(
+            ACCOUNT_OPTIONS_URL,
+            content_type="application/x-www-form-urlencoded",
+            body="filterOption=ALL",
+        )
+
+        logger.debug("Account options API response: %s", str(api_response)[:500])
+
+        if not api_response or "error" in api_response:
+            if not api_response:
+                raise RuntimeError("Account options API failed: no response")
+            detail = str(api_response.get("text") or "")[:200]
+            raise RuntimeError(
+                f"Account options API failed: {api_response.get('error', 'Unknown')}"
+                + (f" {detail}" if detail else "")
             )
-            await asyncio.sleep(3)
 
-            api_response = await self._call_chase_api(
-                ACCOUNT_OPTIONS_URL,
-                content_type="application/x-www-form-urlencoded",
-                body="filterOption=ALL",
-            )
+        accounts = api_response.get("accounts", [])
+        account_metadata = []
+        account_ids = []
 
-            logger.debug("Account options API response: %s", str(api_response)[:500])
+        for acct in accounts:
+            account_id = acct.get("accountId")
+            if not account_id:
+                continue
+            account_ids.append(account_id)
+            account_metadata.append({
+                "id": account_id,
+                "name": acct.get("nickname") or acct.get("mask") or account_id,
+            })
 
-            if not api_response or "error" in api_response:
-                error_msg = api_response.get("error", "Unknown") if api_response else "No response"
-                broker_event(
-                    f"Account options API failed: {error_msg}",
-                    level="warning",
-                    logger=logger,
-                )
-                return []
+        if account_metadata:
+            self._accounts = account_metadata
 
-            accounts = api_response.get("accounts", [])
-            account_metadata = []
-            account_ids = []
+        broker_event(f"Found {len(account_ids)} account(s)", logger=logger)
+        for acct in account_metadata:
+            broker_event(f"  - {acct['name']} ({acct['id']})", logger=logger)
 
-            for acct in accounts:
-                account_id = acct.get("accountId")
-                if not account_id:
-                    continue
-                account_ids.append(account_id)
-                account_metadata.append({
-                    "id": account_id,
-                    "name": acct.get("nickname") or acct.get("mask") or account_id,
-                    "mask": acct.get("mask") or "",
-                    "retirement": acct.get("retirement", False),
-                })
-
-            if account_metadata:
-                self._accounts = account_metadata
-
-            broker_event(f"Found {len(account_ids)} account(s)", logger=logger)
-            for acct in account_metadata:
-                broker_event(f"  - {acct['name']} ({acct['id']})", logger=logger)
-
-            return account_ids
-
-        except Exception as e:
-            broker_event(
-                f"Error getting account IDs: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
-            return []
+        return account_ids
 
     async def _fetch_holdings_json(self, account_id):
         """Fetch holdings for a specific account using the correct POST API."""
@@ -652,43 +644,13 @@ class ChaseClient:
 
             if not api_response or "error" in api_response:
                 error_msg = api_response.get("error", "Unknown") if api_response else "No response"
-                broker_event(
-                    f"Positions API failed for {account_id}: {error_msg}",
-                    level="warning",
-                    logger=logger,
-                )
-                return holdings
+                raise RuntimeError(f"Positions API failed for {account_id}: {error_msg}")
 
-            # Parse equity positions
             for pos in api_response.get("positions", []):
-                try:
-                    sec_detail = pos.get("securityIdDetail", {})
-                    symbol = sec_detail.get("symbolSecurityIdentifier") or sec_detail.get("snapQuoteOptionSymbolCode", "")
-                    if not symbol:
-                        continue
+                position = parse_position(pos)
+                if position is not None:
+                    holdings.append(position)
 
-                    quantity = float(pos.get("tradedUnitQuantity", 0))
-                    if quantity <= 0:
-                        continue
-
-                    market_value = float(pos.get("marketValue", {}).get("baseValueAmount", 0))
-                    price = float(pos.get("marketPrice", {}).get("baseValueAmount", 0))
-                    cost_basis = float(pos.get("tradedCost", {}).get("baseValueAmount", 0))
-                    unrealized_gl = float(pos.get("unrealizedGainLoss", {}).get("baseValueAmount", 0))
-
-                    holdings.append({
-                        "symbol": symbol,
-                        "quantity": quantity,
-                        "price": round(price, 2),
-                        "cost_basis": round(cost_basis, 2) if cost_basis else None,
-                        "current_value": round(market_value, 2),
-                        "unrealized_gl": round(unrealized_gl, 2),
-                    })
-                except (ValueError, TypeError, AttributeError) as e:
-                    logger.debug("Error parsing position: %s", e)
-                    continue
-
-            # Parse cash sweep positions
             cash_summary = api_response.get("cashSweepPositionSummary", {})
             for pos in cash_summary.get("positions", []):
                 try:
@@ -709,42 +671,16 @@ class ChaseClient:
                     continue
 
         except Exception as e:
-            broker_event(
-                f"Error fetching holdings for account {account_id}: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
+            raise RuntimeError(f"Error fetching holdings for account {account_id}: {e}") from e
 
         return holdings
-
-    async def _find_button(self, selectors, text_matches):
-        """Find a button by CSS selectors, falling back to text content match."""
-        for selector in selectors:
-            try:
-                button = await self._page.select(selector, timeout=2)
-                if button:
-                    return button
-            except (asyncio.TimeoutError, AttributeError, RuntimeError, TypeError):
-                continue
-
-        # Fallback: find by text content
-        conditions = " || ".join(
-            f"btn.textContent.toLowerCase().includes('{t}')" for t in text_matches
-        )
-        return await self._page.evaluate(f"""
-            Array.from(document.querySelectorAll('button')).find(btn => {conditions})
-        """)
 
     async def get_holdings(self, ticker=None):
         """Get holdings from all Chase accounts.
 
-        Args:
-            ticker: Optional ticker symbol to filter holdings
-
         Returns:
-            Dictionary of account holdings or None if error
+            ``{account: [position, ...]}``; ``{}`` when nothing is held. Raises
+            ``RuntimeError`` when holdings cannot be read.
         """
         await self._ensure_authenticated()
 
@@ -754,96 +690,31 @@ class ChaseClient:
             account_ids = await self._get_account_ids()
 
             if not account_ids:
-                broker_event("No Chase accounts found", level="warning", logger=logger)
-                return None
+                raise RuntimeError("No Chase accounts found")
 
             broker_event(f"Fetching holdings for {len(account_ids)} account(s)", logger=logger)
 
             for account_id in account_ids:
                 holdings = await self._fetch_holdings_json(account_id)
 
-                # Filter by ticker if specified
                 if ticker:
                     holdings = [
                         h for h in holdings if h["symbol"].upper() == ticker.upper()
                     ]
 
+                all_holdings[account_id] = holdings
                 if holdings:
-                    all_holdings[account_id] = holdings
                     broker_event(
                         f"Account {account_id}: {len(holdings)} position(s)",
                         logger=logger,
                     )
 
         except Exception as e:
-            broker_event(
-                f"Error getting holdings: {e}",
-                level="error",
-                logger=logger,
-                exc=e,
-            )
-            traceback.print_exc()
+            raise RuntimeError(f"Error getting Chase holdings: {e}") from e
 
-        return all_holdings if all_holdings else None
+        return all_holdings
 
-    async def _mds_click(self, selector):
-        """Dispatch click events on an MDS web component (shadow DOM compatible)."""
-        return await self._page.evaluate(f"""
-            (function() {{
-                const el = document.querySelector({json.dumps(selector)});
-                if (!el) return false;
-                ['mousedown', 'mouseup', 'click'].forEach(t =>
-                    el.dispatchEvent(new MouseEvent(t, {{ bubbles: true, cancelable: true }}))
-                );
-                return true;
-            }})()
-        """)
-
-    async def _mds_set_input(self, host_id, value):
-        """Set value on an MDS-TEXT-INPUT by writing into its shadow DOM input."""
-        return await self._page.evaluate(f"""
-            (function() {{
-                const host = document.querySelector({json.dumps(host_id)});
-                if (!host || !host.shadowRoot) return false;
-                const input = host.shadowRoot.querySelector('input');
-                if (!input) return false;
-                input.focus();
-                input.value = {json.dumps(str(value))};
-                input.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: {json.dumps(str(value))}, inputType: 'insertText' }}));
-                input.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                host.setAttribute('value', {json.dumps(str(value))});
-                return true;
-            }})()
-        """)
-
-    async def _mds_select_option(self, option_value):
-        """Select an MDS-SELECT-OPTION by value and notify the parent MDS-SELECT."""
-        return await self._page.evaluate(f"""
-            (function() {{
-                const opt = document.querySelector('[data-testid="selectedOption_{option_value}"]');
-                if (!opt) return false;
-                ['mousedown', 'mouseup', 'click'].forEach(t =>
-                    opt.dispatchEvent(new MouseEvent(t, {{ bubbles: true, cancelable: true }}))
-                );
-                opt.setAttribute('selected', 'true');
-                const select = document.querySelector('#orderTypeDropdown');
-                if (select) {{
-                    select.setAttribute('value', {json.dumps(option_value)});
-                    select.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    select.dispatchEvent(new CustomEvent('mds-select-change', {{ bubbles: true, detail: {{ value: {json.dumps(option_value)} }} }}));
-                }}
-                return true;
-            }})()
-        """)
-
-    async def _wait_for_hash(self, fragment, timeout=15):
-        """Poll until window.location.hash contains fragment."""
-        async def _check():
-            current = await self._page.evaluate("window.location.hash")
-            return fragment in (current or "")
-        return await poll_for_condition(_check, timeout=timeout, interval=0.5)
-
-    async def trade(self, side, qty, ticker, price):
+    async def _trade_impl(self, side, qty, ticker, price):
         """Execute a trade on Chase using the direct API flow.
 
         Observed endpoints (captured via XHR interception 2026-02-25):
@@ -861,18 +732,18 @@ class ChaseClient:
         Returns:
             True if any account trade succeeded, False otherwise
         """
-        # Serialize trades — single browser can only do one at a time
-        # Acquire lock outside timeout so queued orders don't timeout while waiting
-        async with self._trade_lock:
-            return await asyncio.wait_for(
-                self._trade_impl(side, qty, ticker, price),
-                timeout=120,
-            )
-
-    async def _trade_impl(self, side, qty, ticker, price):
         await self._ensure_authenticated()
 
-        account_ids = await self._get_account_ids()
+        try:
+            account_ids = await self._get_account_ids()
+        except Exception as e:
+            broker_event(
+                f"Could not list Chase accounts for trading: {e}",
+                level="error",
+                logger=logger,
+                exc=e,
+            )
+            return False
         if not account_ids:
             broker_event("No Chase accounts found for trading", level="error", logger=logger)
             return False
@@ -886,7 +757,6 @@ class ChaseClient:
         await self._page.get(TRADE_ENTRY_URL)
         await asyncio.sleep(3)
 
-        # ── Step 1: Get quote (market price + eligibility flags) ─────────────
         quote_url = (
             f"{QUOTE_URL}?security-symbol-code={ticker.upper()}"
             f"&security-validate-indicator=true&dollar-based-trading-include-indicator=true"
@@ -914,16 +784,7 @@ class ChaseClient:
             broker_event(f"Trading on: {account_name} ({account_id})", logger=logger)
 
             try:
-                dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
-                if dry_run:
-                    broker_event(
-                        f"[DRY RUN] Would {side} {qty} shares of {ticker} ({order_type}) on {account_name}",
-                        logger=logger,
-                    )
-                    success_count += 1
-                    continue
-
-                # ── Step 2a: Prerequisite calls (establish server-side session) ─
+                # Responses unused: these calls establish the server-side session.
                 violations_url = f"{CASH_VIOLATIONS_URL}?digital-account-identifier={account_id}"
                 await self._call_chase_api(violations_url, method="GET")
 
@@ -940,7 +801,6 @@ class ChaseClient:
                 })
                 await self._call_chase_api(OPEN_ORDERS_URL, body=open_orders_body)
 
-                # ── Step 2b: Validate order (get FIX order ID) ───────────────
                 validate_body = json.dumps({
                     "accountIdentifier": int(account_id),
                     "marketPriceAmount": actual_price,
@@ -964,7 +824,6 @@ class ChaseClient:
                     )
                     continue
 
-                # Check for trade errors in validation response
                 val_errors = validation.get("tradeErrorMessages", [])
                 if val_errors:
                     broker_event(
@@ -980,7 +839,6 @@ class ChaseClient:
                     broker_event(f"Warnings: {'; '.join(warnings)}", level="warning", logger=logger)
                 broker_event(f"Validated (FIX: {(fix_id or '')[:8]}...)", logger=logger)
 
-                # ── Step 3: Submit order ──────────────────────────────────────
                 submit_body_dict = {
                     "accountIdentifier": int(account_id),
                     "orderQuantity": int(qty),
@@ -1007,7 +865,6 @@ class ChaseClient:
                     )
                     continue
 
-                # Check for trade errors in submit response
                 submit_errors = order_result.get("tradeErrorMessages", [])
                 if submit_errors:
                     broker_event(
@@ -1028,7 +885,6 @@ class ChaseClient:
 
                 broker_event(f"Order submitted: {order_id}", logger=logger)
 
-                # ── Step 4: Poll status ───────────────────────────────────────
                 status_url = (
                     f"{ORDER_STATUS_URL}"
                     f"?account-identifier={account_id}&order-identifier={order_id}"
@@ -1044,21 +900,21 @@ class ChaseClient:
                 action_str = "Bought" if side == "buy" else "Sold"
                 if _chase_order_filled(status_code):
                     broker_event(
-                        f"✓ {action_str} {qty} × {ticker} on {account_name} — {status_code}",
+                        f"✓ {action_str} {format_qty(qty)} × {ticker} on {account_name} — {status_code}",
                         logger=logger,
                     )
                     success_count += 1
                 elif status_code == "OPEN":
                     broker_event(
                         f"Order OPEN (unfilled) for {account_name} — not counting as "
-                        f"{action_str.lower()} of {qty} × {ticker}",
+                        f"{action_str.lower()} of {format_qty(qty)} × {ticker}",
                         level="warning",
                         logger=logger,
                     )
                 else:
                     broker_event(
                         f"Order NOT filled for {account_name}: {status_code} "
-                        f"(attempted {action_str.lower()} {qty} × {ticker})",
+                        f"(attempted {action_str.lower()} {format_qty(qty)} × {ticker})",
                         level="error",
                         logger=logger,
                     )
@@ -1076,114 +932,32 @@ class ChaseClient:
         return success_count > 0
 
 
-async def chaseGetHoldings(ticker=None):
-    """Get holdings from all Chase accounts."""
-    from .base import rate_limiter
-
-    await rate_limiter.wait_if_needed("Chase")
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Chase")
-    if not session:
-        broker_event(
-            "No Chase credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
-
-    client = session.get("client")
-    if not client:
-        broker_event(
-            "Chase client not initialized",
-            level="error",
-            logger=logger,
-        )
-        return None
-
-    try:
-        return await client.get_holdings(ticker)
-    except Exception as e:
-        broker_event(
-            f"Error getting Chase holdings: {e}",
-            level="error",
-            logger=logger,
-            exc=e,
-        )
-        traceback.print_exc()
-        return None
+async def chaseGetHoldings(session, ticker=None):
+    """Holdings from every account; raises when they cannot be read."""
+    return await session["client"].get_holdings(ticker)
 
 
-async def chaseTrade(side, qty, ticker, price):
-    """Execute a trade on Chase.
+async def chaseTrade(session, side, qty, ticker, price):
+    """Place the order through the session's browser client.
 
-    Returns:
-        True: Trade executed successfully
-        False: Trade failed
-        None: No credentials (broker skipped)
+    True when Chase confirms the order, False when it definitively refuses.
+    Anything else RAISES, including the 120s timeout around the whole order:
+    a timeout after submit is not evidence the order failed, so it must not
+    read as "not placed" and invite a duplicate.
     """
-    from .base import rate_limiter
-
-    await rate_limiter.wait_if_needed("Chase")
-
-    from .session_manager import session_manager
-
-    session = await session_manager.get_session("Chase")
-    if not session:
-        broker_event(
-            "No Chase credentials supplied, skipping",
-            level="warning",
-            logger=logger,
-        )
-        return None
-
-    client = session.get("client")
-    if not client:
-        broker_event(
-            "Chase client not initialized",
-            level="error",
-            logger=logger,
-        )
-        return False
-
-    try:
-        return await client.trade(side, qty, ticker, price)
-    except Exception as e:
-        broker_event(
-            f"Error during Chase trade: {e}",
-            level="error",
-            logger=logger,
-            exc=e,
-        )
-        traceback.print_exc()
-        return False
+    return await session["client"].trade(side, qty, ticker, price)
 
 
-async def get_chase_session(session_manager):
-    """Get or create Chase session with persistent browser client."""
-    if "chase" not in session_manager._initialized:
-        CHASE_USER = os.getenv("CHASE_USER")
-        CHASE_PASS = os.getenv("CHASE_PASS")
+async def get_chase_session():
+    """One persistent browser client per process; it logs in lazily."""
+    client = ChaseClient(
+        username=os.getenv("CHASE_USER"),
+        password=os.getenv("CHASE_PASS"),
+        headless=headless_from_env(default=False),
+    )
+    broker_event("✓ Chase credentials loaded", logger=logger)
+    return {"client": client}
 
-        if not (CHASE_USER and CHASE_PASS):
-            session_manager.sessions["chase"] = None
-            session_manager._initialized.add("chase")
-            return None
 
-        headless = os.getenv("HEADLESS", "false").lower() == "true"
-        client = ChaseClient(
-            username=CHASE_USER,
-            password=CHASE_PASS,
-            headless=headless,
-        )
-
-        session_manager.sessions["chase"] = {
-            "username": CHASE_USER,
-            "password": CHASE_PASS,
-            "client": client,
-        }
-        broker_event("✓ Chase credentials loaded", logger=logger)
-        session_manager._initialized.add("chase")
-
-    return session_manager.sessions.get("chase")
+async def chaseAuthenticate(session, progress=None):
+    return await session["client"].authenticate("Chase", progress)

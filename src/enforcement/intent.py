@@ -30,9 +30,9 @@ def intent_hash(intent: OrderIntent) -> str:
 
 
 def idempotency_key(token: str, broker: str, account_id: str) -> str:
-    """Deterministic per-broker-leg key. Broker MCPs MUST refuse to re-place
-    an order with the same idempotency_key against the same broker+account,
-    so network retries on execute() do not double-fill.
+    """Deterministic per-broker-leg key that links a leg's audit entry, its
+    fills and its ledger row. It does not block a repeat placement; the
+    single-use leg token does (`ProposalStore.consume_leg`).
     """
     payload = f"{token}|{broker}|{account_id}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()

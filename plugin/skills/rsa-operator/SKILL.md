@@ -37,7 +37,8 @@ The application is hands and ledger. This skill is the brain.
 - **The code enforces**: dollar limits, the corporate-action freeze list, pre-buy
   reconciliation, the circuit breaker, confirmation-token TTL and intent binding,
   per-leg idempotency, and the tamper-evident audit log. Those gates run in
-  `src/enforcement/` on every path and cannot be talked out of a rejection.
+  `src/enforcement/` on every order path. Live proposals require a limit price.
+  Missing eligibility data is a refusal, not an invitation to relax a check.
 
 Never reimplement an enforcement gate in prose, and never work around one. A gate
 rejection is a stop, not an obstacle.
@@ -72,10 +73,13 @@ defaulting to `${PLUGIN_DATA}/preferences.md`. Keys:
 Real money has no safe default threshold, and inventing one is the single worst failure
 mode available to this skill.
 
-**If the resolved store path is not absolute, stop and say so.** The router reads
-`SSG_DB_PATH`; when it is unset the store path is relative and the process working
-directory decides which database a real-money write lands in. Check it before the first
-state-changing call, not after.
+**Know which database the router writes to before the first state-changing call.** The
+router reads `SSG_DB_PATH`, which must be an absolute path: a relative value, or an
+unexpanded `${SSG_DB_PATH}` placeholder, makes it refuse to start. When it is unset the
+store is `logs/automation.sqlite3` under the repo root, not the working directory. If the
+operator expects a particular database (a copy for a rehearsal, say), confirm the router
+was launched with that `SSG_DB_PATH`; if the router will not start, say why rather than
+working around it.
 
 ## Gotchas
 
@@ -94,12 +98,10 @@ state-changing call, not after.
   - `execution["dry_run"]` is true, or `execution["results"]` has zero `ok=True` legs:
     refuses, writes nothing, no `trade_id`. Safety feature. Don't call it at all in
     these cases.
-  - **Duplicate guard**: the call matches an already-recorded OPEN trade (same
-    ticker + ratio + legs). Refuses with `ok:false` but **includes the existing
-    `trade_id`**. This is the exact path hit when retrying after a timeout, and the
-    trade IS already tracked. Treat as success: use that `trade_id` and proceed to
-    dismiss. Do NOT alarm, do NOT insert a row by hand — that creates a duplicate in
-    the live trading database.
+  - **Duplicate guard**: the same original execution key returns the existing `trade_id`
+    even after a sale. Different keyed buys may have identical holdings. Old unkeyed rows
+    still use open position matching. Verify identity before treating a refusal as a retry;
+    if uncertain, reconcile rather than inserting a second record or dismissing the signal.
   - **Ticker mismatch or other unexpected refusal**: `ok:false` with NO `trade_id`.
     This is the genuine untracked-live-buy problem. Surface it loudly.
 - **NULL `effective_date` is dangerous, not benign.** A calendar signal with no
@@ -109,11 +111,20 @@ state-changing call, not after.
 - **`dry_run=true` is a full-pipeline rehearsal, not a no-op.** Gates run for real and
   proposals mint for real; nothing places at a broker. Never call `record_rsa_trade`
   from a rehearsal, and never narrate a rehearsal as if it were a trade.
-- **The account-scoped dispatch guard fails real account ids on account-blind brokers.**
-  12 of 13 broker trade functions are account-blind (`multi_account=False`); only Fennel
-  accepts a real `account_id`. A leg addressed to a non-`"primary"` account id on any
-  other broker is refused with `reason="account_scoped_dispatch_unsupported"`. Surface
-  it, don't retry with a different account id, and don't treat it as transient.
+- **Live proposals need a positive limit and bounded destinations.** Only Robinhood,
+  Fennel and TastyTrade support named legs. Only TastyTrade also supports the fill
+  lookup required for live buys and sells. Other destinations are excluded.
+  Do not alter a rejected plan, substitute a different account or retry without review.
+- **Loop limits persist.** Each router sweep or sell-plan attempt uses one cycle per trade.
+  Stop on `loop_limit`: 30 cycles, 720 elapsed hours or the cumulative spend budget.
+  Only a local operator can authorize a fresh generation.
+- **A failed leg is not always proof nothing was placed.** Never resubmit an
+  uncertain order. An accepted order is not a fill. The next eligible live plan
+  checks tracked orders; the local `sync-fills` command refreshes them without
+  placing orders. Escalate missing order IDs or inconsistent evidence for review.
+- **Eligibility is per account.** Only TastyTrade currently supplies cash-account data,
+  positions and a day-trade count. Treat missing data as a refusal, not spare capacity.
+  Disclose every exclusion. Reconciliation exceptions are local operator decisions only.
 - **Approved is not executed.** Every `execute_order` call needs its own fresh explicit
   "yes" in the current session. An earlier approval, even for the same ticker, does not
   carry forward. A proposal whose TTL expired means re-proposing, not reusing the token.
@@ -126,8 +137,8 @@ state-changing call, not after.
 
 ```
 User: "rsa review"
-→ scan_signals(refresh=true)
-→ assign a fractional-treatment verdict to each new signal (references/fractional-treatment.md)
+→ scan_signals(refresh=true), then scan_split_filings() for early EDGAR leads
+→ assign a fractional-treatment verdict to each new signal and uncovered lead (references/fractional-treatment.md)
 → evaluate survivors against RSA_PREFERENCES thresholds
 → present ONE table: every signal, its verdict, the filing language behind it, and one recommended pick
 → operator approves one candidate → propose_order → estimate shown → second "yes" → execute_order
@@ -139,7 +150,7 @@ User: "rsa review"
 ```
 User: "sweep the KAPA trade, check for arrived shares"
 → run_sweep(trade_id, dry_run=false)
-→ sell_arrived(trade_id) for share_arrived legs → proposal shown → "yes" → execute_order
+→ sell_arrived(trade_id, price=<approved limit>) → proposal shown → "yes" → execute_order(dry_run=false)
 → summary per broker against its own clearing-tier expectations
 ```
 

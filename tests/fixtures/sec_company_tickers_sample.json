@@ -1,0 +1,27 @@
+{
+ "1": {
+  "cik_str": 320193,
+  "ticker": "AAPL",
+  "title": "Apple Inc."
+ },
+ "5085": {
+  "cik_str": 1944712,
+  "ticker": "BIYA",
+  "title": "Baiya International Group Inc."
+ },
+ "6205": {
+  "cik_str": 1970544,
+  "ticker": "ITOC",
+  "title": "iTonic Holdings Ltd"
+ },
+ "6636": {
+  "cik_str": 1969863,
+  "ticker": "SUGP",
+  "title": "SU Group Holdings Ltd"
+ },
+ "6646": {
+  "cik_str": 1896212,
+  "ticker": "CDT",
+  "title": "CDT Equity Inc."
+ }
+}

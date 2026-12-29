@@ -1,72 +1,76 @@
 """Firstrade broker integration."""
 
+import settings
+import interaction
 import asyncio
 import os
-import traceback
+from dataclasses import dataclass
+from typing import Any
+
 from firstrade import account as ft_account, order, symbols
 from brokers.base import retry_operation
 
 
-async def firstradeTrade(side, qty, ticker, price):
+@dataclass(frozen=True)
+class _FirstradeOrder:
+    """What Trade places and Validate dry-runs, minus the account."""
+
+    params: dict[str, Any]  # place_order keyword arguments
+    # Shares bought only to meet the sub-$1 minimum, sold straight back.
+    excess_qty: float
+    last: float  # the quote the order was priced from
+
+
+async def _build_order(ft_ss, ft_accounts, side, qty, ticker, price) -> _FirstradeOrder:
+    """Firstrade refuses market orders under $1 and buys under $1 in lots of
+    at least 100 shares, so a sub-$1 order is a limit one cent through the
+    last price, and a small buy is topped up to 100 with the excess resold."""
+    symbol_data = await asyncio.to_thread(
+        symbols.SymbolQuote, ft_ss, ft_accounts.account_numbers[0], ticker
+    )
+    last = symbol_data.last
+    quantity = qty
+    excess_qty = 0
+    if last < 1.00:
+        if side == "buy":
+            quantity = max(qty, 100)
+            excess_qty = quantity - qty
+        price_type = order.PriceType.LIMIT
+        if price is None:
+            price = last + 0.01 if side == "buy" else last - 0.01
+    else:
+        price_type = order.PriceType.MARKET if price is None else order.PriceType.LIMIT
+    params = {
+        "symbol": ticker,
+        "price_type": price_type,
+        "order_type": order.OrderType.BUY if side == "buy" else order.OrderType.SELL,
+        "quantity": quantity,
+        "duration": order.Duration.DAY,
+        "price": price,
+    }
+    return _FirstradeOrder(params=params, excess_qty=excess_qty, last=last)
+
+
+async def firstradeTrade(ft_ss, side, qty, ticker, price):
     """Execute a trade on Firstrade.
 
     Returns:
         True: Trade executed successfully on at least one account
         False: Trade failed on all accounts
-        None: No credentials (broker skipped)
     """
-    from brokers.base import rate_limiter
-
-    await rate_limiter.wait_if_needed("Firstrade")
-
-    from brokers.session_manager import session_manager
-
-    ft_ss = await session_manager.get_session("Firstrade")
-    if not ft_ss:
-        print("No Firstrade credentials supplied, skipping")
-        return None
 
     ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
-
-    symbol_data = await asyncio.to_thread(
-        symbols.SymbolQuote, ft_ss, ft_accounts.account_numbers[0], ticker
-    )
-
-    adjusted_qty = qty
-    sell_qty = 0
-
-    if symbol_data.last < 1.00:
-        if side == "buy":
-            adjusted_qty = max(qty, 100)
-            sell_qty = adjusted_qty - qty
-        price_type = order.PriceType.LIMIT
-        if price is None:
-            if side == "buy":
-                price = symbol_data.last + 0.01
-            else:
-                price = symbol_data.last - 0.01
-    else:
-        price_type = order.PriceType.MARKET if price is None else order.PriceType.LIMIT
+    built = await _build_order(ft_ss, ft_accounts, side, qty, ticker, price)
+    adjusted_qty = built.params["quantity"]
+    sell_qty = built.excess_qty
 
     ft_order = await asyncio.to_thread(order.Order, ft_ss)
 
     success_count = 0
-    failure_count = 0
 
     for account_number in ft_accounts.account_numbers:
         try:
-            order_params = {
-                "account": account_number,
-                "symbol": ticker,
-                "price_type": price_type,
-                "order_type": order.OrderType.BUY
-                if side == "buy"
-                else order.OrderType.SELL,
-                "quantity": adjusted_qty,
-                "duration": order.Duration.DAY,
-                "price": price,
-                "dry_run": False,
-            }
+            order_params = {**built.params, "account": account_number, "dry_run": False}
 
             order_conf = await asyncio.to_thread(ft_order.place_order, **order_params)
 
@@ -82,7 +86,7 @@ async def firstradeTrade(side, qty, ticker, price):
                         **order_params,
                         "order_type": order.OrderType.SELL,
                         "quantity": sell_qty,
-                        "price": symbol_data.last - 0.01,
+                        "price": built.last - 0.01,
                     }
 
                     sell_conf = await asyncio.to_thread(
@@ -104,91 +108,46 @@ async def firstradeTrade(side, qty, ticker, price):
             else:
                 print(f"Failed to place order for {ticker} on Firstrade account {account_number}.")
                 print(order_conf)
-                failure_count += 1
         except Exception as e:
             print(
                 f"An error occurred while placing order for {ticker} on Firstrade account {account_number}: {e}"
             )
-            failure_count += 1
 
-    # Return True if at least one account succeeded
     return success_count > 0
 
 
-async def firstradeValidate(side, qty, ticker, price):
+async def firstradeValidate(ft_ss, side, qty, ticker, price):
     """Validate order via Firstrade dry-run.
 
     Returns:
         (True, ""): Order is valid
         (False, reason): Order would fail
-        (None, ""): No credentials
     """
-    from brokers.base import rate_limiter
 
-    await rate_limiter.wait_if_needed("Firstrade")
+    ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
+    built = await _build_order(ft_ss, ft_accounts, side, qty, ticker, price)
+    ft_order = await asyncio.to_thread(order.Order, ft_ss)
+    order_conf = await asyncio.to_thread(
+        ft_order.place_order,
+        account=ft_accounts.account_numbers[0],
+        dry_run=True,
+        **built.params,
+    )
 
-    from brokers.session_manager import session_manager
+    if isinstance(order_conf, dict):
+        if order_conf.get("error"):
+            msg = order_conf["error"]
+            if isinstance(msg, dict):
+                msg = msg.get("message", str(msg))
+            return (False, str(msg))
+        if order_conf.get("statusCode") and order_conf["statusCode"] != 200:
+            msg = order_conf.get("message", "Validation failed")
+            return (False, str(msg))
 
-    ft_ss = await session_manager.get_session("Firstrade")
-    if not ft_ss:
-        return (None, "")
-
-    try:
-        ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
-        symbol_data = await asyncio.to_thread(
-            symbols.SymbolQuote, ft_ss, ft_accounts.account_numbers[0], ticker
-        )
-
-        adjusted_qty = qty
-        if symbol_data.last < 1.00 and side == "buy":
-            adjusted_qty = max(qty, 100)
-            price_type = order.PriceType.LIMIT
-            if price is None:
-                price = symbol_data.last + 0.01
-        else:
-            price_type = order.PriceType.MARKET if price is None else order.PriceType.LIMIT
-
-        ft_order = await asyncio.to_thread(order.Order, ft_ss)
-        order_conf = await asyncio.to_thread(
-            ft_order.place_order,
-            account=ft_accounts.account_numbers[0],
-            symbol=ticker,
-            price_type=price_type,
-            order_type=order.OrderType.BUY if side == "buy" else order.OrderType.SELL,
-            quantity=adjusted_qty,
-            duration=order.Duration.DAY,
-            price=price,
-            dry_run=True,
-        )
-
-        # Check for error responses
-        if isinstance(order_conf, dict):
-            if order_conf.get("error"):
-                msg = order_conf["error"]
-                if isinstance(msg, dict):
-                    msg = msg.get("message", str(msg))
-                return (False, str(msg)[:100])
-            if order_conf.get("statusCode") and order_conf["statusCode"] != 200:
-                msg = order_conf.get("message", "Validation failed")
-                return (False, str(msg)[:100])
-
-        return (True, "")
-    except Exception as e:
-        return (False, str(e).split("\n")[0][:100])
+    return (True, "")
 
 
-async def firstradeGetHoldings(ticker=None):
-    """Get holdings from Firstrade."""
-    from brokers.base import rate_limiter
-
-    await rate_limiter.wait_if_needed("Firstrade")
-
-    from brokers.session_manager import session_manager
-
-    ft_ss = await session_manager.get_session("Firstrade")
-    if not ft_ss:
-        print("No Firstrade credentials supplied, skipping")
-        return None
+async def firstradeGetHoldings(ft_ss, ticker=None):
 
     try:
         ft_accounts = await asyncio.to_thread(ft_account.FTAccountData, ft_ss)
@@ -198,8 +157,13 @@ async def firstradeGetHoldings(ticker=None):
             positions = await asyncio.to_thread(
                 ft_accounts.get_positions, account_number
             )
-            if not positions:
-                continue
+            # The SDK returns the reply body whatever the HTTP status; every
+            # reply carries "error", empty on success.
+            if not isinstance(positions, dict) or positions.get("error"):
+                reason = positions.get("error") if isinstance(positions, dict) else positions
+                raise RuntimeError(
+                    f"Firstrade positions for account {account_number}: {reason}"
+                )
 
             formatted_positions = []
             for position in positions.get("items", []):
@@ -220,53 +184,27 @@ async def firstradeGetHoldings(ticker=None):
                     }
                 )
 
-            if formatted_positions:
-                holdings_data[account_number] = formatted_positions
+            holdings_data[account_number] = formatted_positions
 
-        return holdings_data if holdings_data else None
+        return holdings_data
 
     except Exception as e:
-        print(f"Error getting Firstrade holdings: {str(e)}")
-        traceback.print_exc()
-        return None
+        raise RuntimeError(f"Error getting Firstrade holdings: {e}") from e
 
 
-async def get_firstrade_session(session_manager):
-    """Get or create Firstrade session."""
-    if "firstrade" not in session_manager._initialized:
-        FIRSTRADE_USER = os.getenv("FIRSTRADE_USER")
-        FIRSTRADE_PASS = os.getenv("FIRSTRADE_PASS")
-        FIRSTRADE_MFA = os.getenv("FIRSTRADE_MFA")
+async def get_firstrade_session():
+    async def _create_firstrade_session():
+        return await asyncio.to_thread(
+            ft_account.FTSession,
+            username=os.getenv("FIRSTRADE_USER"),
+            password=os.getenv("FIRSTRADE_PASS"),
+            mfa_secret=os.getenv("FIRSTRADE_MFA"),
+            profile_path=f"{settings.TOKENS_DIR}/",
+        )
 
-        if not (FIRSTRADE_USER and FIRSTRADE_PASS and FIRSTRADE_MFA):
-            session_manager.sessions["firstrade"] = None
-            session_manager._initialized.add("firstrade")
-            return None
-
-        async def _create_firstrade_session():
-            """Create Firstrade session with retry support."""
-            return await asyncio.to_thread(
-                ft_account.FTSession,
-                username=FIRSTRADE_USER,
-                password=FIRSTRADE_PASS,
-                mfa_secret=FIRSTRADE_MFA,
-                profile_path="./tokens/",
-            )
-
-        try:
-            ft_ss = await retry_operation(_create_firstrade_session)
-            need_code = await asyncio.to_thread(ft_ss.login)
-            if need_code:
-                from tui.input_handler import tui_async_input
-                code = await tui_async_input("Please enter the pin sent to your email/phone: ")
-                await asyncio.to_thread(ft_ss.login_two, code)
-
-            session_manager.sessions["firstrade"] = ft_ss
-            print("✓ Firstrade session initialized")
-        except Exception as e:
-            print(f"✗ Failed to initialize Firstrade session: {e}")
-            session_manager.sessions["firstrade"] = None
-
-        session_manager._initialized.add("firstrade")
-
-    return session_manager.sessions.get("firstrade")
+    ft_ss = await retry_operation(_create_firstrade_session)
+    if await asyncio.to_thread(ft_ss.login):
+        code = await interaction.ask("Please enter the pin sent to your email/phone: ")
+        await asyncio.to_thread(ft_ss.login_two, code)
+    print("✓ Firstrade session initialized")
+    return ft_ss

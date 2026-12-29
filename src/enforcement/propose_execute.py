@@ -19,7 +19,7 @@ from enforcement.types import BrokerAccount, LegProposal, OrderIntent, OrderSide
 
 
 class ProposalStore:
-    """SQLite-backed per-leg proposal store (v0.3 schema).
+    """SQLite-backed per-leg proposal store.
 
     A fan-out proposal stores ONE row in `proposals` (the master record) and
     N rows in `leg_proposals` (one per (broker, account_id) target). Each leg
@@ -37,36 +37,7 @@ class ProposalStore:
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
-        self._migrate_pre_f2c_schema()
         self._init_schema()
-
-    def _migrate_pre_f2c_schema(self) -> None:
-        """Drop pre-F2c schema if detected. Pre-F2c had a flat `proposals`
-        table with a single `token` column; F2c uses `proposal_id` PK + a
-        separate `leg_proposals` child table. `CREATE TABLE IF NOT EXISTS`
-        silently keeps the old shape, breaking inserts at runtime — detect
-        and drop. Proposals are short-lived (300s TTL by default) so dropping
-        active rows is acceptable; the operator just re-proposes.
-        """
-        row = self.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='proposals'"
-        ).fetchone()
-        if row is None:
-            return
-        cols = {
-            r["name"]
-            for r in self.conn.execute("PRAGMA table_info(proposals)").fetchall()
-        }
-        # Drop on either the pre-F2c shape (no proposal_id) OR the pre-ADR-0004
-        # shape (no stored order params). Proposals are 300s-ephemeral, so
-        # dropping active rows on a shape change is acceptable — the operator
-        # just re-proposes.
-        if "proposal_id" not in cols or "ticker" not in cols:
-            self.conn.executescript(
-                "DROP TABLE IF EXISTS leg_proposals;\n"
-                "DROP TABLE IF EXISTS proposals;\n"
-            )
-            self.conn.commit()
 
     def _init_schema(self) -> None:
         self.conn.executescript(
@@ -149,6 +120,24 @@ class ProposalStore:
                 self.conn.rollback()
                 raise
 
+    def buy_commitments(self, account: BrokerAccount) -> dict[str, float]:
+        with self._lock:
+            return dict(self.conn.execute(
+                'SELECT l.token, l.estimated_usd FROM leg_proposals l JOIN proposals p USING (proposal_id) '
+                "WHERE p.dry_run=0 AND p.side='buy' AND l.broker=? AND l.account_id=? "
+                'AND (l.consumed_at IS NOT NULL OR l.valid_until_ts>?)',
+                (account.broker, account.account_id, time.time()),
+            ))
+
+    def live_commitments(self) -> dict[str, float]:
+        """Unexpired offers plus dispatched legs, before subtracting known outcomes."""
+        with self._lock:
+            return dict(self.conn.execute(
+                'SELECT l.token, l.estimated_usd FROM leg_proposals l '
+                'JOIN proposals p USING (proposal_id) WHERE p.dry_run=0 AND l.estimated_usd>0 '
+                'AND (l.consumed_at IS NOT NULL OR l.valid_until_ts>?)', (time.time(),)
+            ))
+
     def get_proposal(self, proposal_id: str) -> Proposal | None:
         with self._lock:
             head = self.conn.execute(
@@ -177,6 +166,14 @@ class ProposalStore:
                 dry_run=bool(head["dry_run"]),
             )
 
+    def withdraw(self, proposal_id: str) -> None:
+        """Expire a proposal's undispatched legs now, which frees their budget."""
+        with self._lock, self.conn:
+            self.conn.execute(
+                "UPDATE leg_proposals SET valid_until_ts = ? WHERE proposal_id = ? AND consumed_at IS NULL",
+                (time.time(), proposal_id),
+            )
+
     def consume_leg(self, leg_token: str, supplied_intent_hash: str) -> LegProposal:
         """Validate and atomically mark this leg consumed.
 
@@ -185,7 +182,6 @@ class ProposalStore:
         transaction; concurrent second-consume calls on the same leg token
         deterministically lose the race.
         """
-        now = time.time()
         with self._lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
@@ -196,7 +192,7 @@ class ProposalStore:
                     raise TokenInvalid("leg confirmation token not recognized")
                 if row["consumed_at"] is not None:
                     raise TokenAlreadyUsed("leg confirmation token already consumed")
-                if now >= float(row["valid_until_ts"]):
+                if time.time() >= float(row["valid_until_ts"]):
                     raise TokenExpired("leg confirmation token expired")
                 if row["intent_hash"] != supplied_intent_hash:
                     raise IntentMismatch(
@@ -302,12 +298,3 @@ def propose_fanout(
     store.insert(proposal)
     return proposal
 
-
-def validate_leg_for_execute(
-    leg_token: str,
-    single_leg_intent: OrderIntent,
-    *,
-    store: ProposalStore,
-) -> LegProposal:
-    """Consume one leg's token and confirm it binds to its single-leg intent."""
-    return store.consume_leg(leg_token, intent_hash(single_leg_intent))

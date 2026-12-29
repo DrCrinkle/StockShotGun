@@ -28,24 +28,17 @@ class ResponseBox(urwid.WidgetWrap):
         self.height = height
         self._loop = None
 
-        # Create the list walker and listbox
         self.walker = urwid.SimpleFocusListWalker([])
         self.listbox = urwid.ListBox(self.walker)
-
-        # Wrap in a LineBox for visual separation
         self.box = urwid.LineBox(self.listbox, title="Response Log")
-
-        # Set fixed height
         self.pile = urwid.BoxAdapter(self.box, height=self.height)
 
         super().__init__(self.pile)
 
     def set_loop(self, loop):
-        """Set the urwid main loop for triggering redraws."""
         self._loop = loop
 
     def _detect_style(self, message):
-        """Detect message style from content."""
         if not message:
             return None
         for marker in ("✅", "✓", "Success", "successfully", "Bought", "Sold"):
@@ -63,7 +56,6 @@ class ResponseBox(urwid.WidgetWrap):
         return None
 
     def add_separator(self, label=""):
-        """Add a visual separator line."""
         sep = f"── {label} ──" if label else "─" * 40
         text_widget = urwid.Text(("log_separator", sep))
         self.walker.append(text_widget)
@@ -71,13 +63,11 @@ class ResponseBox(urwid.WidgetWrap):
             self.walker.pop(0)
 
     def add_response(self, message, style=None, force_redraw=False):
-        """Add a new response message with timestamp."""
         timestamp = datetime.now().strftime("%H:%M:%S")
 
         if not style:
             style = self._detect_style(message)
 
-        # Build markup: dim timestamp + colored message
         if style:
             markup = [("log_timestamp", f"[{timestamp}] "), (style, message)]
         else:
@@ -85,31 +75,20 @@ class ResponseBox(urwid.WidgetWrap):
 
         text_widget = urwid.Text(markup)
 
-        # Add to walker
         self.walker.append(text_widget)
         self.responses.append(f"[{timestamp}] {message}")
 
-        # Keep only the last max_responses
         if len(self.walker) > self.max_responses:
             self.walker.pop(0)
             self.responses.pop(0)
 
-        # Auto-scroll to bottom
         if len(self.walker) > 0:
             self.listbox.set_focus(len(self.walker) - 1)
 
-        # Force screen redraw for real-time response display
         if force_redraw and self._loop:
             self._loop.draw_screen()
 
-    def clear(self):
-        """Clear all responses."""
-        self.walker.clear()
-        self.responses.clear()
-        self.add_response("Response log cleared.")
-
     def _copy_to_clipboard(self, text):
-        """Copy text to system clipboard."""
         for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
             try:
                 subprocess.run(cmd, input=text.encode(), check=True, timeout=2)
@@ -119,7 +98,6 @@ class ResponseBox(urwid.WidgetWrap):
         return False
 
     def copy_line(self):
-        """Copy the currently focused line to clipboard."""
         if not self.walker:
             return False
         try:
@@ -134,7 +112,6 @@ class ResponseBox(urwid.WidgetWrap):
         return False
 
     def copy_all(self):
-        """Copy entire log to clipboard."""
         if not self.responses:
             return False
         text = "\n".join(self.responses)
@@ -153,12 +130,10 @@ class ResponseBox(urwid.WidgetWrap):
             self._loop.draw_screen()
 
     def exit_focus_mode(self):
-        """Exit focus mode, restore mouse tracking."""
         if self._loop:
             self._loop.screen.set_mouse_tracking(True)
         self._focus_mode = False
         self.box.set_title("Response Log")
-        # Re-scroll to bottom
         if self.walker:
             self.listbox.set_focus(len(self.walker) - 1)
         if self._loop:
@@ -200,16 +175,3 @@ class ResponseBox(urwid.WidgetWrap):
             self.copy_all()
             return True
         return False
-
-    def set_height(self, height):
-        """Dynamically adjust the height of the response box."""
-        self.height = height
-        self.pile = urwid.BoxAdapter(self.box, height=self.height)
-        self._w = self.pile
-
-
-class AsyncioEventLoop(urwid.AsyncioEventLoop):
-    """Custom asyncio event loop for urwid."""
-
-    def run(self):
-        self._loop.run_forever()

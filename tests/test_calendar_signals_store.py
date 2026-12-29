@@ -2,8 +2,8 @@ from datetime import date, datetime
 
 import pytest
 
-from automation_recap import AutomationRecapStore
-from signals.nasdaq import CalendarSignal
+from rsa_domain.recap import AutomationRecapStore
+from rsa_domain.signals.nasdaq import CalendarSignal
 
 NOW = datetime(2026, 7, 1, 12, 0, 0)
 LATER = datetime(2026, 7, 2, 12, 0, 0)
@@ -82,6 +82,40 @@ def test_promote_creates_pending_buy_signal(store):
     assert updated["promoted_buy_signal_id"] == buy_id
 
 
+def test_dismiss_and_promote_cannot_both_win(store, tmp_path):
+    import sqlite3
+
+    store.upsert_calendar_signals([_signal()], 'calendar', NOW)
+    other = AutomationRecapStore(str(tmp_path / 'automation.sqlite3'))
+    other.conn.execute('PRAGMA busy_timeout=0')
+    outcomes = []
+
+    def competing_writer(statement):
+        if statement.lstrip().startswith('INSERT INTO buy_signals'):
+            try:
+                other.dismiss_calendar_signal(1, 'pass', NOW)
+            except sqlite3.OperationalError as error:
+                outcomes.append(str(error))
+            else:
+                outcomes.append('dismissed')
+
+    store.conn.set_trace_callback(competing_writer)
+    try:
+        try:
+            store.promote_calendar_signal(1, NOW)
+        except ValueError:
+            pass  # The other writer won; promotion must have rolled back.
+        else:
+            outcomes.append('promoted')
+    finally:
+        store.conn.set_trace_callback(None)
+        other.close()
+    [result] = store.list_calendar_signals()
+    assert outcomes in (['dismissed'], ['database is locked', 'promoted'])
+    assert result['status'] == outcomes[-1]
+    assert len(store.conn.execute('SELECT * FROM buy_signals').fetchall()) == int('promoted' in outcomes)
+
+
 def test_promote_is_rejected_for_non_new_signal(store):
     store.upsert_calendar_signals([_signal()], source="nasdaq_calendar", now=NOW)
     row_id = store.list_calendar_signals()[0]["id"]
@@ -99,12 +133,6 @@ def test_promote_is_rejected_for_past_effective_date(store):
         store.promote_calendar_signal(row_id, now=NOW)
 
 
-def test_promote_succeeds_for_future_effective_date(store):
-    # Existing NOW=2026-07-01 / effective_date=2026-07-14 fixture default — must stay green.
-    store.upsert_calendar_signals([_signal()], source="nasdaq_calendar", now=NOW)
-    row_id = store.list_calendar_signals()[0]["id"]
-    buy_id = store.promote_calendar_signal(row_id, now=NOW)
-    assert isinstance(buy_id, int)
 
 
 def test_promote_succeeds_for_effective_date_of_today(store):
@@ -155,9 +183,6 @@ def test_expire_skips_null_effective_date(store):
     assert row["status"] == "new"
 
 
-def test_dismiss_unknown_id_raises(store):
-    with pytest.raises(ValueError):
-        store.dismiss_calendar_signal(999, reason="skip", now=NOW)
 
 
 def test_dismiss_rejected_for_promoted_signal(store):

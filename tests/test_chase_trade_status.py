@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers.chase import _chase_order_filled, _chase_status_is_terminal  # noqa: E402
+from brokers.chase import _chase_order_filled, _chase_status_is_terminal
 
 
 class ChaseOrderFilledTest(unittest.TestCase):
@@ -61,5 +57,40 @@ class ChaseStatusIsTerminalTest(unittest.TestCase):
         self.assertFalse(_chase_status_is_terminal(None))
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_dry_run_env_never_reports_an_unplaced_order_as_placed(monkeypatch):
+    """`DRY_RUN=true` used to make the live trade fn count every account as a
+    success before submitting anything. The engine's dry-run is the only
+    rehearsal; a live call that never submits reports False."""
+    import asyncio
+
+    from brokers import chase
+
+    monkeypatch.setenv("DRY_RUN", "true")
+    client = chase.ChaseClient(username="u", password="p")
+
+    async def no_wait(*_args, **_kwargs):
+        return None
+
+    async def accounts():
+        return ["9001"]
+
+    async def api(url, method="POST", **_kwargs):
+        if url.startswith(chase.QUOTE_URL):
+            return {"askPriceAmount": 1.0, "bidPriceAmount": 0.99}
+        if url in (chase.BUY_VALIDATE_URL, chase.SELL_VALIDATE_URL):
+            return {"error": "validation refused"}
+        return {}
+
+    class _Page:
+        async def get(self, _url):
+            return None
+
+    monkeypatch.setattr(client, "_ensure_authenticated", no_wait)
+    monkeypatch.setattr(client, "_get_account_ids", accounts)
+    monkeypatch.setattr(client, "_call_chase_api", api)
+    monkeypatch.setattr(chase.asyncio, "sleep", no_wait)
+    client._page = _Page()
+
+    assert asyncio.run(client._trade_impl("buy", 1, "AREB", None)) is False
+
+

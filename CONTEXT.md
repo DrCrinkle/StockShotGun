@@ -149,9 +149,13 @@ sections parsed by `src/automation_recap.py`:
 | **Notices** | No | Forum housekeeping |
 
 ### Buy Signal
-A pending buy action derived from an Upcoming Buys entry. Fields: `ticker`,
-`target_date` (null for TBA), `ratio`, `notes` (includes round number, prior
-outcomes, research notes). Status: `watchlist` → `pending` → `executed` | `cancelled`.
+A pending buy action derived from an Upcoming Buys entry (or a promoted Calendar
+Signal). Its terms are `ticker`, `target_date` (MM/DD, null when undated), `ratio`
+and `round_num`; `notes` is the rest of the line (prior outcomes, research notes).
+One signal per set of terms: a recap that edits only a line's notes updates the
+pending signal's notes and never adds a second signal, and terms that already
+executed add nothing. Status: `pending` → `executed`, or `superseded` (pointing at
+the signal with the same terms that was kept, when an older store held duplicates).
 
 Due signals (those with `target_date` matching today or earlier) are presented for
 user confirmation before execution. A `--yes` flag bypasses confirmation once the
@@ -163,7 +167,11 @@ when a future recap assigns a date to the ticker.
 
 ### Sell Trigger
 Created when a **Stocks Back** entry is new or its details change. Signals that a
-position at a specific broker may need to be sold.
+position at a specific broker may need to be sold. A ticker has at most one
+`pending` trigger: a changed entry supersedes it (`superseded`, pointing at its
+successor), and whatever already sold for it carries over, so no broker or
+account sells the position twice. `automate` keeps what each trigger (and each
+buy signal) still owes per broker in `automation_targets`.
 
 ### Stocks Back
 Community members reporting which broker their post-split share arrived at, and the

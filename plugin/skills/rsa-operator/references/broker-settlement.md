@@ -1,7 +1,7 @@
 # Broker settlement tiers for reverse splits
 
 Clearing behaviour, not numbers. The live numeric windows are `BROKER_PROFILES` in
-`src/sweep.py`; read that file when precision matters rather than trusting values copied
+`src/rsa_domain/sweep.py`; read that file when precision matters rather than trusting values copied
 into prose, which drift.
 
 The point of this document is to answer one question during a sweep: **is this position
@@ -10,7 +10,7 @@ fastest one produces false alarms and pointless intervention.
 
 ## Tiers
 
-**Apex-cleared** — BBAE, DSPAC, Firstrade, Public, SoFi, Webull.
+**Apex-cleared** — BBAE, Firstrade, Public, SoFi, Webull.
 
 Since the November 2024 Apex policy change, reorganisation processing runs 3+ weeks.
 Holdings legitimately read 0 shares for that entire period. This is the single most
@@ -38,14 +38,16 @@ stalled. Constraints:
 **Trading-blocked** — Fennel.
 
 Blocks trading on the position until the post-split share arrives. A sell attempt before
-arrival fails by design, not by error. Fennel is also the only broker with real
-account-scoped dispatch (`multi_account=True`, `account_scoped_trade=True`), so each of
-its accounts is a separate gated leg.
+arrival fails by design, not by error. Fennel, Robinhood and TastyTrade support
+account-scoped dispatch (`account_scoped=True`). The live engine excludes blind
+destinations. Account scoping alone does not establish eligibility to buy.
 
-**Unknown** — Tradier.
+**Unknown** — Tradier, Fidelity.
 
-RQD Clearing, with expensive reorganisation fees. Behaviour is not characterised; treat
-outcomes here as unproven and watch the fee side.
+Tradier is RQD Clearing, with expensive reorganisation fees. Behaviour is not
+characterised; treat outcomes here as unproven and watch the fee side. Fidelity has no
+tier at all yet: its `BROKER_PROFILES` entry is the unconfigured default (the 20-day
+window), so a late-looking Fidelity position has nothing here to be judged against.
 
 ## Using this during a sweep
 

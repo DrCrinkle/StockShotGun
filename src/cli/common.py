@@ -1,54 +1,90 @@
-"""Helpers shared by more than one CLI handler module.
+"""What the CLI command handlers share: the brokerage a command runs against,
+broker-name checks, the CLI adapter over the order-submission flow, and how
+an order run's results render."""
 
-Anything used by 2+ of cli.sweep / cli.batch / cli.automate / cli.trade (or by
-those plus the inline handlers left in main.run_cli) lives here so the handler
-modules never need to import from each other in a way that creates a cycle.
-"""
-
-import asyncio
-import os
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+import settings
 import sys
 from typing import Any, NoReturn
 
-from brokers import session_manager, BrokerConfig  # type: ignore[import-untyped]
-from brokers.registry import broker_functions_map  # type: ignore[import-untyped]
-from enforcement import GateError
-
-# Per-broker functions derived from the broker registry (ADR 0004).
-BROKER_FUNCTIONS = broker_functions_map()
-from cli_runtime import (  # type: ignore[import-untyped]
+from brokers import registry
+from orders.shared_engine import configured_brokers, get_engine, init_live_sessions
+from orders.submission import (
+    BeforeExecute,
+    Order,
+    OrderOutcome,
+    OrderRefused,
+    Submission,
+    submit_orders,
+)
+from cli_runtime import (
     CliRuntimeError,
     ExitCode,
+    compute_trade_exit_code,
 )
-
-_engine: Any = None
-_engine_lock = asyncio.Lock()
+from execution.engine import AccountTargetError
 
 
-async def get_engine() -> Any:
-    """Lazy singleton ExecutionEngine for the CLI (ADR 0006).
-
-    Built on demand so import-time side effects stay zero — CLI importers
-    that never run a buy/sell don't pay the broker-discovery cost. Imported
-    from `execution`, not `agentic`, per the ADR's canonical home.
-    """
-    global _engine
-    async with _engine_lock:
-        if _engine is None:
-            from execution import ExecutionEngine
-
-            _engine = ExecutionEngine.from_all_brokers()
-        return _engine
+async def _every_enabled_broker(brokers: list[str]) -> set[str]:
+    """`configured_brokers` for a brokerage that reaches no real broker:
+    every broker the registry enables counts as configured, and a name it
+    does not enable is not, as live."""
+    enabled = set(registry.enabled_names())
+    return {b for b in brokers if b in enabled}
 
 
-def reset_engine() -> None:
-    """Tests call this between cases to force a fresh engine. Not part of the
-    documented CLI path."""
-    global _engine
-    _engine = None
+@dataclass(frozen=True)
+class Brokerage:
+    """What an order run touches outside the process: the engine, the
+    broker sessions it must find initialized, and which brokers are
+    configured at all. Handlers take one so a test can hand in a fake
+    instead of patching module globals."""
+
+    engine: Any
+    init_sessions: Callable[[list[str]], Awaitable[Any]]
+    # Every enabled broker counts as configured unless the brokerage reaches
+    # real brokers (`configured_brokers`).
+    configured: Callable[[list[str]], Awaitable[set[str]]] = _every_enabled_broker
 
 
-def _raise_parser_error(parser, message, context) -> NoReturn:
+async def _no_sessions(brokers: list[str]) -> None:
+    return None
+
+
+async def brokerage_for(context: Any) -> Brokerage:
+    """The brokerage a command runs against: the real engine and session
+    manager, or under `--mock-brokers` the mock engine, which reaches no
+    broker. The one place that choice is made."""
+    if context.mock_brokers:
+        from cli.mock import MockEngine
+
+        return Brokerage(engine=MockEngine(), init_sessions=_no_sessions)
+    return Brokerage(
+        engine=await get_engine(),
+        init_sessions=init_live_sessions,
+        configured=configured_brokers,
+    )
+
+
+def is_rehearsal(context: Any) -> bool:
+    """A dry run or a mock run: nothing is placed, recorded or marked."""
+    return bool(context.dry_run or context.mock_brokers)
+
+
+def run_label(context: Any) -> str:
+    """The prefix of an order run's text header."""
+    if context.mock_brokers:
+        return "MOCK "
+    return "DRY RUN " if context.dry_run else ""
+
+
+def store_path(args) -> str:
+    """The SQLite store a command reads and writes: `--db-path`, else `settings`."""
+    return getattr(args, "db_path", None) or settings.store_path()
+
+
+def raise_parser_error(parser, message, context) -> NoReturn:
     if context.output_format != "json":
         parser.print_usage(sys.stderr)
     raise CliRuntimeError(
@@ -57,182 +93,170 @@ def _raise_parser_error(parser, message, context) -> NoReturn:
     )
 
 
-def _default_brokers_for_trade():
-    brokers = []
-    for broker_name in BrokerConfig.get_all_brokers():
-        if broker_name in BROKER_FUNCTIONS and "trade" in BROKER_FUNCTIONS[broker_name]:
-            brokers.append(broker_name)
+def invalid_brokers(names, among: list[str] | None = None) -> list[str]:
+    """The `names`, in the order given, that are not one of `among`: the
+    enabled brokers, unless a command (setup, health) works on every
+    registered one. The non-raising form of `check_brokers`, for a caller
+    that collects every error before refusing (batch)."""
+    known = registry.enabled_names() if among is None else list(among)
+    return [name for name in names if name not in known]
+
+
+def check_brokers(names, parser, context, among: list[str] | None = None) -> list[str]:
+    """`names` unchanged, once each is one of `among` (`invalid_brokers`);
+    else the first that is not is refused as INVALID_ARGS."""
+    invalid = invalid_brokers(names, among)
+    if invalid:
+        raise_parser_error(parser, f"Invalid broker specified: {invalid[0]}", context)
+    return list(names)
+
+
+def selected_brokers(requested, parser, context) -> list[str]:
+    """The brokers a command acts on: the ones named, checked, or else every
+    enabled broker."""
+    if requested:
+        return check_brokers(requested, parser, context)
+    brokers = registry.enabled_names()
+    if not brokers:
+        raise CliRuntimeError(
+            "No broker credentials configured", ExitCode.CONFIG_CREDENTIAL_MISSING
+        )
     return brokers
 
 
-def _credentials_present_for_broker(broker_name: str) -> bool:
-    if broker_name == "Webull":
-        webull_profiles = os.getenv("WEBULL_PROFILES")
-        if webull_profiles:
-            return True
+class MessageSink:
+    """Where a CLI order run's progress lines go: stdout in text mode, the
+    JSON envelope's `messages` in JSON mode, so a piped or unattended run
+    still carries every line."""
 
-    required_env_vars = BrokerConfig.get_env_vars(broker_name)
-    return all(os.getenv(var) for var in required_env_vars)
+    def __init__(self, context: Any) -> None:
+        self._json = context.output_format == "json"
+        self.lines: list[str] = []
 
-
-def _mock_order_status(order):
-    return {
-        "successful": len(order["selected_brokers"]),
-        "failed": 0,
-        "skipped": 0,
-        "status": {
-            "successful": list(order["selected_brokers"]),
-            "failed": [],
-            "skipped": [],
-        },
-    }
-
-
-def _mock_batch_results(orders):
-    statuses = []
-    successful = 0
-    for order in orders:
-        status = _mock_order_status(order)
-        successful += status["successful"]
-        statuses.append(status["status"])
-    return {
-        "successful": successful,
-        "failed": 0,
-        "skipped": 0,
-        "statuses": statuses,
-    }
-
-
-def _leg_label(broker: str, account_id: str | None) -> str:
-    """Render one leg's broker label.
-
-    `"Broker"` when `account_id` is `"primary"`, empty, or `None`; otherwise
-    `"Broker:account_id"`. This keeps today's single-account-per-broker output
-    byte-identical to the pre-ADR-0006 `order_processor`/`execute_via_router`
-    shape (which never had an account_id concept), while surfacing real
-    multi-account fan-out (ADR 0001) once brokers report more than one leg.
-    """
-    if not account_id or account_id == "primary":
-        return broker
-    return f"{broker}:{account_id}"
-
-
-def render_execution_result(execution: dict[str, Any]) -> dict[str, Any]:
-    """Translate one `ExecutionEngine.execute_order` result into the legacy
-    `order_processor`-shaped dict `{successful, failed, skipped, statuses}`
-    consumed by `cli_runtime.compute_trade_exit_code` and the CLI/TUI
-    printers.
-
-    Pure function — no I/O, no engine imports. The engine's native dict is
-    the contract (see docs/adr/0006-execution-engine-as-core.md Decision §3):
-
-        {"ticker", "side", "qty", "dry_run",
-         "results": [{"broker", "account_id", "ok", "dry_run",
-                       "idempotency_key", "reason", "detail"}, ...],
-         "success_count", "failure_count"}
-
-    or the rejection variant (gate refused at execute time, e.g. proposal not
-    found / expired / dry_run mismatch):
-
-        {"proposal_id", "dry_run", "results": [], "success_count": 0,
-         "failure_count": 0, "rejected": True, "reason", "detail"}
-
-    Semantics pinned by ADR 0006 Task 1 (do not change without updating the
-    ADR):
-
-    1. Counts are per-LEG, not per-broker — a broker with 2 accounts (e.g.
-       taxable + IRA) contributes 2 to `successful`/`failed`. This is the
-       ADR's announced multi-account behavior change (ADR 0001 finally holds
-       for the main CLI/TUI, not just the agent path).
-    2. Each leg renders via `_leg_label`: bare broker name when
-       `account_id` is `"primary"`/empty/`None`, `"Broker:account_id"`
-       otherwise.
-    3. `action` in the status entry comes from `execution["side"]` (`None`
-       when absent, as in the rejection variant, which carries no order
-       params — those live on the Proposal, not the rejection dict).
-    4. Rejection variant: `results` is always `[]` on rejection (the gate
-       refused before any leg was dispatched), so there are no legs to
-       count — `successful=0, failed=0, skipped=0`. The rejection carries no
-       broker/account list to derive a fabricated skip count from, so we
-       render the honest zero rather than inventing one. `reason` (and
-       `detail`) are carried into the single status entry instead, so callers
-       can still surface *why* nothing happened. Note: the all-zeros
-       rendering means `compute_trade_exit_code` would return SUCCESS for a
-       bare rejection — callers MUST branch on `execution['rejected']` and
-       raise before rendering (see run_trade for the pattern).
-    5. `ok=True` legs -> `successful`; `ok=False` legs -> `failed`. The engine
-       has no third "skipped" leg state at execute time — leg failures
-       (breaker-open, gate rejection, broker error) all come back as
-       `ok=False` with a `reason` describing which. Skips happen only at
-       *propose* time (`propose_order`'s `skipped_brokers` — accounts/brokers
-       that never made it into the proposal at all) and are out of scope for
-       this function; `skipped` is therefore always 0 for a single rendered
-       execution.
-    6. `dry_run` does not alter shape or counts — a dry-run execution renders
-       identically to the equivalent live one.
-    """
-    legs = execution.get("results") or []
-
-    successful: list[str] = []
-    failed: list[str] = []
-    skipped: list[str] = []
-
-    for leg in legs:
-        label = _leg_label(leg.get("broker", ""), leg.get("account_id"))
-        if leg.get("ok"):
-            successful.append(label)
+    def __call__(self, message: str) -> None:
+        if not message:
+            return
+        if self._json:
+            self.lines.append(message)
         else:
-            failed.append(label)
-
-    status: dict[str, Any] = {
-        "ticker": execution.get("ticker"),
-        "action": execution.get("side"),
-        "successful": successful,
-        "failed": failed,
-        "skipped": skipped,
-    }
-    if execution.get("rejected"):
-        status["reason"] = execution.get("reason")
-        status["detail"] = execution.get("detail")
-
-    return {
-        "successful": len(successful),
-        "failed": len(failed),
-        "skipped": len(skipped),
-        "statuses": [status],
-    }
+            print(message)
 
 
-def gate_error_to_exit_code(e: GateError) -> int:
-    """Map a GateError reason to a stable exit code for main.py. Codes match
-    the `cli_runtime.ExitCode` enum where possible.
+async def submit(
+    orders: list[Order],
+    *,
+    brokerage: Brokerage,
+    context: Any,
+    store_path: str,
+    messages: MessageSink,
+    before_execute: BeforeExecute | None = None,
+    on_executed: Callable[[OrderOutcome], None] | None = None,
+) -> Submission:
+    """Run `orders` through the submission flow for a CLI command.
+
+    The CLI stops at the first execute-time rejection and fails the command;
+    a gate refusal at propose time fails it before anything executes.
     """
-    # INVALID_ARGS = 2 in cli_runtime — that's where every gate rejection
-    # currently lands. Per-reason mapping (per-day limit vs per-order vs
-    # freeze) can be enriched in v0.3 if the operator needs more granular
-    # exit codes.
-    return 2
+    from dataclasses import replace
+    from functools import partial
+    from execution.engine import ExecutionEngine
+    from orders.rsa_reader import ledger_quantities
+
+    engine = brokerage.engine
+    if isinstance(engine, ExecutionEngine):
+        # Keep --db-path local to this invocation, not the process singleton.
+        engine = replace(engine, ledger_lookup=partial(ledger_quantities, store_path))
+    try:
+        submission = await submit_orders(
+            orders,
+            engine=engine,
+            init_sessions=brokerage.init_sessions,
+            store_path=store_path,
+            dry_run=is_rehearsal(context),
+            emit=messages,
+            stop_on_rejection=True,
+            before_execute=before_execute,
+            on_executed=on_executed,
+        )
+    except OrderRefused as refused:
+        # Chained to the refusal itself, so a caller can see which order.
+        raise _refusal_error(refused, len(orders)) from refused
+
+    rejected = submission.rejection
+    if rejected is not None:
+        execution = rejected.execution
+        assert execution is not None  # a rejected outcome has executed
+        completed = submission.completed
+        raise CliRuntimeError(
+            f"Execution rejected by enforcement gate "
+            f"({execution.rejection_reason}): {execution.rejection_detail}",
+            ExitCode.FULL_BROKER_FAILURE,
+            details={
+                "reason": execution.rejection_reason,
+                "detail": execution.rejection_detail,
+                "proposal_id": (rejected.proposal or {}).get("proposal_id"),
+                "brokers": rejected.validated,
+                "ticker": rejected.order.ticker,
+                "qty": rejected.order.quantity,
+                "price": rejected.order.price,
+                "action": rejected.order.action,
+                # Orders that ran before the rejection are not lost from the
+                # error output.
+                "completed_results": Submission(submission.dry_run, completed).results(),
+                "completed_orders": len(completed),
+            },
+        )
+    return submission
 
 
-def aggregate_execution_results(rendered: list[dict[str, Any]]) -> dict[str, Any]:
-    """Sum counts and concatenate `statuses` across multiple
-    `render_execution_result` outputs — used by batch/automate/TUI
-    multi-order paths that execute more than one order per invocation.
-    """
-    successful = 0
-    failed = 0
-    skipped = 0
-    statuses: list[dict[str, Any]] = []
+def _refusal_error(refused: OrderRefused, order_count: int) -> CliRuntimeError:
+    order, cause = refused.order, refused.cause
+    if isinstance(cause, AccountTargetError):
+        # The operator named an account the broker cannot target yet: their
+        # input was refused before anything was minted.
+        return CliRuntimeError(str(cause), ExitCode.INVALID_ARGS)
+    reason = cause.reason
+    return CliRuntimeError(
+        f"Order rejected by enforcement gate ({reason}): {cause}",
+        ExitCode.INVALID_ARGS,
+        details={
+            "reason": reason,
+            "order_count": order_count,
+            "brokers": list(order.brokers),
+            "ticker": order.ticker,
+            "qty": order.quantity,
+            "price": order.price,
+            "action": order.action,
+        },
+    )
 
-    for result in rendered:
-        successful += int(result.get("successful", 0))
-        failed += int(result.get("failed", 0))
-        skipped += int(result.get("skipped", 0))
-        statuses.extend(result.get("statuses", []))
 
-    return {
-        "successful": successful,
-        "failed": failed,
-        "skipped": skipped,
-        "statuses": statuses,
-    }
+def render_submission(
+    submission: Submission,
+    context: Any,
+    *,
+    nothing_proposed: str | None,
+    list_skips: bool = False,
+) -> tuple[ExitCode, dict[str, Any]]:
+    """A submission's exit code and `results`, with the text-mode tail
+    printed: `nothing_proposed` when pre-flight left no order to propose
+    (exit 3), else the summary."""
+    results = submission.results(list_skips=list_skips)
+    text = context.output_format != "json"
+    if not submission.proposed:
+        if text and nothing_proposed:
+            print(nothing_proposed)
+        return ExitCode.CONFIG_CREDENTIAL_MISSING, results
+    if text:
+        print_summary(results)
+    return compute_trade_exit_code(results), results
+
+
+def print_summary(results: dict[str, Any]) -> None:
+    print(f"\n{'=' * 60}")
+    print("🎯 Total Results:")
+    print(f"  ✅ Successful brokers: {results['successful']}")
+    print(f"  ❌ Failed brokers: {results['failed']}")
+    if results["skipped"] > 0:
+        print(f"  ⚠️  Skipped brokers: {results['skipped']}")
+    print(f"{'=' * 60}")

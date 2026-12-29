@@ -1,70 +1,45 @@
-"""Holdings view for displaying broker account positions."""
+"""Holdings view: one page per account, across every broker read."""
+
+from typing import Any
+
+from brokers.holdings import account_display, position_display
 
 
 class HoldingsView:
-    """View for navigating and displaying holdings across multiple accounts."""
+    """Pages through `{broker: {account_id: [position, ...]}}` one account
+    at a time. A broker that holds nothing still gets a page, so it is never
+    missing from what the operator sees."""
 
-    def __init__(self, holdings_data, broker_name):
-        self.holdings_data = holdings_data
-        self.broker_name = broker_name
-        self.account_ids = list(holdings_data.keys())
+    def __init__(self, holdings_by_broker: dict[str, Any]):
+        self.pages: list[tuple[str, str | None, list[Any]]] = []
+        for broker, holdings in holdings_by_broker.items():
+            if not holdings:
+                self.pages.append((broker, None, []))
+                continue
+            for account_id, positions in holdings.items():
+                self.pages.append((broker, account_id, positions))
         self.current_index = 0
 
-    def get_current_account(self):
-        """Get the currently selected account ID."""
-        return self.account_ids[self.current_index]
-
     def next_account(self):
-        """Move to the next account."""
-        self.current_index = (self.current_index + 1) % len(self.account_ids)
+        self.current_index = (self.current_index + 1) % len(self.pages)
 
     def prev_account(self):
-        """Move to the previous account."""
-        self.current_index = (self.current_index - 1) % len(self.account_ids)
+        self.current_index = (self.current_index - 1) % len(self.pages)
 
     def get_current_holdings_text(self):
-        """Get formatted text for the current account's holdings."""
-        account_id = self.get_current_account()
-        positions = self.holdings_data[account_id]
-
-        profile_name = ""
-        display_account_id = str(account_id)
-        if ":" in display_account_id:
-            profile_name, display_account_id = display_account_id.split(":", 1)
-
-        if profile_name:
-            account_header = (
-                f"{self.broker_name} Holdings - Account {display_account_id} "
-                f"(Profile: {profile_name}) ({self.current_index + 1}/{len(self.account_ids)}):\n\n"
-            )
-        else:
-            account_header = (
-                f"{self.broker_name} Holdings - Account {display_account_id} "
-                f"({self.current_index + 1}/{len(self.account_ids)}):\n\n"
-            )
-
-        text = account_header
-
+        broker, account_id, positions = self.pages[self.current_index]
+        where = "no accounts" if account_id is None else f"Account {account_display(account_id)}"
+        text = (
+            f"{broker} Holdings - {where} "
+            f"({self.current_index + 1}/{len(self.pages)}):\n\n"
+        )
         if not positions:
-            text += "No positions\n"
-        else:
-            for position in positions:
-                # Handle None values for cost_basis and current_value
-                cost_basis = position.get("cost_basis")
-                if cost_basis is None:
-                    cost_basis_display = "N/A"
-                else:
-                    cost_basis_display = f"${float(cost_basis):.2f}"
-
-                current_value = position.get("current_value")
-                if current_value is None:
-                    current_value_display = "N/A"
-                else:
-                    current_value_display = f"${float(current_value):.2f}"
-
-                text += (
-                    f"{position['symbol']}: {position['quantity']} shares\n"
-                    f"  Cost Basis: {cost_basis_display}\n"
-                    f"  Current Value: {current_value_display}\n\n"
-                )
+            return text + "No positions\n"
+        for position in positions:
+            shown = position_display(position)
+            text += (
+                f"{shown.symbol}: {shown.quantity} shares\n"
+                f"  Cost Basis: {shown.cost_basis}\n"
+                f"  Current Value: {shown.current_value}\n\n"
+            )
         return text

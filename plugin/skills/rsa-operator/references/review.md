@@ -11,8 +11,11 @@ Read the preferences file named by `RSA_PREFERENCES` (default
 default thresholds for a real-money workflow. Load `min_ratio`, `per_play_cap_usd`,
 `max_share_price_usd`, `min_days_to_effective`, `enabled_brokers`.
 
-Confirm the resolved store path is absolute (`SSG_DB_PATH`). If it is not, stop: a
-relative path means the working directory decides which live database gets written.
+Confirm which database the router writes to. `SSG_DB_PATH` must be an absolute path
+(a relative value or an unexpanded placeholder stops the router from starting); unset, the
+store is `logs/automation.sqlite3` under the repo root, never the working directory. If the
+operator expects a different database (a rehearsal copy), check the router was launched
+with that `SSG_DB_PATH` before the first state-changing call.
 
 ## Step 2 — Scan
 
@@ -20,10 +23,27 @@ relative path means the working directory decides which live database gets writt
 scan_signals(refresh=true)
 ```
 
-This polls the Nasdaq calendar and stages fresh signals into the store. It never trades.
-If the tool returns `{"ok": false, ...}` (calendar fetch or parse failure), report the
-error plainly and stop. Do not fall back to `refresh=false` and present stale data as
-fresh.
+This polls the Nasdaq calendar and FINRA's OTC Daily List and stages fresh signals into
+the store. It never trades. Each signal's `source` says which one found it. If the tool
+returns `{"ok": false, ...}`, every source failed: report the error plainly and stop. Do
+not fall back to `refresh=false` and present stale data as fresh. If it returns
+`ok: true` with an `errors` map, one source failed: name it in the review so the operator
+knows the queue is partial, and carry on with what loaded.
+
+Then scan SEC filings for splits no calendar has yet:
+
+```
+scan_split_filings()
+```
+
+This stages EDGAR filings that mention a reverse split as **leads**. A lead is not a
+signal: it has no ratio or date until you read the filing. Leads with
+`calendar_signal_count` above 0 are already covered by a signal; dismiss them with
+`dismiss_edgar_lead` and reason `already in calendar`. The rest are the early warning.
+Put them through Step 3 like signals, and list them in their own section of the review
+table. A lead is never the recommended pick: it becomes playable when it shows up as a
+calendar signal with a firm date. If the tool returns `{"ok": false, ...}`, report it and
+continue with the calendar signals.
 
 ## Step 3 — Assign a fractional-treatment verdict
 
@@ -48,9 +68,11 @@ with its verdict and dismissed in Step 8.
 
 For every signal that reached this step, compute:
 
-1. **Ratio check** — parse the ratio (N:D). Reject if worse than `min_ratio`. Use the same
-   comparison the codebase uses in `sweep.parse_ratio` / its ratio ordering; do not
-   reinvent it.
+1. **Ratio check** — parse the ratio (N:D). Reject if worse than `min_ratio`. The code's
+   one ratio reader is `parse_ratio` in `src/rsa_domain/ratio.py`: it reduces the terms to
+   lowest whole numbers (a calendar's `1:2.5` reads as `2:5`) and returns `new` and `old`
+   shares. It has no ordering function, so the comparison against `min_ratio` is yours to
+   make on those terms.
 2. **Cost check** — estimated play cost = share price × count of enabled-broker accounts
    (call `list_brokers()` if the account count is not already known this session). Reject
    if it exceeds `per_play_cap_usd`.
@@ -89,11 +111,12 @@ signals explicitly approved.
 ## Step 7 — Stage, then execute
 
 ```
-propose_order(ticker=<ticker>, qty=1, side="buy", brokers=<enabled_brokers or None for all>, dry_run=false)
+propose_order(ticker=<ticker>, qty=1, side="buy", price=<approved positive limit>, brokers=<enabled names or None>, dry_run=false)
 ```
 
-Present `estimated_usd`, `leg_count`, and `skipped_brokers` with reasons (insufficient
-settled cash, PDT limit, and so on). This is informational, not a commitment.
+Present `estimated_usd`, `leg_count` and every `skipped_brokers` reason, including
+unavailable account data and eligibility failures. If the limit is missing or a gate
+refuses the plan, stop. Approval of one proposal never authorizes a different one.
 
 **A second explicit "yes" is required before executing.** Staging and executing are two
 separate gates; do not execute on the strength of the Step 6 approval.
@@ -131,7 +154,10 @@ Branch on the result in this order:
    failure. The trade was already recorded, which is the case hit when this sequence is
    retried after a timeout. Treat as success: take that `trade_id` and proceed to Step 8 as
    if `ok:true`. Do NOT alarm, and do NOT suggest or perform a manual `rsa_trades` insert;
-   the row exists and inserting another creates a duplicate in the live database.
+   the row exists and inserting another creates a duplicate in the live database. The one
+   exception is spelled out in SKILL.md Gotchas: nothing marks a trade sold, so a genuine
+   re-buy of an identical play after a sale gets this same refusal with the OLD
+   `trade_id`, and the new buy is untracked.
 3. **`ok: false` AND no `trade_id`** (ticker mismatch, or any other unexpected refusal) —
    this is the genuine problem. Surface it loudly: a live buy happened and is not tracked.
    It needs manual follow-up. Never mention this in passing.

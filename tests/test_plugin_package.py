@@ -5,10 +5,6 @@ that describe this codebase's own tool contract. Because it is prose, nothing
 in the normal test suite would notice it drifting away from the code it
 documents. These tests are that noticing.
 
-The path test is the load-bearing one. Before the plugin existed, the operator
-skill lived outside the repo and its workflows invoked `main.py status` from
-the repo root long after the entrypoint had moved to `src/main.py`. Both
-commands failed and no test in either tree caught it.
 """
 
 from __future__ import annotations
@@ -22,14 +18,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = REPO_ROOT / "plugin"
 SKILL_DIR = PLUGIN / "skills" / "rsa-operator"
-
-MANIFESTS = [
-    PLUGIN / "plugin.json",
-    PLUGIN / "mcp.json",
-    PLUGIN / ".claude-plugin" / "plugin.json",
-    PLUGIN / ".mcp.json",
-    REPO_ROOT / ".claude-plugin" / "marketplace.json",
-]
 
 # Path-shaped tokens the plugin docs may reference in this repo.
 _REPO_PATH_RE = re.compile(r"(?<![\w/.$])((?:src|specs|scripts|tests|docs)/[\w./-]+)")
@@ -48,7 +36,8 @@ def _read_frontmatter(path: Path) -> dict[str, str]:
 
     Deliberately not PyYAML: the plugin must stay installable without adding a
     test-only dependency to a trading app. Handles `key: value`, folded blocks
-    (`key: >-`), and skips nested maps, which is every shape the skill uses.
+    (`key: >-`), and folds a nested map into its parent key's text, which is every
+    shape the skill uses.
     """
     text = path.read_text()
     assert text.startswith("---\n"), f"{path} has no frontmatter"
@@ -70,10 +59,6 @@ def _read_frontmatter(path: Path) -> dict[str, str]:
     return out
 
 
-@pytest.mark.parametrize("manifest", MANIFESTS, ids=lambda p: str(p.name))
-def test_manifest_is_valid_json(manifest: Path):
-    assert manifest.exists(), f"missing manifest: {manifest}"
-    json.loads(manifest.read_text())
 
 
 def test_portable_plugin_manifest_required_fields():

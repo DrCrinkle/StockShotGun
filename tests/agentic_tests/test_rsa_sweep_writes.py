@@ -1,0 +1,249 @@
+"""F3 v0.2 + v0.3 — sweep state writes + sell-on-arrived tool.
+
+Tests `run_sweep(dry_run=False)` persists classifications via
+`RsaStore.record_sweep`, and the `sell_arrived(trade_id, price=?)` tool
+mints a multi-leg sell proposal for every ARRIVED leg.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from execution.in_process import ResolvedBroker
+from execution.engine import ExecutionEngine
+
+from rsa_domain.ledger import RsaStore
+from harness import fake_broker, holdings_spec, rsa_over, seed_trade
+
+
+def _holdings_spec(name: str, qty_map: dict[str, float]) -> ResolvedBroker:
+    # The RSA fixtures record positions under the real account id "acc1" and
+    # sell_arrived mints legs from those ids, so the end-to-end sell needs an
+    # account-scoped broker. The account-blind dispatch guard is covered in
+    # test_broker_mcp_server.py / test_router.py.
+    return holdings_spec(name, qty_map, account_scoped=True)
+
+
+@pytest.fixture
+def rsa_db_and_router(tmp_path: Path) -> tuple[Path, int, ExecutionEngine]:
+    db_path = tmp_path / "automation.sqlite3"
+    trade_id, _ = seed_trade(
+        db_path,
+        "TSLA",
+        "1:25",
+        [("FakeA", "acc1", 100), ("FakeB", "acc1", 100)],
+        expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
+    )
+
+    # Both brokers report 4 shares post-split (1:25 of 100) → both ARRIVED
+    specs = [
+        _holdings_spec("FakeA", {"TSLA": 4.0}),
+        _holdings_spec("FakeB", {"TSLA": 4.0}),
+    ]
+    router = rsa_over(tmp_path, db_path, *specs)
+    return db_path, trade_id, router
+
+
+@pytest.mark.parametrize('stop', ['cycles', 'clock', 'spend'])
+def test_trade_loop_limit_survives_reentry(rsa_db_and_router, monkeypatch, stop):
+    from rsa_domain.service import RsaService
+    db, trade_id, router = rsa_db_and_router
+    if stop == 'cycles':
+        for _ in range(30):
+            assert asyncio.run(router.run_sweep(trade_id))['ok']
+    elif stop == 'clock':
+        import time
+        assert asyncio.run(router.run_sweep(trade_id))['ok']
+        future = time.time() + 720 * 3600
+        monkeypatch.setattr(time, 'time', lambda: future)
+    else:
+        monkeypatch.setenv('SSG_MAX_DAILY_USD', '80')
+        assert asyncio.run(router.sell_arrived(trade_id, price=10))['ok']
+    for result in (asyncio.run(router.run_sweep(trade_id)),
+                   asyncio.run(router.sell_arrived(trade_id, price=1))):
+        assert not result['ok'] and result['reason'] == 'loop_limit'
+    RsaService(str(db)).reset_loop(trade_id, 'operator reviewed')
+    assert asyncio.run(router.run_sweep(trade_id))['ok']
+
+
+def test_run_sweep_dry_run_does_not_write_sweep_state(
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
+):
+    db_path, trade_id, router = rsa_db_and_router
+    asyncio.run(router.run_sweep(trade_id, dry_run=True))
+    store = RsaStore(str(db_path))
+    positions = store.list_positions(trade_id)
+    store.close()
+    # No sweep_state rows should have been created — positions appear in
+    # list_positions but with NULL status/observed_qty (left-joined).
+    for p in positions:
+        assert p["status"] is None or p["last_checked"] is None
+
+
+def test_run_sweep_live_writes_sweep_state(
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
+):
+    """F3 v0.2 — dry_run=False persists each classification to sweep_state."""
+    db_path, trade_id, router = rsa_db_and_router
+    out = asyncio.run(router.run_sweep(trade_id, dry_run=False))
+    assert out["ok"]
+    assert len(out["persisted_position_ids"]) == 2
+
+    store = RsaStore(str(db_path))
+    positions = store.list_positions(trade_id)
+    store.close()
+    statuses = {p["broker"]: p["status"] for p in positions}
+    assert statuses["FakeA"] == "share_arrived"
+    assert statuses["FakeB"] == "share_arrived"
+
+
+def test_sell_arrived_proposes_when_legs_ready(
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
+):
+    """F3 v0.3 — sell_arrived mints a fan-out sell proposal when ARRIVED legs exist.
+    Both legs have qty=4 (post-1:25-split of 100) so they group into ONE proposal."""
+    db_path, trade_id, router = rsa_db_and_router
+    out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
+    assert out["ok"]
+    assert out["side"] == "sell"
+    assert out["proposal_count"] == 1
+    assert out["total_legs"] == 2
+    assert out["total_estimated_usd"] == 4.0 * 10.0 * 2
+    proposal = out["proposals"][0]
+    assert proposal["ok"]
+    assert proposal["qty"] == 4.0
+    assert proposal["leg_count"] == 2
+    assert proposal["proposal_id"]
+    arrived_brokers = {p["broker"] for p in out["arrived_positions"]}
+    assert arrived_brokers == {"FakeA", "FakeB"}
+
+
+def test_sell_arrived_returns_no_arrived_positions_when_nothing_ready(
+    tmp_path: Path
+):
+    db_path = tmp_path / "nothing.sqlite3"
+    trade_id, _ = seed_trade(db_path, "WAIT", "1:25", [("FakeA", "acc1", 100)])
+
+    # FakeA still holds pre-split qty → AWAITING_SPLIT, not arrived
+    spec = _holdings_spec("FakeA", {"WAIT": 100.0})
+    router = rsa_over(tmp_path, db_path, spec)
+    out = asyncio.run(router.sell_arrived(trade_id))
+    assert out["ok"] is False
+    assert out["reason"] == "no_arrived_positions"
+
+
+def test_sell_arrived_splits_heterogeneous_qty_into_multiple_proposals(
+    tmp_path: Path,
+):
+    """Arrived legs with different observed quantities get one proposal per quantity."""
+    db_path = tmp_path / "het.sqlite3"
+    trade_id, _ = seed_trade(
+        db_path,
+        "HET",
+        "1:25",
+        [("FakeA", "acc1", 100), ("FakeB", "acc1", 50)],
+        expected_split_date=(date.today() - timedelta(days=30)).isoformat(),
+    )
+
+    # FakeA: 4 shares (100/25), FakeB: 2 shares (50/25) — both arrived, diff qtys
+    specs = [
+        _holdings_spec("FakeA", {"HET": 4.0}),
+        _holdings_spec("FakeB", {"HET": 2.0}),
+    ]
+    router = rsa_over(tmp_path, db_path, *specs)
+    out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
+    assert out["ok"]
+    assert out["proposal_count"] == 2  # one per qty group
+    assert out["total_legs"] == 2  # one leg per proposal
+    # Each proposal binds to a distinct qty
+    qtys = sorted(p["qty"] for p in out["proposals"] if p["ok"])
+    assert qtys == [2.0, 4.0]
+    # Each proposal targets exactly one broker (the one matching that qty)
+    fake_a_proposal = next(
+        p for p in out["proposals"] if p["legs"][0]["broker"] == "FakeA"
+    )
+    fake_b_proposal = next(
+        p for p in out["proposals"] if p["legs"][0]["broker"] == "FakeB"
+    )
+    assert fake_a_proposal["qty"] == 4.0
+    assert fake_b_proposal["qty"] == 2.0
+
+
+def test_sell_arrived_reports_but_does_not_propose_a_temporary_symbol_share(
+    tmp_path: Path,
+):
+    """During reorganisation the post-split share can sit under `{ticker}D`.
+    The sweep finds it there. sell_arrived does not propose selling it: the
+    freeze list matches the exact ticker, so a sell under `AREBD` would slip
+    past a freeze on `AREB`. It is reported as not proposed instead."""
+    db_path = tmp_path / "d.sqlite3"
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("FakeA", "acc1", 25)])
+    router = rsa_over(tmp_path, db_path, _holdings_spec("FakeA", {"AREBD": 1.0}))
+
+    sweep = asyncio.run(router.run_sweep(trade_id))
+    [classification] = sweep["classifications"]
+    assert classification["symbol"] == "AREBD"
+    assert classification["resolved_status"] == "share_arrived"
+
+    out = asyncio.run(router.sell_arrived(trade_id, price=1.0))
+    assert out["ok"] is False
+    assert out["proposals"] == []
+    assert out["not_proposed"] == [
+        {
+            "broker": "FakeA",
+            "account_id": "acc1",
+            "symbol": "AREBD",
+            "observed_qty": 1.0,
+            "reason": "held_under_temporary_symbol",
+        }
+    ]
+
+
+def test_sell_arrived_keeps_its_shape_when_every_arrival_is_under_the_ticker(
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
+):
+    _, trade_id, router = rsa_db_and_router
+    out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
+    assert "not_proposed" not in out
+    assert all("ticker" not in p for p in out["proposals"])
+
+
+def test_run_sweep_reports_a_broker_without_a_session_as_skipped(tmp_path: Path):
+    """No session is not "processing": nothing was read, so nothing is
+    recorded and the summary counts it as skipped."""
+    db_path = tmp_path / "s.sqlite3"
+    trade_id, _ = seed_trade(db_path, "AREB", "1:25", [("FakeA", "acc1", 25)])
+
+    async def no_session(ticker=None):
+        return None
+
+    spec = fake_broker(
+        "FakeA", trade_fn=_holdings_spec("FakeA", {}).trade_fn, holdings_fn=no_session
+    )
+    out = asyncio.run(rsa_over(tmp_path, db_path, spec).run_sweep(trade_id, dry_run=False))
+
+    [classification] = out["classifications"]
+    assert classification["resolved_status"] == "skipped"
+    assert classification["observed_qty"] is None
+    assert out["summary"]["skipped"] == 1
+    assert out["persisted_position_ids"] == []
+
+
+def test_sell_arrived_proposal_executes_end_to_end(
+    rsa_db_and_router: tuple[Path, int, ExecutionEngine]
+):
+    """sell_arrived → execute_order full round-trip with broker SDK invoked."""
+    _, trade_id, router = rsa_db_and_router
+    out = asyncio.run(router.sell_arrived(trade_id, price=10.0))
+    assert out["ok"]
+    proposal = out["proposals"][0]
+    assert proposal["ok"]
+    result = asyncio.run(
+        router.engine.execute_order(proposal_id=proposal["proposal_id"], dry_run=False)
+    ).as_dict()
+    assert result["success_count"] == 2
+    assert result["failure_count"] == 0

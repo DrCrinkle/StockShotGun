@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+
+from rsa_domain import db
+from rsa_domain.model import SweepStatus
+
+
+@dataclass(frozen=True)
+class LedgerPosition:
+    """One account's holding in a trade, with its latest sweep observation
+    (all None until the position is first swept)."""
+
+    id: int
+    trade_id: int
+    broker: str
+    account_id: str  # blind (accounts.is_blind) when the broker fans out internally
+    pre_split_qty: int
+    created_at: str
+    status: str | None
+    observed_qty: float | None
+    expected_post_qty: int | None
+    first_checked: str | None
+    last_checked: str | None
+    sold_at: str | None
+
+    @property
+    def is_sold(self) -> bool:
+        return self.sold_at is not None
+
+
+@dataclass(frozen=True)
+class LedgerTrade:
+    """An RSA play: one ticker bought ahead of one split, and every position
+    holding it. The one reading of `rsa_trades` + `rsa_positions` rows."""
+
+    id: int
+    ticker: str
+    split_ratio: str
+    expected_split_date: str | None  # ISO
+    signal_id: int | None
+    notes: str | None
+    created_at: str
+    positions: tuple[LedgerPosition, ...]
+
+    @property
+    def is_open(self) -> bool:
+        """Some position is not sold yet."""
+        return not all(p.is_sold for p in self.positions)
+
+
+class RsaStore:
+    def __init__(self, db_path: str) -> None:
+        self.conn = db.open_ledger(db_path)
+
+    def prior_execution(self, keys: set[tuple[str, str, str]]) -> int | None:
+        for key in keys:
+            row = self.conn.execute(
+                'SELECT trade_id FROM rsa_execution_legs WHERE broker=? AND account_id=? AND execution_key=?',
+                key,
+            ).fetchone()
+            if row:
+                return int(row['trade_id'])
+        return None
+
+    def replay_candidates(self, ticker: str, *, legacy_only: bool) -> list[LedgerTrade]:
+        rows = self.conn.execute(
+            'SELECT id, ticker, split_ratio, expected_split_date, signal_id, notes, created_at '
+            'FROM rsa_trades t WHERE ticker=? AND (?=0 OR NOT EXISTS '
+            '(SELECT 1 FROM rsa_execution_legs l WHERE l.trade_id=t.id)) ORDER BY id DESC',
+            (ticker, int(legacy_only)),
+        )
+        return [self._trade(row) for row in rows]
+
+    def record_trade(
+        self,
+        ticker: str,
+        split_ratio: str,
+        positions: list[tuple[str, str, int]],
+        expected_split_date: str | None = None,
+        signal_id: int | None = None,
+        now: datetime | None = None,
+        *,
+        execution_keys: set[tuple[str, str, str]] | None = None,
+    ) -> int:
+        """A trade and its `(broker, account_id, pre_split_qty)` positions,
+        written together or not at all."""
+        with self.conn:
+            trade_id = self._insert_trade(ticker, split_ratio, expected_split_date, signal_id, now)
+            for broker, account_id, pre_split_qty in positions:
+                self._insert_position(trade_id, broker, account_id, pre_split_qty, now)
+            if execution_keys:
+                self.conn.executemany(
+                    'INSERT INTO rsa_execution_legs(broker, account_id, execution_key, trade_id) VALUES (?,?,?,?)',
+                    [(*key, trade_id) for key in execution_keys],
+                )
+        return trade_id
+
+    def _insert_trade(
+        self,
+        ticker: str,
+        split_ratio: str,
+        expected_split_date: str | None,
+        signal_id: int | None,
+        now: datetime | None,
+    ) -> int:
+        created_at = (now or datetime.now()).isoformat()
+        cursor = self.conn.execute(
+            """
+            INSERT INTO rsa_trades(ticker, split_ratio, expected_split_date, signal_id, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (ticker, split_ratio, expected_split_date, signal_id, created_at),
+        )
+        trade_id = cursor.lastrowid
+        assert trade_id is not None
+        return trade_id
+
+    def _insert_position(
+        self,
+        trade_id: int,
+        broker: str,
+        account_id: str | None,
+        pre_split_qty: int,
+        now: datetime | None,
+    ) -> None:
+        created_at = (now or datetime.now()).isoformat()
+        self.conn.execute(
+            """
+            INSERT INTO rsa_positions(trade_id, broker, account_id, pre_split_qty, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (trade_id, broker, account_id or "", pre_split_qty, created_at),
+        )
+
+    def may_observe(self, position_id: int, observed_at: str) -> bool:
+        row = self.conn.execute(
+            'SELECT s.last_checked, COALESCE(s.sold_at, sale.sold_at) AS sold_at '
+            'FROM rsa_positions p LEFT JOIN sweep_state s ON s.position_id=p.id '
+            'LEFT JOIN rsa_position_sales sale ON sale.position_id=p.id WHERE p.id=?', (position_id,)
+        ).fetchone()
+        if row is None or row['sold_at'] is not None:
+            return False
+        previous = row['last_checked']
+        return previous is None or (
+            datetime.fromisoformat(previous).timestamp() <= datetime.fromisoformat(observed_at).timestamp()
+        )
+
+    def record_sweep(
+        self,
+        position_id: int,
+        status: SweepStatus,
+        observed_qty: float | None,
+        expected_post_qty: int | None,
+        observed_at: str,
+        details: str | None = None,
+    ) -> bool:
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            if not self.may_observe(position_id, observed_at):
+                return False
+            self.conn.execute(
+                """
+                INSERT INTO sweep_state(
+                    position_id, status, observed_qty, expected_post_qty,
+                    first_checked, last_checked
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(position_id) DO UPDATE SET
+                    status = excluded.status,
+                    observed_qty = excluded.observed_qty,
+                    expected_post_qty = excluded.expected_post_qty,
+                    last_checked = excluded.last_checked
+                """,
+                (
+                    position_id,
+                    status,
+                    observed_qty,
+                    expected_post_qty,
+                    observed_at,
+                    observed_at,
+                ),
+            )
+            self.conn.execute(
+                """
+                INSERT INTO sweep_history(
+                    position_id, observed_at, status, observed_qty, expected_post_qty, details
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (position_id, observed_at, status, observed_qty, expected_post_qty, details),
+            )
+
+        return True
+
+    def mark_sold(self, position_id: int, sold_at: str) -> None:
+        with self.conn:
+            updated = self.conn.execute(
+                'UPDATE sweep_state SET sold_at = COALESCE(sold_at, ?) WHERE position_id = ?',
+                (sold_at, position_id),
+            )
+            if not updated.rowcount:
+                self.conn.execute(
+                    'INSERT INTO rsa_position_sales(position_id, sold_at) VALUES (?,?) '
+                    'ON CONFLICT(position_id) DO NOTHING', (position_id, sold_at)
+                )
+
+    def get_trade(self, trade_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT id, ticker, split_ratio, expected_split_date, signal_id, notes, created_at "
+            "FROM rsa_trades WHERE id = ?",
+            (trade_id,),
+        ).fetchone()
+
+    def list_trades(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT id, ticker, split_ratio, expected_split_date, signal_id, notes, created_at "
+            "FROM rsa_trades ORDER BY id DESC"
+        ).fetchall()
+
+    def list_positions(self, trade_id: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            """
+            SELECT
+                p.id, p.trade_id, p.broker, p.account_id, p.pre_split_qty, p.created_at,
+                s.status, s.observed_qty, s.expected_post_qty,
+                s.first_checked, s.last_checked, COALESCE(s.sold_at, sale.sold_at) AS sold_at
+            FROM rsa_positions p
+            LEFT JOIN sweep_state s ON s.position_id = p.id
+            LEFT JOIN rsa_position_sales sale ON sale.position_id = p.id
+            WHERE p.trade_id = ?
+            ORDER BY p.id
+            """,
+            (trade_id,),
+        ).fetchall()
+
+    def load_trade(self, trade_id: int) -> LedgerTrade | None:
+        row = self.get_trade(trade_id)
+        return None if row is None else self._trade(row)
+
+    def load_trades(self) -> list[LedgerTrade]:
+        """Every trade, newest first."""
+        return [self._trade(row) for row in self.list_trades()]
+
+    def _trade(self, row: sqlite3.Row) -> LedgerTrade:
+        # One positions query per trade: fine at RSA scale (a handful open).
+        positions = tuple(
+            LedgerPosition(**{key: p[key] for key in p.keys()})
+            for p in self.list_positions(row["id"])
+        )
+        return LedgerTrade(**{key: row[key] for key in row.keys()}, positions=positions)
+
+    def close(self) -> None:
+        self.conn.close()

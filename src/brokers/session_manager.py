@@ -1,91 +1,119 @@
-"""Session manager for broker authentication and session handling.
+"""One login per broker per process, and the three outcomes of trying.
 
-Free-threaded Python 3.14 Compatibility:
-- All shared state is protected by threading.Lock for thread-safety
-- Asyncio primitives remain for async coordination
+A broker's session getter returns its payload, returns ``None`` when the
+broker is not configured, or raises when the login itself failed. The manager
+keeps those apart:
+
+* no credentials (or a getter returning ``None``) -> ``get_session`` returns
+  ``None`` and the broker is skipped; cached for the life of the process.
+* login failed -> ``get_session`` raises ``BrokerLoginFailed``. The failure is
+  remembered for ``LOGIN_RETRY_AFTER_S`` so the legs queued behind it do not
+  each log in again (Robinhood sends a new device push per attempt); after
+  that the next call tries again.
+* ok -> the payload, cached for the life of the process.
+
+Shared state is guarded by a ``threading.Lock`` (free-threaded Python 3.14);
+a per-broker ``asyncio.Lock`` serialises the login itself.
 """
 
-import os
 import asyncio
 import logging
 import threading
-from .base import BrokerConfig
+import time
+from typing import Any, Callable
+
+import interaction
 from brokers import registry
-from cli_runtime import CliRuntimeError, ExitCode  # type: ignore[import-untyped]
+from brokers.errors import BrokerLoginFailed
 
 logger = logging.getLogger(__name__)
 
+LOGIN_RETRY_AFTER_S = 60.0
+
 
 class BrokerSessionManager:
-    """Manages authentication sessions for all brokers to avoid repeated logins."""
-
-    SELF_LOCKING_BROKERS = frozenset({"Robinhood"})
-
-    # Broker identity + the per-broker `get_<x>_session` getter now live in
-    # `brokers.registry` (ADR 0004). Session getters are resolved lazily, so
-    # this manager no longer imports all broker modules at load time — a single
-    # broker's session can be initialized without importing the other twelve.
-
-    def __init__(self):
-        self.sessions = {}
-        self._initialized = set()
-        self._env_cache = {}  # Cache environment variables
-        self._session_locks = {}  # Prevent concurrent session creation for same broker
-        self._lock = threading.Lock()  # Thread-safe access to shared state
-
-    def _get_env(self, key: str, default: str | None = None) -> str:
-        """Get environment variable with caching."""
-        with self._lock:
-            if key not in self._env_cache:
-                self._env_cache[key] = os.getenv(key, default)
-            return self._env_cache[key]
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        # session_key -> payload, None for a broker that is not configured.
+        self.sessions: dict[str, Any] = {}
+        # session_key -> (when it failed, the cause).
+        self._failures: dict[str, tuple[float, BaseException]] = {}
+        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._lock = threading.Lock()
+        self._clock = clock
 
     def _get_session_lock(self, broker_name: str) -> asyncio.Lock:
-        """Get or create a lock for a specific broker to prevent concurrent initialization."""
         with self._lock:
             if broker_name not in self._session_locks:
                 self._session_locks[broker_name] = asyncio.Lock()
             return self._session_locks[broker_name]
 
-    async def get_session(self, broker_name: str):
-        """
-        Universal session getter for any broker.
+    def peek(self, broker_name: str) -> Any:
+        """The broker's session if one is already established, else ``None``.
+        Never logs in."""
+        spec = registry.get(broker_name)
+        if spec is None:
+            return None
+        with self._lock:
+            return self.sessions.get(spec.session_key)
 
-        Args:
-            broker_name: Display name of the broker (e.g., "Robinhood", "TastyTrade")
+    def _settled(self, broker_name: str, key: str) -> tuple[bool, Any]:
+        """``(True, payload)`` when the outcome is already known; raises the
+        remembered login failure while it is still fresh."""
+        with self._lock:
+            if key in self.sessions:
+                return True, self.sessions[key]
+            failure = self._failures.get(key)
+        if failure is not None and self._clock() - failure[0] < LOGIN_RETRY_AFTER_S:
+            raise BrokerLoginFailed(broker_name, failure[1])
+        return False, None
 
-        Returns:
-            Session object for the broker, or None if broker not found
+    async def get_session(self, broker_name: str) -> Any:
+        """The broker's session payload, ``None`` when it is not configured.
+
+        Raises ``BrokerLoginFailed`` when the broker has credentials but the
+        login failed, and ``InteractionRequired`` (never cached) when the login
+        needs a human the process cannot reach.
         """
-        if registry.get(broker_name) is None:
+        spec = registry.get(broker_name)
+        if spec is None:
             logger.warning("Unknown broker requested", extra={"broker": broker_name})
             print(f"⚠️  Unknown broker: {broker_name}")
             return None
-
-        # Resolve the broker's session getter lazily from the registry. This is
-        # where the broker module gets imported (on first use), not at manager
-        # import time.
-        try:
-            session_getter = registry.resolve_session_getter(broker_name)
-        except (KeyError, AttributeError, ImportError) as e:
-            logger.error(
-                "Session getter not found",
-                extra={"broker": broker_name},
-                exc_info=e,
-            )
-            print(f"⚠️  Session getter not found for {broker_name}")
-            return None
-
-        # Most broker getters mutate shared state without taking the session lock.
-        # Centralize that locking here to prevent duplicate initialization flows.
-        if broker_name in self.SELF_LOCKING_BROKERS:
-            return await session_getter(self)
+        key = spec.session_key
+        settled, payload = self._settled(broker_name, key)
+        if settled:
+            return payload
 
         async with self._get_session_lock(broker_name):
-            return await session_getter(self)
+            settled, payload = self._settled(broker_name, key)
+            if settled:
+                return payload
+            if spec.missing_credentials():
+                payload = None
+            else:
+                login = registry.resolve_session_getter(broker_name)
+                try:
+                    payload = await login()
+                except interaction.InteractionRequired:
+                    raise
+                except Exception as exc:
+                    with self._lock:
+                        self._failures[key] = (self._clock(), exc)
+                    failure = BrokerLoginFailed(broker_name, exc)
+                    print(f"✗ {failure}")
+                    raise failure from exc
+            with self._lock:
+                self.sessions[key] = payload
+                self._failures.pop(key, None)
+            return payload
 
     async def initialize_selected_sessions(self, broker_names):
-        """Initialize sessions only for the specified brokers."""
+        """Log in to every named broker concurrently.
+
+        A failed login is reported and leaves that broker without a session
+        (its calls raise ``BrokerLoginFailed``); only ``InteractionRequired``
+        aborts, because an unattended process cannot answer it for any broker.
+        """
         if not broker_names:
             print("No brokers selected for initialization")
             return
@@ -94,36 +122,29 @@ class BrokerSessionManager:
             f"🔐 Initializing sessions for selected brokers: {', '.join(broker_names)}"
         )
 
-        # Initialize only selected brokers using dynamic session getter
-        tasks = []
+        known = []
         for broker_name in broker_names:
             if registry.get(broker_name) is not None:
-                tasks.append(self.get_session(broker_name))
+                known.append(broker_name)
             else:
                 print(f"⚠️  Unknown broker: {broker_name}")
 
-        if tasks:
-            init_results = await asyncio.gather(*tasks, return_exceptions=True)
-            for result in init_results:
-                if (
-                    isinstance(result, CliRuntimeError)
-                    and result.exit_code == ExitCode.NON_INTERACTIVE_INPUT_REQUIRED
-                ):
-                    raise result
+        results = await asyncio.gather(
+            *(self.get_session(name) for name in known), return_exceptions=True
+        )
+        for broker_name, result in zip(known, results):
+            if isinstance(result, interaction.InteractionRequired):
+                raise result
+            if isinstance(result, BaseException) and not isinstance(
+                result, BrokerLoginFailed
+            ):
+                # get_session already printed a login failure; anything else
+                # (a broken getter binding) has not been reported yet.
+                print(f"✗ {broker_name} session could not be initialized: {result}")
 
-        # Report which sessions are now active
-        active_sessions = []
-        for broker_name in broker_names:
-            session_key = BrokerConfig.get_session_key(broker_name)
-            with self._lock:
-                has_session = (
-                    session_key
-                    and session_key in self.sessions
-                    and self.sessions[session_key] is not None
-                )
-            if has_session:
-                active_sessions.append(broker_name)
-
+        active_sessions = [
+            name for name in broker_names if self.peek(name) is not None
+        ]
         if active_sessions:
             print(
                 f"✅ Selected broker sessions initialized: {', '.join(active_sessions)}"
@@ -131,35 +152,14 @@ class BrokerSessionManager:
         else:
             print("⚠️  No broker sessions were successfully initialized")
 
-    async def initialize_all_sessions(self):
-        """Initialize all broker sessions concurrently."""
-        print("🔐 Initializing broker sessions...")
-
-        # Initialize all known brokers, resolved from the registry
-        all_broker_names = list(registry.all_names())
-        tasks = [self.get_session(broker_name) for broker_name in all_broker_names]
-
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-        with self._lock:
-            active_sessions = [
-                name for name, session in self.sessions.items() if session is not None
-            ]
-        print(
-            f"✅ Session initialization complete. Active sessions: {', '.join(active_sessions)}"
-        )
-
     def cleanup(self):
-        """Clean up broker sessions (safe to call multiple times)."""
-        # Clear session references - http_client stays open for reuse
+        """Forget every session and login failure (safe to call repeatedly)."""
         with self._lock:
             self.sessions.clear()
-            self._initialized.clear()
+            self._failures.clear()
 
     async def shutdown(self):
-        """Shutdown browser clients and close HTTP client (call only on application exit)."""
-        # Close any browser-based broker clients
+        """Close browser clients and the shared HTTP client (application exit only)."""
         with self._lock:
             session_items = list(self.sessions.items())
 
@@ -186,9 +186,7 @@ class BrokerSessionManager:
             logger.warning("Error closing shared HTTP client", exc_info=e)
             print(f"Warning: Error closing HTTP client: {e}")
 
-        # Also clear sessions
         self.cleanup()
 
 
-# Global session manager instance
 session_manager = BrokerSessionManager()

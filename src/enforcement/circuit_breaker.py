@@ -1,34 +1,11 @@
 from __future__ import annotations
 
-import os
 import threading
 import time
 from dataclasses import dataclass
 
+from enforcement import safety_settings
 from enforcement.errors import CircuitOpen
-
-DEFAULT_CONSECUTIVE_ERROR_THRESHOLD = 3
-DEFAULT_COOLDOWN_SECONDS = 600.0
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
 
 
 @dataclass
@@ -36,13 +13,14 @@ class _BrokerState:
     consecutive_errors: int = 0
     opened_at: float | None = None
     last_reason: str | None = None
+    last_error_ts: float | None = None
 
 
 class CircuitBreaker:
     """Per-broker consecutive-error counter with cooldown.
 
-    State is in-process. Each per-broker MCP owns its own instance; the
-    router never sees the underlying state. Globally an additional session
+    State is in-process and shared by every leg the engine dispatches; a
+    per-broker MCP process run on its own owns its own instance. A session
     drawdown gate (ISC-43) is enforced elsewhere — this class only handles
     per-broker error streaks.
     """
@@ -52,11 +30,13 @@ class CircuitBreaker:
         threshold: int | None = None,
         cooldown_seconds: float | None = None,
     ):
-        self.threshold = threshold or _env_int(
-            "SSG_CIRCUIT_THRESHOLD", DEFAULT_CONSECUTIVE_ERROR_THRESHOLD
+        self.threshold = (
+            threshold if threshold is not None else safety_settings.circuit_threshold()
         )
-        self.cooldown = cooldown_seconds or _env_float(
-            "SSG_CIRCUIT_COOLDOWN_S", DEFAULT_COOLDOWN_SECONDS
+        self.cooldown = (
+            cooldown_seconds
+            if cooldown_seconds is not None
+            else safety_settings.circuit_cooldown_seconds()
         )
         self._lock = threading.Lock()
         self._states: dict[str, _BrokerState] = {}
@@ -87,6 +67,13 @@ class CircuitBreaker:
             s.consecutive_errors = 0
             s.last_reason = None
 
+    def is_open(self, broker: str) -> bool:
+        """Whether the broker's breaker has tripped (cooldown not considered:
+        `check` is what lets a probe through once it has elapsed)."""
+        with self._lock:
+            state = self._states.get(broker)
+            return state is not None and state.opened_at is not None
+
     def record_success(self, broker: str) -> None:
         with self._lock:
             s = self._state(broker)
@@ -98,11 +85,22 @@ class CircuitBreaker:
         with self._lock:
             s = self._state(broker)
             s.consecutive_errors += 1
+            s.last_error_ts = time.time()
             s.last_reason = reason
             if s.consecutive_errors >= self.threshold and s.opened_at is None:
                 s.opened_at = time.time()
 
+    def history(self, broker: str) -> dict[str, int | float | None]:
+        with self._lock:
+            state = self._state(broker)
+            return {'consecutive_errors': state.consecutive_errors, 'last_error_ts': state.last_error_ts}
+
+    def reset_all(self) -> None:
+        with self._lock:
+            self._states.clear()
+
     def force_reset(self, broker: str) -> None:
-        """Operator-only reset. CLI command surfaces this; agents must not."""
+        """Operator-only reset (ISA ISC-43); agents must not call it. No
+        command exposes it yet."""
         with self._lock:
             self._states.pop(broker, None)

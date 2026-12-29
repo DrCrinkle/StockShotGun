@@ -52,9 +52,9 @@ class LegProposal:
 
     Each leg carries its own single-use token, bound to a single-target intent.
     A broker MCP (in-process or subprocess) validates THIS token against its
-    own single-target intent at execute time — no router-validated escape hatch
-    needed. Single-use is enforced per-leg, so a token replay against any
-    individual broker is rejected regardless of what happened at sibling legs.
+    own single-target intent at execute time. Single-use is enforced per-leg,
+    so a token replay against any individual broker is rejected regardless of
+    what happened at sibling legs.
     """
 
     token: str
@@ -99,20 +99,18 @@ class Proposal:
 
 @dataclass
 class GateDecision:
-    """Result of `gate_order()`. allowed=False means the broker call MUST NOT
-    happen; rejections always include a reason and a human-readable message."""
+    """What the gate allowed: from `propose_order`, the accounts it dropped
+    from the fan-out; from `gate_execute_leg`, the leg's idempotency key. A
+    refusal is never a decision: the gate raises `GateError`."""
 
-    allowed: bool
-    reason: str | None = None
-    message: str | None = None
     idempotency_key: str | None = None
     skipped_brokers: list[tuple[str, str, str]] = field(default_factory=list)
     """List of (broker, account_id, reason) skipped from a fan-out without halting the rest."""
 
 
 class AccountStatusProvider(Protocol):
-    """Callback interface broker MCPs implement. Enforcement does not call
-    brokers directly; it asks the provider for the fields it needs to gate."""
+    """The account facts the gate needs. Enforcement does not call brokers; the
+    engine reads the facts first and passes them in (`AccountSnapshot`)."""
 
     def get_settled_cash(self, broker: str, account_id: str) -> float: ...
 

@@ -14,12 +14,9 @@ dependencies = [
     "schwab-py==1.5.1",
     "robin-stocks==3.4.0",
     "bbae-invest-api==0.1.5",
-    "dspac-invest-api==0.1.4",
-    "zendriver==0.15.2",
+    "zendriver==0.16.0",
     "selectolax>=0.4.7",
-    "chardet<6",
-    "curl-cffi==0.14.0",
-    "webull @ git+https://github.com/ImNotOssy/webull.git@67c195415ee34941314901e1461eca9790c45739",
+    "curl-cffi==0.16.2",
     "mcp>=1.27.1",
 ]
 
@@ -34,3 +31,8 @@ dev = [
 
 [project.scripts]
 stockshotgun = "main:main"
+
+[tool.pytest.ini_options]
+# `src` is the import root (src layout).
+pythonpath = ["src"]
+testpaths = ["tests"]

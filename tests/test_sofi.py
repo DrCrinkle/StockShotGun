@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from brokers.sofi import _sofi_order_succeeded  # noqa: E402
+from brokers.sofi import _sofi_order_succeeded
 
 
 class SofiOrderSucceededTest(unittest.TestCase):
@@ -36,5 +32,3 @@ class SofiOrderSucceededTest(unittest.TestCase):
         self.assertFalse(_sofi_order_succeeded("error string"))
 
 
-if __name__ == "__main__":
-    unittest.main()
