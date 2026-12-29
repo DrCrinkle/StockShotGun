@@ -95,9 +95,14 @@ def test_live_snapshot_filters_ineligible_accounts_and_reconciles(tmp_path, monk
             self.account_number, self.cash, self.count, self.shares = name, cash, count, shares
 
         async def get_balances(self, session):
-            return SimpleNamespace(account_number=self.account_number, cash_balance=self.cash,
-                                   cash_available_to_withdraw=self.cash, available_trading_funds=self.cash,
-                                   pending_cash=0)
+            from tastytrade.account import AccountBalance
+            # Exercise the pinned SDK's wire aliases with independent funding limits.
+            wire = {field.alias: '0' for field in AccountBalance.model_fields.values() if field.is_required()}
+            wire.update({'account-number': self.account_number, 'cash-balance': str(self.cash),
+                         'cash-available-to-withdraw': '14' if self.account_number == 'withdraw' else '500',
+                         'available-trading-funds': '14' if self.account_number == 'trading' else '500',
+                         'snapshot-date': '2026-12-29', 'updated-at': '2026-12-29T12:00:00Z'})
+            return AccountBalance.model_validate(wire)
 
         async def get_trading_status(self, session):
             return SimpleNamespace(account_number=self.account_number, day_trade_count=self.count,
@@ -107,7 +112,8 @@ def test_live_snapshot_filters_ineligible_accounts_and_reconciles(tmp_path, monk
             return [SimpleNamespace(symbol='XYZ', quantity=self.shares, quantity_direction='Long',
                                     average_open_price=1, close_price=1)]
 
-    accounts = [Account('eligible', 16, 1, 2), Account('short', 14, 0, 0),
+    accounts = [Account('eligible', 16, 1, 2), Account('short', '14.9999999999999999', 0, 0),
+                Account('withdraw', 500, 0, 0), Account('trading', 500, 0, 0),
                 Account('limit', 500, 4, 0), Account('missing', 100, None, 0)]
     async def fetch(session, account_number=None):
         if account_number is None:
@@ -129,7 +135,9 @@ def test_live_snapshot_filters_ineligible_accounts_and_reconciles(tmp_path, monk
     assert result['leg_count'] == 1 and result['estimated_usd'] == 15
     skipped = {r['account_id']: r['reason'].split(':')[0] for r in result['skipped_brokers']}
     assert skipped == {'short': 'insufficient_settled_cash', 'limit': 'pdt_limit_reached',
+                       'withdraw': 'insufficient_settled_cash', 'trading': 'insufficient_settled_cash',
                        'missing': 'pdt_status_unavailable'}
+    engine.withdraw_proposal(result['proposal_id'])  # Isolate the holdings check from the first reservation.
     accounts[0].shares = 3
     with pytest.raises(GateError, match='diverge'):
         _propose(engine, brokers=['TastyTrade'])

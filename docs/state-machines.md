@@ -164,7 +164,9 @@ Adapter examples with distinct terminal semantics: `webull.ensure_token` disting
 | Trade loop / active | Further attempts or priced sell groups | Refuse after 30 attempts or 720 hours. Reserve group notionals in cents against the original daily-cap amount for the entire loop. A lower current cap tightens the limit. |
 | Trade loop / stopped | Interactive local review with reason | Persist a review and start a new generation. Prior-generation observations cannot reserve its funds. |
 
-Live buy support is limited to the implemented TastyTrade cash-account observations. The available-cash floor is the minimum of cash balance, withdrawal availability and available trading funds when pending cash is zero. It is not a direct settled-cash field. Limits govern admitted notional, not commissions or guaranteed execution price. The audit accepts immediate TastyTrade fills and manual confirmed reports; there is no ongoing broker-side fill feed. A delayed fill or change in equity cannot trigger a check until reported.
+Live orders require named dispatch and fill lookup (currently TastyTrade only). For cash accounts with zero pending cash, the broker's settled `cash-balance` is further capped by withdrawal availability and available trading funds. A working buy reserves its full limit until terminal evidence is recorded. Limits govern admitted notional, not commissions or guaranteed execution price.
+
+Before another live plan or on `sync-fills`, replay tracked executions without `fill_complete`. Read their exact order IDs outside the writer lock. Verify account, order and leg terms, then append unseen fills under the lock. Only complete terminal evidence can close tracking. Lookup failures leave work pending and block planning. No background service polls while the app is idle. Never match an old receipt without a broker ID by price, time or ticker.
 
 ## Verification and maintenance
 

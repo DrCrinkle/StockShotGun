@@ -23,9 +23,10 @@ Subcommands:
                                         — propose + dry-execute in one call. Never
                                           fires live.
   audit-verify                          — walk the tamper-evident audit log
+  sync-fills                            — reconcile tracked orders without placement
 
 Live order placement requires the two-step flow:
-  $ python -m agentic.cli propose buy 10 TSLA --brokers Fennel,Tradier --price 5.0 --live
+  $ python -m agentic.cli propose buy 10 TSLA --brokers TastyTrade --price 5.0 --live
   Proposed: <proposal_id>  estimated_usd=100.00  expires=...
   $ python -m agentic.cli execute <proposal_id> --live
 
@@ -107,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list-brokers", help="show per-broker health + capability flags")
     sub.add_parser("audit-verify", help="walk the audit log hash chain; report integrity")
+    sub.add_parser('sync-fills', help='read pending broker orders and append confirmed fills, never place orders')
     for command in ('reset-halt', 'reset-loop'):
         reset = sub.add_parser(command, help='operator review in an interactive terminal only')
         reset.add_argument('--reason', required=True)
@@ -263,6 +265,10 @@ async def _cmd_dry_run(engine: ExecutionEngine, args: argparse.Namespace) -> Res
     )
 
 
+async def _cmd_sync_fills(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
+    return 0, await engine.sync_fills()
+
+
 async def _cmd_audit_verify(engine: ExecutionEngine, args: argparse.Namespace) -> Result:
     ok, lines, msg = engine.core.audit.verify()
     payload = {
@@ -300,6 +306,7 @@ HANDLERS: dict[str, Callable[[ExecutionEngine, argparse.Namespace], Awaitable[Re
     'reset-halt': _operator_action,
     'reset-loop': _operator_action,
     'record-fill': _operator_action,
+    'sync-fills': _cmd_sync_fills,
     "list-brokers": _cmd_list_brokers,
     "holdings": _cmd_holdings,
     "propose": _cmd_propose,

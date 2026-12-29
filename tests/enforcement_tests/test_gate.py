@@ -84,6 +84,43 @@ def test_concurrent_plans_cannot_reserve_the_same_cash_twice(tmp_path):
     second.propose_order(different, provider, ref_price=7.5)
 
 
+def test_missing_fill_identity_does_not_release_cash_on_halt_reset(core):
+    from enforcement import GateError
+    intent = _buy_intent(dry_run=False)
+    target = intent.targets[0]
+    provider = FakeProvider(settled=60)
+    plan, _ = core.propose_order(intent, provider, ref_price=5)
+    token = plan.legs[0].token
+    decision, _ = core.gate_execute_leg(token, intent, target)
+    core.record_leg_outcome(token=token, intent=intent, leg=target, result='ok',
+                            idempotency_key_value=decision.idempotency_key, missing_fill_details=True)
+    core.reset_halt('reviewed missing identity')
+    with pytest.raises(GateError, match='insufficient_settled_cash'):
+        core.propose_order(intent, provider, ref_price=5)
+
+
+def test_working_buy_reserves_cash_for_its_account_until_terminal_fill(tmp_path):
+    provider = FakeProvider(settled=100)
+    intent = _buy_intent(price=7.5, dry_run=False)
+    a = intent.targets[0]
+    b = BrokerAccount(a.broker, 'acc2')
+    core = make_core(tmp_path)
+    plan, _ = core.propose_order(intent, provider, ref_price=7.5)
+    token = plan.legs[0].token
+    decision, _ = core.gate_execute_leg(token, intent, a)
+    key = decision.idempotency_key or ''
+    core.record_leg_outcome(token=token, intent=intent, leg=a, idempotency_key_value=key,
+                            result='ok', broker_order_id=42, usd_amount=75)
+    core.record_order_fills(key, a, (('part', 2, 7.50),), terminal=False)
+    restarted = make_core(tmp_path)
+    next_plan, result = restarted.propose_order(replace(intent, ticker='OTHER', targets=(a, b)),
+                                               provider, ref_price=7.5)
+    assert [leg.account_id for leg in next_plan.legs] == ['acc2']
+    assert result.skipped_brokers == [(a.broker, a.account_id, 'insufficient_settled_cash:outstanding buys')]
+    restarted.record_order_fills(key, a, (('part', 2, 7.50), ('rest', 8, 7.50)), terminal=True)
+    restarted.propose_order(replace(intent, ticker='OTHER'), provider, ref_price=7.5)
+
+
 def test_ttl_configuration_and_invalid_settings(tmp_path, monkeypatch):
     monkeypatch.setenv('SSG_STATE_DIR', str(tmp_path))
     monkeypatch.setenv('SSG_PROPOSAL_TTL_S', '17')

@@ -75,6 +75,19 @@ class AuditLog:
                 if line.strip():
                     yield json.loads(line)
 
+    def pending_orders(self) -> dict[str, dict[str, Any]]:
+        """Replay tracked placements under serialized(); old boolean receipts have no lookup key."""
+        pending: dict[str, dict[str, Any]] = {}
+        for event in self.records():
+            if event['dry_run']:
+                continue
+            extra = event['extra']
+            if event['kind'] == 'execute' and event['result'] == 'ok' and extra.get('broker_order_id'):
+                pending[extra['idempotency_key']] = event
+            elif event['kind'] == 'fill_complete':
+                pending.pop(extra['idempotency_key'], None)
+        return pending
+
     def risk_state(self) -> tuple[str | None, dict[str, int]]:
         """Shared restart-safe state from the existing audit trail. Call under serialized()."""
         halt = None
@@ -157,14 +170,31 @@ class AuditLog:
         """Outstanding offers and unconfirmed buys are absent from a settled balance."""
         if not pending:
             return 0.0
+        tracked: dict[str, str] = {}
         for event in self.records():
-            if event.get('kind') != 'execute' or event.get('dry_run'):
+            if event.get('dry_run'):
                 continue
-            if (observed_since is not None and event['result'] == 'ok' and event.get('token') in pending
+            if event['kind'] == 'fill_complete':
+                token = tracked.pop(event['extra']['idempotency_key'], None)
+            elif event['kind'] == 'execute':
+                token = event.get('token')
+                if event['result'] == 'ok' and token:
+                    # A halt reset is not proof an unidentifiable order stopped working.
+                    if event['extra'].get('broker_order_id'):
+                        tracked[event['extra']['idempotency_key']] = token
+                        continue
+                    if event['extra'].get('halt') == 'missing_fill_details':
+                        continue
+                if event['result'] != 'ok' and event.get('reason') not in _NOT_SENT_REASONS:
+                    continue
+            else:
+                continue
+            if not token or token not in pending:
+                continue
+            if (observed_since is not None and event.get('reason') not in _NOT_SENT_REASONS
                     and datetime.fromisoformat(event['ts']).timestamp() >= observed_since):
                 raise GateError('Account snapshot is stale after another placement; refresh before proposing')
-            if event['result'] == 'ok' or event.get('reason') in _NOT_SENT_REASONS:
-                pending.pop(str(event.get('token')), None)
+            pending.pop(token)
         return sum(pending.values())
 
     def sum_executed_usd_today(self, pending: dict[str, float] | None = None) -> float:

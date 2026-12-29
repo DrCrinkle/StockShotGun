@@ -15,6 +15,9 @@ class ConfirmedFills:
     """Broker evidence returned with placement. Each tuple is ID, shares, price."""
 
     fills: tuple[tuple[str, float, float], ...]
+    order_id: int | None = None
+    terminal: bool = False
+    incomplete: bool = False
 
 
 BLIND_ACCOUNT_ID = "primary"

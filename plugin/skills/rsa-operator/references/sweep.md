@@ -92,8 +92,9 @@ arrived positions the tool would not sell, and none of them is retried or worked
   named to sell from.
 
 Report each with its reason and leave the decision to the operator. Live proposals
-require a named account (Robinhood, Fennel or TastyTrade). Blind destinations are
-excluded even when holdings happen to match. `loop_limit` requires operator review.
+require both a named account and fill lookup (currently TastyTrade only).
+Robinhood and Fennel can target accounts but cannot yet reconcile fills automatically.
+Blind destinations are excluded even when holdings happen to match. `loop_limit` requires operator review.
 
 A leg that does reach `execute_order` addressed to a real account on an account-blind
 broker still fails with `reason="account_scoped_dispatch_unsupported"`; `sell_arrived`

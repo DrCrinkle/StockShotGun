@@ -107,6 +107,7 @@ class BrokerSpec:
     supports_pre_market: bool | None = None
     # Fresh cash, five-day trade count and symbol quantity for a named account.
     account_snapshot: str | None = None
+    fill_lookup: str | None = None
 
     @property
     def session_key(self) -> str:
@@ -174,6 +175,7 @@ _SPECS: tuple[BrokerSpec, ...] = (
         trade="brokers.tastytrade:tastyTrade",
         account_scoped=True,
         account_snapshot="brokers.tastytrade:tastyAccountSnapshot",
+        fill_lookup="brokers.tastytrade:tastyFillLookup",
         holdings="brokers.tastytrade:tastyGetHoldings",
         validate="brokers.tastytrade:tastyValidate",
         setup="brokers.tastytrade_setup:setup_tastytrade",
@@ -475,6 +477,13 @@ def _broker_call(spec: BrokerSpec, ref: str, skipped: Any = None) -> Callable[..
     _call_cache[key] = wrapped
     return wrapped
 
+
+
+def resolve_fill_lookup(name: str) -> Callable[..., Any] | None:
+    spec = get(name)
+    if spec is None or not spec.fill_lookup:
+        return None
+    return _broker_call(spec, spec.fill_lookup)
 
 
 def resolve_account_snapshot(name: str) -> Callable[..., Any] | None:

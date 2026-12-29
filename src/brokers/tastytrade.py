@@ -11,8 +11,11 @@ from tastytrade.order import (
     OrderTimeInForce,
     OrderType,
     OrderAction,
+    InstrumentType,
+    OrderStatus,
 )
 from .base import retry_operation
+from .accounts import ConfirmedFills
 
 
 async def _build_order(session, side, qty, ticker, price) -> NewOrder:
@@ -45,12 +48,54 @@ async def tastyTrade(session, side, qty, ticker, price, account_id):
         return False
     order = await _build_order(client, side, qty, ticker, price)
     placed = await account.place_order(client, order, dry_run=False)
-    from .accounts import ConfirmedFills
-    fills = tuple((f.fill_id, float(f.quantity), float(f.fill_price))
-                  for leg in getattr(placed.order, 'legs', ()) for f in (leg.fills or []))
-    if fills or placed.order.status.value == 'Filled':
-        return ConfirmedFills(fills)
-    return placed.order.status.value in ('Received', 'Routed')
+    receipt = placed.order
+    if receipt.status == OrderStatus.REJECTED and not any(leg.fills for leg in receipt.legs):
+        return False
+    order_id = getattr(receipt, 'id', None)
+    if type(order_id) is not int or order_id <= 0:
+        # Immediate fills still belong to this placement, but it cannot be polled later.
+        order_id = None
+    try:
+        return _order_evidence(receipt, account_id, order_id, ticker, side, qty)
+    except (ValueError, ArithmeticError, TypeError, AttributeError):
+        # Acceptance survives malformed details. Retain the ID for recovery.
+        return ConfirmedFills((), order_id, incomplete=True)
+
+
+def _order_evidence(order, account_id, order_id, ticker, side, qty) -> ConfirmedFills:
+    if order.account_number != account_id or (order_id is not None and order.id != order_id) or len(order.legs) != 1:
+        raise ValueError('Unexpected broker order identity')
+    leg = order.legs[0]
+    action = OrderAction.BUY_TO_OPEN if side == 'buy' else OrderAction.SELL_TO_CLOSE
+    requested = Decimal(str(qty))
+    if (leg.symbol != ticker or leg.instrument_type != InstrumentType.EQUITY or leg.action != action
+            or leg.quantity != requested or getattr(order, 'replacing_order_id', None)
+            or getattr(order, 'replaces_order_id', None) or getattr(order, 'edited', False)):
+        raise ValueError('Order terms changed')
+    fills = tuple((f.fill_id, float(f.quantity), float(f.fill_price)) for f in leg.fills or ())
+    filled = sum((Decimal(str(f.quantity)) for f in leg.fills or ()), Decimal(0))
+    if len({f[0] for f in fills}) != len(fills) or filled > requested:
+        raise ValueError('Inconsistent broker fill history')
+    terminal = order.status in (OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.REJECTED)
+    remaining = leg.remaining_quantity
+    incomplete = order_id is None or (remaining is not None and filled + remaining != requested)
+    if order.status == OrderStatus.FILLED:
+        incomplete |= filled != requested
+    elif terminal and remaining is None:
+        incomplete = True
+    return ConfirmedFills(fills, order_id, terminal and not incomplete, incomplete)
+
+
+async def tastyFillLookup(session, account_id, order_id, ticker, side, qty) -> ConfirmedFills:
+    """Look up only the accepted account/order pair, never the latest order for a ticker."""
+    if account_id not in session['account_ids'] or type(order_id) is not int or order_id <= 0:
+        raise ValueError('Invalid order identity')
+    client = session['client_session']
+    account = await Account.get(client, account_id)
+    if account.account_number != account_id:
+        raise ValueError('Account mismatch')
+    order = await account.get_order(client, order_id)
+    return _order_evidence(order, account_id, order_id, ticker, side, qty)
 
 
 async def tastyAccountSnapshot(session, account_id, ticker):
@@ -66,11 +111,16 @@ async def tastyAccountSnapshot(session, account_id, ticker):
     if (balance.account_number != account_id or status.account_number != account_id
             or status.is_closed or status.is_frozen or status.is_closing_only or balance.pending_cash != 0):
         raise ValueError('account data unavailable for opening trades')
-    # A conservative lower bound for cash accounts, never total buying power.
-    amounts = [float(value) for value in (balance.cash_balance, balance.cash_available_to_withdraw,
-                                         balance.available_trading_funds)]
-    if not all(math.isfinite(v) for v in amounts):
+    # The broker defines cash-balance as settled cash (Positions & Balances).
+    # The other two limits can only reduce it. Never round funds up at the float boundary.
+    amounts = [Decimal(str(value)) for value in (balance.cash_balance, balance.cash_available_to_withdraw,
+                                                 balance.available_trading_funds)]
+    if not all(amount.is_finite() for amount in amounts):
         raise ValueError('invalid balance')
+    available = min(amounts)
+    cash = float(available)
+    if Decimal(str(cash)) > available:
+        cash = math.nextafter(cash, -math.inf)
     positions = await account.get_positions(client)
     quantity = 0.0
     for position in positions:
@@ -78,7 +128,7 @@ async def tastyAccountSnapshot(session, account_id, ticker):
             if position.quantity_direction not in ('Long', 'Short'):
                 raise ValueError('unknown position direction')
             quantity += float(position.quantity) * (-1 if position.quantity_direction == 'Short' else 1)
-    return min(amounts), status.day_trade_count, quantity
+    return cash, status.day_trade_count, quantity
 
 
 async def tastyValidate(session, side, qty, ticker, price):

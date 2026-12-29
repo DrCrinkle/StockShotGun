@@ -5,10 +5,10 @@ project: StockShotGun
 effort: E3
 effort_source: classifier
 phase: climbing
-progress: 103/106
+progress: 106/106
 mode: interactive
 started: 2026-05-27T17:00:00-07:00
-updated: 2026-12-25
+updated: 2026-12-29
 checkup: 2026-12-21 upgraded 59→0
 isa_format: 2.30.0
 ---
@@ -146,7 +146,7 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 
 **Experiential antecedent**
 - [x] ISC-37: README's Agentic mode opens with a self-contained demo of at most 30 lines from install through server startup, broker listing, $50 TSLA multi-broker rehearsal.
-- [ ] ISC-38: A clean clone reaches the demo's successful rehearsal in under five minutes without unscripted steps. The exact timed replay was denied. Separate smoke results cannot establish duration.
+- [x] ISC-38: A clean clone reaches the demo's successful rehearsal in under five minutes without unscripted steps. 2026-12-29: 6.486s including local clone at `4289ad8`, offline dependency cache, 13 brokers listed, two simulated successes, no skips or failures.
 
 **Execution invariants**
 - [x] ISC-39: A per-leg confirmation cannot authorize an intent different from its normalized proposal (SHA-256 binding, deadline checked separately).
@@ -157,9 +157,9 @@ The current adapter names follow ADRs 0004–0007. A checked item needs evidence
 - [x] ISC-42: A symbol on `SSG_FROZEN_TICKERS` receives an explicit freeze refusal.
 - [x] ISC-43: Any configured trip condition halts all order tools until out-of-band CLI reset (consecutive errors, excessive fill deviation, session drawdown).
 - [x] ISC-43.1: The individual broker breaker opens at its configured error threshold (default three).
-- [ ] ISC-44: Buy planning excludes accounts with insufficient settled cash using real balances, reporting the skip. Direct settlement evidence remains unverified.
+- [x] ISC-44: Buy planning excludes accounts with insufficient broker-reported settled cash after outstanding commitments, reporting the skip even if other balances are higher.
 - [x] ISC-44.1: Buy planning excludes accounts at the day-trade limit using real counts, reporting the skip.
-- [ ] ISC-45: Every proposal, execution or fill event is represented in the linked audit history. Immediate TastyTrade fills are linked. Delayed fills require an operator report.
+- [x] ISC-45: Every proposal, execution or fill event is represented in the linked audit history, including delayed partial fills exactly once after restart without manual fill entry.
 - [x] ISC-45.1: The agent CLI `audit-verify` command distinguishes an intact history from a damaged one.
 - [x] ISC-46: All order surfaces reach the same per-leg gate before live adapter dispatch.
 - [x] ISC-46.1: Anti: the build accepts an order path that omits the shared execution gate.
@@ -327,9 +327,9 @@ Run from the repository root using the isolated harness below. Each command cove
 | ISC-41 | bash | Reconcile fresh holdings against durable account totals | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_rsa_ledger_capture.py tests/agentic_tests/test_propose_order_golden.py -k 'overlapping_sweeps or live_snapshot'` | | | build | 1 |
 | ISC-41.1 | bash | Single-target measured exception logged before admission | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/test_cli_command_flags.py -k 'reconciliation_requires or force'` | | | build | 1 |
 | ISC-43 | bash | Persistent global halt and human reset | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/agentic_tests/test_cli.py tests/test_tastytrade_order.py -k 'error_history or real_fill or operator_halt or immediate_fill or filled_without_detail'` | | | build | 1 |
-| ISC-44 | bash | Cash bound, concurrent reservations and stale snapshot rejection | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/agentic_tests/test_propose_order_golden.py tests/test_automate_targets.py -k 'snapshot or concurrent_plans or cash_skip'` | | | build | 1 |
+| ISC-44 | bash | Cash bound, concurrent reservations and stale snapshot rejection | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/agentic_tests/test_propose_order_golden.py tests/test_automate_targets.py -k 'snapshot or concurrent_plans or cash_skip or working_buy'` | | | build | 1 |
 | ISC-44.1 | bash | Trade count threshold and missing counts | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_propose_order_golden.py -k live_snapshot` | | | build | 1 |
-| ISC-45 | bash | Confirmed partial and immediate fills linked once | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/test_tastytrade_order.py -k 'real_fill or immediate_fill or filled_without_detail'` | | | build | 1 |
+| ISC-45 | bash | Immediate and delayed fills, restart, duplicate replay, mismatches and unsupported orders | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/enforcement_tests/test_gate.py tests/test_tastytrade_order.py -k 'real_fill or fill or untrackable'` | | | build | 1 |
 | ISC-46.1 | bash | Build-required placement route check with negative controls | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_execution_layering.py` | | | build | 1 |
 | ISC-47.1 | bash | Per-trade cycle, time and spend exhaustion holds on reentry | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/agentic_tests/test_rsa_sweep_writes.py -k trade_loop_limit` | | | build | 1 |
 | ISC-60.3 | bash | Compare non-Public dispatches either side of session close | exit 0 | `PYTHON_DOTENV_DISABLED=1 .venv/bin/python -m pytest -q tests/test_public_fee_guard.py -k session_rule_does` | | | build | 1 |
@@ -395,7 +395,15 @@ Use a fresh temporary directory for `SSG_STATE_DIR`, `SSG_MCP_LOG_DIR` and an ab
 | F14-SlopAuditFixes | **SHIPPED 2026-12-25.** Failed reads, late freezes, refused batches, malformed fills, unpadded dates, empty broker lists, held sells, saved credentials and backfilled quantities | ISC-42.1, ISC-45.2, ISC-45.3, ISC-67.2, ISC-67.3, ISC-71, ISC-71.1, ISC-72, ISC-72.1, ISC-72.2, ISC-73, ISC-74, ISC-74.1, ISC-74.2, ISC-74.3, ISC-75, ISC-75.1, ISC-75.2, ISC-76, ISC-76.1 | F0, F13 | no |
 | F13-StateTransitions | Recoverable execution, broker sizing, contention, signal and ledger transitions | ISC-63, ISC-64, ISC-64.1, ISC-65, ISC-66, ISC-67, ISC-67.1, ISC-68, ISC-68.1, ISC-69, ISC-69.1, ISC-70, ISC-70.1 | F0, F3, F4, F5 | no |
 
+## Status
+
+acceptance: pass 2026-12-29 · Offline CLI and SDK-contract scope only. Clean local clone of `4289ad8` through unchanged README demo: 6,486 ms, `ssg-router`, 13 names, `mock=true`, `dry_run=true`, TSLA 1 × $25 at each of two brokers, successful/failed/skipped 2/0/0. Isolated CLI check via `PYTHONPATH=src .venv/bin/python -m agentic.cli --json sync-fills` returned `{"checked":0,"recorded":0,"pending":0}` on empty history. The production-engine fixture recovered partial then final fills across restart with no second placement. Full network-isolated pytest: 1,179 passed, one dependency warning. Not live broker certification.
+
 ## Decisions
+
+- **2026-12-29 · ERR-20261229-143217-a140 · verification and limits.** The red tests exposed a settled balance just below $15 rounding up, an account with an outstanding reservation blocking a funded sibling, lost Live/Contingent orders, unsupported live sells, lost immediate details without an ID and a reset releasing unverified cash. The ISC-44/45 regression rows now exercise these cases. Separate withdrawal and trading limits were tested using the pinned SDK model. The lookup scope is all newly admitted broker destinations, not historical unidentifiable orders. Supported fills are collected on the next eligible plan or explicit sync, not continuously. The review's proposed inference of zero missing fills from absent remaining quantity was rejected: live cancellation semantics were not observed. Removed or edited orders may stay pending. A failed sync blocks live planning; missing configured references halt trading. A missing order ID retains the buy reservation indefinitely, even after a reset; no manual release bypass. No assumptions about live execution, service uptime or delayed fills on unidentifiable orders.
+
+- **2026-12-29 · ERR-20261229-143217-a140 · “fix the remaining 3 with subagents”.** ISC-38: authorized one local offline replay of the exact README block with an absolute scratch directory, a clean clone and locked dependencies. Inspect the returned mock/dry flags and both successes, not just the exit status. ISC-44: [broker balance definitions](https://developer.tastytrade.com/docs/concepts/positions-and-balances/) explicitly identify `cash-balance` as settled cash. Test the SDK alias, separate funding limits, precision and skips. ISC-45: a boolean loses order identity; retain exact order IDs and reconcile broker evidence before subsequent live plans and via `sync-fills`. Approved fail-closed exclusion of unsupported adapters even for sells; preserve holdings and simulation. Never infer fills from holdings or retry placement. Pre-upgrade receipts without IDs cannot be matched retroactively. No live broker verification.
 
 - **2026-12-25 · ERR-20261225-182720-ebb5, follow-up from the independent review of those four fixes.** ISC-74.1, ISC-74.2, ISC-74.3, ISC-75.2. The review found no duplicate-order path. Causes and decisions: an unsent order appeared only as a message and could exit 3 beside a skipped broker, so it now has its own `unsent` list and always fails the run; setup checked a value alone, not in the real file, so it now rereads the file and restores it if any other line changed. ISC-74.1 is reworded to what the code always did: holds are per signal, so a different signal can still order at that broker. Each test failed before its fix.
 

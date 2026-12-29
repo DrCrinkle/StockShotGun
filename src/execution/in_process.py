@@ -311,6 +311,8 @@ class InProcessBroker:
         )
         leg = BrokerAccount(self.name, account_id)
         try:
+            if not dry_run and self.core.require_fill_lookup and not self.broker.spec.fill_lookup:
+                raise GateError('Live fill lookup unavailable for this broker')
             decision, _consumed = self.core.gate_execute_leg(
                 leg_token=confirmation_token,
                 intent=intent,
@@ -409,18 +411,20 @@ class InProcessBroker:
         detail = "placed"
         try:
             with self.core.audit.serialized():
+                evidence = trade_result if isinstance(trade_result, ConfirmedFills) else None
+                missing = (evidence.incomplete if evidence else False) or (
+                    self.core.require_fill_lookup and (not evidence or not evidence.order_id)
+                )
                 self.core.record_leg_outcome(
                     token=confirmation_token, intent=intent, leg=leg, idempotency_key_value=idem,
-                    result='ok', usd_amount=leg_usd(qty, price),
-                    missing_fill_details=isinstance(trade_result, ConfirmedFills) and not trade_result.fills,
+                    result='ok', usd_amount=leg_usd(qty, price), missing_fill_details=missing,
+                    broker_order_id=evidence.order_id if evidence else None,
                 )
-                for fill_id, shares, fill_price in (
-                    trade_result.fills if isinstance(trade_result, ConfirmedFills) else ()
-                ):
+                if missing:
+                    detail = 'placed, but fill evidence is incomplete; trading is halted for review'
+                if evidence:
                     try:
-                        self.core.record_fill(
-                            execution_key=idem, fill_id=fill_id, price=fill_price, quantity=shares
-                        )
+                        self.core.record_order_fills(idem, leg, evidence.fills, evidence.terminal)
                     except GateError as e:
                         detail = f"placed, but a fill was not recorded ({e}); trading is halted for review"
                         self.core.record_unrecorded_fill(execution_key=idem, leg=leg, problem=str(e))

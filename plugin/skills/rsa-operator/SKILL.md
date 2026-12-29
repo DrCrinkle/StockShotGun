@@ -112,15 +112,16 @@ working around it.
   proposals mint for real; nothing places at a broker. Never call `record_rsa_trade`
   from a rehearsal, and never narrate a rehearsal as if it were a trade.
 - **Live proposals need a positive limit and bounded destinations.** Only Robinhood,
-  Fennel and TastyTrade support named legs. The live engine excludes blind destinations.
+  Fennel and TastyTrade support named legs. Only TastyTrade also supports the fill
+  lookup required for live buys and sells. Other destinations are excluded.
   Do not alter a rejected plan, substitute a different account or retry without review.
 - **Loop limits persist.** Each router sweep or sell-plan attempt uses one cycle per trade.
   Stop on `loop_limit`: 30 cycles, 720 elapsed hours or the cumulative spend budget.
   Only a local operator can authorize a fresh generation.
-- **A failed leg is not always proof nothing was placed.** A leg counts as placed only
-  when the broker's trade function returns `True`, but most brokers catch an exception
-  raised while placing and report the account as not placed, and Chase and Wells Fargo
-  still return `False` for some outcomes after the order was submitted.
+- **A failed leg is not always proof nothing was placed.** Never resubmit an
+  uncertain order. An accepted order is not a fill. The next eligible live plan
+  checks tracked orders; the local `sync-fills` command refreshes them without
+  placing orders. Escalate missing order IDs or inconsistent evidence for review.
 - **Eligibility is per account.** Only TastyTrade currently supplies cash-account data,
   positions and a day-trade count. Treat missing data as a refusal, not spare capacity.
   Disclose every exclusion. Reconciliation exceptions are local operator decisions only.

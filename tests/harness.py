@@ -70,6 +70,7 @@ def make_core(
         audit=AuditLog(directory / "audit.jsonl"),
         breaker=CircuitBreaker(threshold=threshold, cooldown_seconds=10.0),
         proposal_ttl_seconds=proposal_ttl_seconds,
+        require_fill_lookup=False,  # Synthetic brokers have no remote order history.
     )
 
 

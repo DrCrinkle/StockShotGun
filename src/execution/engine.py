@@ -464,6 +464,41 @@ class ExecutionEngine:
             dry_run=dry_run,
         )
 
+    async def sync_fills(self) -> dict[str, int]:
+        """Reconcile durable placements without holding the audit lock over broker I/O."""
+        audit = self.core.audit
+        with audit.serialized():
+            audit.require_intact()
+            pending = audit.pending_orders()
+        recorded = failed = 0
+        for key, event in pending.items():
+            leg = BrokerAccount(event['broker'], event['account_id'])
+            extra = event['extra']
+            try:
+                read = registry.resolve_fill_lookup(leg.broker)
+                if read is None:
+                    raise ValueError('Unavailable broker')
+                evidence = await asyncio.wait_for(read(
+                    leg.account_id, extra['broker_order_id'], extra['ticker'], extra['side'], extra['qty']
+                ), timeout=15)
+                if evidence is None or evidence.order_id != extra['broker_order_id']:
+                    raise ValueError('Missing order evidence')
+            except Exception:
+                # Preserve the pending entry for the next sync; never expose SDK payloads.
+                failed += 1
+                continue
+            try:
+                recorded += self.core.record_order_fills(key, leg, evidence.fills, evidence.terminal)
+                if evidence.incomplete:
+                    raise GateError('Incomplete broker fill history')
+            except GateError as exc:
+                self.core.record_unrecorded_fill(execution_key=key, leg=leg, problem=str(exc))
+                failed += 1
+        if failed:
+            raise GateError(f'Cannot reconcile fills for {failed} order(s); retry sync-fills before trading')
+        with audit.serialized():
+            return {'checked': len(pending), 'recorded': recorded, 'pending': len(audit.pending_orders())}
+
     @logged_tool(tool="router.propose_order")
     async def propose_order(
         self,
@@ -541,8 +576,12 @@ class ExecutionEngine:
                 if not self.account_scoped(name):
                     discovery_skips.append((name, 'Live account fan-out unavailable; cannot bound commitment'))
                     del accounts_by_broker[name]
+                elif registry.resolve_fill_lookup(name) is None:
+                    discovery_skips.append((name, 'Live fill lookup unavailable for this broker'))
+                    del accounts_by_broker[name]
             if not accounts_by_broker:
                 raise NoBrokerDiscovered(discovery_skips)
+            await self.sync_fills()
             intent = self._build_intent(ticker=ticker, side=side, qty=qty, accounts_by_broker=accounts_by_broker,
                                         price=price, dry_run=False).normalized()
             estimate_usd(intent, 0.0)

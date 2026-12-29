@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import settings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from enforcement.account_checks import (
     DEFAULT_RECONCILIATION_EPSILON,
@@ -51,6 +51,7 @@ class EnforcementCore:
     breaker: CircuitBreaker
     proposal_ttl_seconds: float
     reconciliation_epsilon: float = DEFAULT_RECONCILIATION_EPSILON
+    require_fill_lookup: bool = True
 
     @classmethod
     def from_default_paths(cls) -> "EnforcementCore":
@@ -127,6 +128,25 @@ class EnforcementCore:
             ))
             return True
 
+    def record_order_fills(self, execution_key: str, leg: BrokerAccount,
+                           fills: tuple[tuple[str, float, float], ...], terminal: bool) -> int:
+        """Only close a tracked order after its complete final fill history is durable."""
+        with self.audit.serialized():
+            self.audit.require_intact()
+            count = 0
+            for fill_id, shares, price in fills:
+                count += self.record_fill(execution_key=execution_key, fill_id=fill_id,
+                                          quantity=shares, price=price)
+            if terminal and execution_key in self.audit.pending_orders():
+                recorded = {e['extra']['fill_id'] for e in self.audit.records()
+                            if e['kind'] == 'fill' and e['extra']['idempotency_key'] == execution_key}
+                if recorded != {f[0] for f in fills}:
+                    raise GateError('Final broker fill history conflicts with recorded fills')
+                self.audit.append(AuditEntry(ts='', kind='fill_complete', dry_run=False,
+                                             broker=leg.broker, account_id=leg.account_id,
+                                             extra={'idempotency_key': execution_key}))
+            return count
+
     def record_unrecorded_fill(self, *, execution_key: str, leg: BrokerAccount, problem: str) -> None:
         """An accepted order's fill evidence could not be recorded: halt until an operator reviews it."""
         self.audit.append(AuditEntry(
@@ -158,43 +178,37 @@ class EnforcementCore:
             for account in normalized.targets:
                 self.breaker.check(account.broker)
             kept, skipped = filter_eligible_accounts(normalized, provider)
-            if not kept:
-                refusals = ', '.join(f'{broker}: {why.split(":")[0]}' for broker, _, why in skipped)
-                raise GateError(f'no eligible accounts after settled-cash/PDT filtering: {refusals}')
-            filtered = OrderIntent(
-                ticker=normalized.ticker,
-                side=normalized.side,
-                qty=normalized.qty,
-                targets=kept,
-                price=normalized.price,
-                dry_run=normalized.dry_run,
-            )
-            if force_reconcile and (not reconcile_reason or not reconcile_reason.strip()
-                                    or len(normalized.targets) != 1 or normalized.dry_run
-                                    or normalized.side.value != 'buy' or not stored_qty_by_account
-                                    or kept[0] not in stored_qty_by_account or kept[0].account_id == 'primary'):
-                raise GateError('Reconciliation requires a measured, named single-account buy and review reason')
-            differences = check_reconciliation(
-                filtered,
-                provider,
-                stored_qty_by_account or {},
-                epsilon=self.reconciliation_epsilon,
-                force=force_reconcile,
-            )
-            estimated = estimate_usd(filtered, ref_price)
-            check_per_order_limit(estimated)
-            unit_cost = leg_usd(filtered.qty, filtered.price, ref_price) or 0.0
-            estimated_per_leg = {target: unit_cost for target in filtered.targets}
-            # Commit the reservation before the next writer checks headroom.
+            unit_cost = leg_usd(normalized.qty, normalized.price, ref_price) or 0.0
+            # Only local snapshot reads under this lock. Reserve before the next writer checks headroom.
             with self.audit.serialized():
                 self._require_running()
-                check_daily_limit(estimated, self.audit, self.proposal_store.live_commitments())
-                if filtered.side.value == 'buy':
+                if normalized.side.value == 'buy':
+                    funded = []
                     for target in kept:
                         reserved = self.audit.reserved_cash(self.proposal_store.buy_commitments(target),
                                                             getattr(provider, 'observed_since', None))
                         if reserved and unit_cost + reserved > provider.get_settled_cash(*target.as_tuple()):
-                            raise GateError(f'{target.broker}: insufficient_settled_cash after outstanding buys')
+                            skipped.append((*target.as_tuple(), 'insufficient_settled_cash:outstanding buys'))
+                        else:
+                            funded.append(target)
+                    kept = tuple(funded)
+                if not kept:
+                    refusals = ', '.join(f'{broker}: {why.split(":")[0]}' for broker, _, why in skipped)
+                    raise GateError(f'no eligible accounts after settled-cash/PDT filtering: {refusals}')
+                filtered = replace(normalized, targets=kept)
+                if force_reconcile and (not reconcile_reason or not reconcile_reason.strip()
+                                        or len(normalized.targets) != 1 or normalized.dry_run
+                                        or normalized.side.value != 'buy' or not stored_qty_by_account
+                                        or kept[0] not in stored_qty_by_account or kept[0].account_id == 'primary'):
+                    raise GateError('Reconciliation requires a measured, named single-account buy and review reason')
+                differences = check_reconciliation(
+                    filtered, provider, stored_qty_by_account or {},
+                    epsilon=self.reconciliation_epsilon, force=force_reconcile,
+                )
+                estimated = estimate_usd(filtered, ref_price)
+                check_per_order_limit(estimated)
+                estimated_per_leg = {target: unit_cost for target in filtered.targets}
+                check_daily_limit(estimated, self.audit, self.proposal_store.live_commitments())
                 if force_reconcile:
                     if not differences:
                         raise GateError('No divergence to reconcile')
@@ -303,6 +317,7 @@ class EnforcementCore:
         reason: str | None = None,
         usd_amount: float | None = None,
         missing_fill_details: bool = False,
+        broker_order_id: int | None = None,
     ) -> None:
         normalized = intent.normalized()
         # The breaker counts what brokers did; a dry-run leg contacted none,
@@ -323,5 +338,6 @@ class EnforcementCore:
                 broker=leg.broker, account_id=leg.account_id, dry_run=normalized.dry_run,
                 result=result, reason=reason,
                 extra={'ticker': normalized.ticker, 'side': normalized.side.value, 'qty': normalized.qty,
-                       'idempotency_key': idempotency_key_value, 'usd_amount': usd_amount, 'halt': halt},
+                       'idempotency_key': idempotency_key_value, 'usd_amount': usd_amount, 'halt': halt,
+                       'broker_order_id': broker_order_id},
             ))
